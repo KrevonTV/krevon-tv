@@ -115,13 +115,13 @@ cd krevon
 
 # No release at hand? Build the image from source instead (downloads from
 # Docker Hub, Debian and the Python package index):
-#   git clone https://github.com/rgeistlinger/krevon-tv krevon && cd krevon && ./krevon-server install --build
+#   git clone https://github.com/KrevonTV/krevon-tv krevon && cd krevon && ./krevon-server install --build
 
 # Later:  ./krevon-server status | update | doctor | backup
 
 # On each Linux TV box (Debian / Ubuntu / Mint, Raspberry Pi OS), the release
 # that matches your server:
-git clone --branch v1.0.2 https://github.com/rgeistlinger/krevon-tv ~/Krevon && cd ~/Krevon
+git clone --branch v1.0.2 https://github.com/KrevonTV/krevon-tv ~/Krevon && cd ~/Krevon
 sudo bash install/system-deps.sh && bash install.sh   # answer yes to "set this box up as a TV"
 # The TV shows a QR code: finish setup on your phone. Then in the server's
 # portal, Server → Health: approve the 4-digit code the TV shows.

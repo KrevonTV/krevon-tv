@@ -134,7 +134,7 @@ The build downloads from Docker Hub, Debian and the Python package index,
 about 1 GB, and takes a few minutes.
 
 ```sh
-git clone https://github.com/rgeistlinger/krevon-tv krevon
+git clone https://github.com/KrevonTV/krevon-tv krevon
 cd krevon
 ./krevon-server install --build
 ```
@@ -394,7 +394,7 @@ it, building from source.
 1. Get the code.
 
    ```sh
-   git clone https://github.com/rgeistlinger/krevon-tv krevon
+   git clone https://github.com/KrevonTV/krevon-tv krevon
    cd krevon
    ```
 

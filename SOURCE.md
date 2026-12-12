@@ -30,7 +30,7 @@ automatically.
 
 **On request.** If you cannot obtain the source of any component of a
 release at the version shipped, ask for it, naming the release: open an
-issue at <https://github.com/rgeistlinger/krevon-tv/issues>, or use the
+issue at <https://github.com/KrevonTV/krevon-tv/issues>, or use the
 contact details on <https://krevon.tv>. It will be provided, for at least
 three years after the release that contained it.
 

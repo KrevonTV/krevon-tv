@@ -104,7 +104,7 @@ box.
 
    ```sh
    sudo apt update && sudo apt install -y git
-   git clone --branch v1.0.2 https://github.com/rgeistlinger/krevon-tv ~/Krevon
+   git clone --branch v1.0.2 https://github.com/KrevonTV/krevon-tv ~/Krevon
    cd ~/Krevon
    ```
 
