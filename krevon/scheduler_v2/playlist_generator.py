@@ -91,6 +91,16 @@ def generate_playlist_range(
     bumps are skipped — playlist stations without a catalog still
     schedule fine, they just won't get bumps even if configured.
     """
+    # Nothing is written in the past, and the video on the air stays: a
+    # replace began at the hour (or the block on the air) and swapped the
+    # video playing, writing up to an hour of blocks behind now, which the
+    # credit agent then counted as played (review 2026-12-09).
+    now = _now().replace(microsecond=0)
+    if start_dt < now:
+        on_air_end = _on_air_end(station_conf.get("network_name"), now)
+        start_dt = max(on_air_end or now, start_dt)
+        if start_dt >= end_dt:
+            return
     if replace_existing:
         deleted = LiquidAPI.delete_blocks_in_range(
             station_conf, start_dt, end_dt,
@@ -100,8 +110,122 @@ def generate_playlist_range(
             "in [%s, %s)",
             deleted, start_dt, end_dt,
         )
+    else:
+        # Gaps only: carry on after what is already scheduled in the
+        # window. It used to fill the whole window regardless, so two
+        # builds of one empty playlist (the schedule extender's and a
+        # loop station's conversion, 2026-12-08) laid two schedules over
+        # each other.
+        # Every hole in the window is filled, not only after the last
+        # block: one in the middle (a block removed, a pass cut short)
+        # stayed dead air (review 2026-12-09).
+        for gap_start, gap_end in _gaps_in(station_conf.get("network_name"), start_dt, end_dt):
+            _playlist_fill(station_conf, gap_start, gap_end, catalog=catalog)
+        return
 
     _playlist_fill(station_conf, start_dt, end_dt, catalog=catalog)
+
+
+_MIN_GAP_SECONDS = 60
+
+
+def _is_adult_folder(abs_prefix: str) -> bool:
+    """Is this folder the library's adult folder, or inside it?"""
+    try:
+        from krevon.station_manager import StationManager
+        root = ((StationManager().server_conf or {}).get("library_roots") or {}).get("adult") or ""
+    except Exception:  # noqa: BLE001
+        return False
+    if not root:
+        return False
+    root = os.path.normcase(os.path.realpath(root)).rstrip(os.sep)
+    here = os.path.normcase(os.path.realpath(abs_prefix)).rstrip(os.sep)
+    return here == root or here.startswith(root + os.sep)
+
+
+def _last_feature_before(network_name, when: datetime.datetime) -> set:
+    """The last video scheduled before `when`: its plan path and its real
+    path (empty when none)."""
+    try:
+        with connect_db(LiquidIO().db_path) as conn:
+            row = conn.execute(
+                "SELECT plan_json FROM liquid_blocks WHERE station = ? AND start_time < ? "
+                "ORDER BY start_time DESC LIMIT 1",
+                (network_name, when.isoformat(sep=" "))).fetchone()
+        plan = json.loads(row[0] or "[]") if row else []
+    except Exception:  # noqa: BLE001
+        return set()
+    for item in reversed(plan if isinstance(plan, list) else []):
+        if isinstance(item, dict) and item.get("content_type") == "feature" and item.get("path"):
+            names = {item["path"]}
+            try:
+                names.add(os.path.realpath(item["path"]))
+            except (OSError, ValueError):
+                pass
+            return names
+    return set()
+
+
+def _real_seconds(a: datetime.datetime, b: datetime.datetime) -> float:
+    """Seconds that really pass from `a` to `b` (naive local times): an
+    hour fewer across spring-forward, so a limit that night isn't an
+    hour too generous (a video then ran into the next block; review
+    2026-12-09). Across fall-back the naive count (the repeated hour is
+    held once)."""
+    from krevon.scheduler_v2.back_to_back import _room
+    return _room(a, b)
+
+
+def _now() -> datetime.datetime:
+    """The clock (tests set it)."""
+    return datetime.datetime.now()
+
+
+def _gaps_in(network_name, start_dt: datetime.datetime,
+             end_dt: datetime.datetime) -> list:
+    """The stretches of [start_dt, end_dt) no block covers, a minute or
+    longer, in order."""
+    try:
+        with connect_db(LiquidIO().db_path) as conn:
+            rows = conn.execute(
+                "SELECT start_time, end_time FROM liquid_blocks WHERE station = ? "
+                "AND end_time > ? AND start_time < ? ORDER BY start_time",
+                (network_name, start_dt.isoformat(sep=" "), end_dt.isoformat(sep=" "))).fetchall()
+    except Exception as e:  # noqa: BLE001
+        _l.debug("playlist %s: existing blocks unknown: %s", network_name, e)
+        return []
+    gaps, cursor = [], start_dt
+    for a, b in rows:
+        try:
+            s = datetime.datetime.fromisoformat(str(a)).replace(tzinfo=None)
+            e = datetime.datetime.fromisoformat(str(b)).replace(tzinfo=None)
+        except ValueError:
+            continue
+        if (s - cursor).total_seconds() >= _MIN_GAP_SECONDS:
+            gaps.append((cursor, min(s, end_dt)))
+        cursor = max(cursor, e)
+    if (end_dt - cursor).total_seconds() >= _MIN_GAP_SECONDS:
+        gaps.append((cursor, end_dt))
+    return gaps
+
+
+def _on_air_end(network_name, now: datetime.datetime) -> Optional[datetime.datetime]:
+    """The end of the block on the air now, or None."""
+    try:
+        with connect_db(LiquidIO().db_path) as conn:
+            row = conn.execute(
+                "SELECT max(end_time) FROM liquid_blocks WHERE station = ? "
+                "AND start_time <= ? AND end_time > ?",
+                (network_name, now.isoformat(sep=" "), now.isoformat(sep=" "))).fetchone()
+    except Exception as e:  # noqa: BLE001
+        _l.debug("playlist %s: block on the air unknown: %s", network_name, e)
+        return None
+    if not row or not row[0]:
+        return None
+    try:
+        return datetime.datetime.fromisoformat(str(row[0])).replace(tzinfo=None)
+    except ValueError:
+        return None
 
 
 def _playlist_fill(
@@ -153,10 +277,15 @@ def _playlist_fill(
         return
 
     # Filter to playable media (video / audio); skip ROMs / unknowns.
+    # Adult videos only on a channel of the adult folder itself: a
+    # playlist of a folder above it took them too, and such a channel is
+    # one Plex is offered (review 2026-12-09).
+    adult_ok = _is_adult_folder(abs_prefix)
     pool = [
         r for r in pool
         if (r.get("media_type") or "video") in ("video", "audio")
         and float(r.get("duration") or 0) > 0
+        and (adult_ok or (r.get("category") or "") != "adult")
     ]
     if not pool:
         _l.warning(
@@ -167,16 +296,45 @@ def _playlist_fill(
 
     rotation = lib.get_rotation(station_conf["network_name"])
 
+    # "In order" (playlist_order, 2026-12-08; what a loop station could
+    # be): by file name, numbers as numbers (2 before 10), carrying on
+    # after the last video already scheduled and round again at the end.
+    # Otherwise (the default) the least-played first: the whole folder
+    # plays before anything repeats.
+    in_order = (station_conf.get("playlist_order") or "shuffle") == "in_order"
+    ordered = sorted(pool, key=lambda r: _natural_key(
+        os.path.basename(r.get("realpath") or r.get("path") or ""))) if in_order else []
+    next_index = _next_in_order(station_conf["network_name"], ordered, start_dt) if in_order else 0
+
     def play_count(row):
         r = rotation.get(row["realpath"])
         return int(r["play_count"]) if r else 0
 
-    # In-pass play tally so we don't keep picking the same min-count
-    # file when the rotation table hasn't been credited yet.
-    scheduled_extra: dict = {}
+    # Shuffle fairness (review 2026-12-09). Plays are counted when they
+    # air, so (1) a video scheduled but not aired yet counts here too: a
+    # later pass used to pick it again at the seam; and (2) a video new to
+    # the folder (or renamed) joins the least-played ones, in this round:
+    # at 0 among videos played ~100 times it was the only least-played one
+    # for its next ~100 picks, about 30 hours of the same video.
+    scheduled_extra: dict = _unaired_counts(station_conf["network_name"], pool)
+    # The floor is the lower quarter of the counts, not the lowest: once a
+    # newcomer had aired one time, its 1 was the lowest, the floor fell to
+    # 1 and it was picked ~99 times in a row anyway (review 2026-12-09).
+    # In a fair rotation the counts are within one of each other, so this
+    # is about the lowest; a newcomer or a video far behind is counted as
+    # level with the least played, never far below them.
+    aired = sorted(play_count(r) for r in pool if play_count(r) > 0)
+    floor = aired[len(aired) // 4] if aired else 0
+    # The video just before this fill (a pass boundary): not picked first.
+    last_pick = [_last_feature_before(station_conf["network_name"], start_dt)]   # names it goes by
 
     def effective_count(row):
-        return play_count(row) + scheduled_extra.get(row["realpath"], 0)
+        return max(play_count(row), floor) + scheduled_extra.get(row["realpath"], 0)
+
+    # Existing blocks after the start (a window that ends where they begin,
+    # a replace that leaves the rest): videos are cut at the first one, not
+    # laid over it (review 2026-12-09, same class as 2026-12-08's overlaps).
+    wall = _next_start_at_or_after(station_conf["network_name"], start_dt)
 
     bumps_enabled = bool(station_conf.get("playlist_bumps_enabled"))
     try:
@@ -186,10 +344,12 @@ def _playlist_fill(
     except (TypeError, ValueError):
         bump_cadence_min = 0
     bump_cadence_seconds = max(0, bump_cadence_min * 60)
-    bump_dir = (
-        station_conf.get("bump_dir")
-        if bumps_enabled and bump_cadence_seconds else None
-    )
+    bumps_on = bumps_enabled and bump_cadence_seconds > 0
+    # No "Bump folder" set is still bumps: the catalog then takes the
+    # folder named after the channel, else the loose bumps, else the
+    # Station ID, as the station form says. Before, a channel with bumps
+    # switched on and no folder named got none (2026-12-11).
+    bump_dir = (station_conf.get("bump_dir") or "").strip() or None
 
     last_bump_end = start_dt - datetime.timedelta(
         seconds=bump_cadence_seconds
@@ -226,14 +386,22 @@ def _playlist_fill(
         next_ovr = _next_override_at_or_after(cursor)
         remaining_to_override: Optional[float] = None
         if next_ovr is not None and next_ovr > cursor:
-            remaining_to_override = (next_ovr - cursor).total_seconds()
+            remaining_to_override = _real_seconds(cursor, next_ovr)
             if remaining_to_override <= 0:
                 remaining_to_override = None
 
-        # Override window?
+        # Override window? Looked up only where a scheduled show starts
+        # (within its minute's tolerance): it was a database lookup for
+        # every video (review 2026-12-09).
         override_block = _build_playlist_override_block(
             station_conf, cursor, override_picks_in_flight,
-        )
+        ) if any(abs((s - cursor).total_seconds()) <= 60 for s in override_starts) else None
+        if override_block is not None and wall is not None and override_block.end_time > wall:
+            # A scheduled show in a gap shorter than it: it ends where the
+            # next block begins (it overlapped it; review 2026-12-09).
+            if wall <= cursor:
+                break
+            override_block.end_time = wall
         if override_block is not None:
             new_blocks.append(override_block)
             cursor = override_block.end_time
@@ -244,7 +412,7 @@ def _playlist_fill(
             continue
 
         # Bump injection?
-        if bump_dir and (
+        if bumps_on and (
             (cursor - last_bump_end).total_seconds() >= bump_cadence_seconds
         ):
             bump = None
@@ -252,13 +420,22 @@ def _playlist_fill(
                 if catalog and hasattr(catalog, "find_bump"):
                     # Cap the bump duration so it can't itself run past
                     # end_dt.
-                    cap = (end_dt - cursor).total_seconds()
+                    cap = _real_seconds(cursor, min(end_dt, wall) if wall else end_dt)
                     if cap > 1:
                         bump = catalog.find_bump(
                             cap, cursor, None, bump_tag=bump_dir,
                         )
             except Exception as ex:  # noqa: BLE001
                 _l.debug("playlist bump lookup failed (non-fatal): %s", ex)
+                from krevon.catalog_entry import (
+                    MatchingContentNotFound, NoFillerContentFound,
+                )
+                if isinstance(ex, (MatchingContentNotFound, NoFillerContentFound)):
+                    # no bumps to play: the Station ID stands in
+                    # (catalog.station_id_bump, 2026-12-08)
+                    from krevon.catalog import station_id_bump
+                    bump = station_id_bump()
+                    bump.title = "Station ID"
             if bump is not None and bump.duration > 0:
                 bend = _end_after(cursor, bump.duration)
                 if bend <= end_dt:
@@ -280,9 +457,17 @@ def _playlist_fill(
 
         # Pick from least-played cohort (random within cohort →
         # equal-distribution-over-time as min advances).
-        min_count = min(effective_count(r) for r in pool)
-        cohort = [r for r in pool if effective_count(r) == min_count]
-        pick = random.choice(cohort)
+        if in_order:
+            pick = ordered[next_index % len(ordered)]
+            next_index += 1
+        else:
+            min_count = min(effective_count(r) for r in pool)
+            cohort = [r for r in pool if effective_count(r) == min_count]
+            if len(cohort) > 1 and last_pick[0]:
+                cohort = [r for r in cohort if r["realpath"] not in last_pick[0]
+                          and r.get("path") not in last_pick[0]] or cohort
+            pick = random.choice(cohort)
+        last_pick[0] = {pick["realpath"], pick.get("path")}
 
         ce = _SC._library_row_to_catalog_entry(pick, rotation)
         natural_duration_s = float(pick["duration"])
@@ -292,6 +477,12 @@ def _playlist_fill(
         # on schedule. Design decision (2026-05-04): an override beats
         # the scheduled content and starts exactly at its set time.
         duration_s = natural_duration_s
+        if wall is not None:
+            room = _real_seconds(cursor, wall)
+            if room < 1:
+                break
+            if natural_duration_s > room and (remaining_to_override is None or room < remaining_to_override):
+                remaining_to_override = room
         if (remaining_to_override is not None
                 and natural_duration_s > remaining_to_override):
             duration_s = remaining_to_override
@@ -330,6 +521,107 @@ def _playlist_fill(
         scheduled_count, bumps_count,
         start_dt, cursor,
     )
+
+
+def _natural_key(name: str):
+    """File-name order with numbers as numbers: "2 x" before "10 x"."""
+    import re
+    return [(0, int(t), "") if t.isdigit() else (1, 0, t.lower())
+            for t in re.split(r"(\d+)", name) if t != ""]
+
+
+def _next_start_at_or_after(network_name, when: datetime.datetime) -> Optional[datetime.datetime]:
+    """The start of the first block of this station at or after `when`."""
+    try:
+        with connect_db(LiquidIO().db_path) as conn:
+            row = conn.execute(
+                "SELECT min(start_time) FROM liquid_blocks WHERE station = ? AND start_time >= ?",
+                (network_name, when.isoformat(sep=" "))).fetchone()
+    except Exception as e:  # noqa: BLE001
+        _l.debug("playlist %s: later blocks unknown: %s", network_name, e)
+        return None
+    if not row or not row[0]:
+        return None
+    try:
+        return datetime.datetime.fromisoformat(str(row[0])).replace(tzinfo=None)
+    except ValueError:
+        return None
+
+
+def _unaired_counts(network_name, pool: list) -> dict:
+    """realpath -> how many times it is scheduled from now on (not aired, so
+    not in the play counts yet)."""
+    by_path = {}
+    for r in pool:
+        for key in ("realpath", "path"):
+            if r.get(key):
+                by_path[r[key]] = r["realpath"]
+    out: dict = {}
+    try:
+        with connect_db(LiquidIO().db_path) as conn:
+            rows = conn.execute(
+                "SELECT plan_json FROM liquid_blocks WHERE station = ? AND start_time >= ?",
+                (network_name, datetime.datetime.now().isoformat(sep=" "))).fetchall()
+    except Exception as e:  # noqa: BLE001
+        _l.debug("playlist %s: scheduled videos unknown: %s", network_name, e)
+        return out
+    for (plan_json,) in rows:
+        try:
+            plan = json.loads(plan_json or "[]")
+        except (TypeError, ValueError):
+            continue
+        for item in plan if isinstance(plan, list) else []:
+            if not isinstance(item, dict) or item.get("content_type") not in (None, "feature"):
+                continue
+            rp = by_path.get(item.get("path") or "")
+            if rp is None and item.get("path"):
+                rp = by_path.get(os.path.realpath(item["path"]))
+            if rp is not None:
+                out[rp] = out.get(rp, 0) + 1
+    return out
+
+
+def _next_in_order(network_name: str, ordered: list, before: datetime.datetime) -> int:
+    """Where an in-order playlist carries on: after the last video
+    scheduled before `before` (0 when none, or it isn't there any more)."""
+    if not ordered:
+        return 0
+    try:
+        with connect_db(LiquidIO().db_path) as conn:
+            rows = conn.execute(
+                "SELECT plan_json FROM liquid_blocks WHERE station = ? AND start_time < ? "
+                "ORDER BY start_time DESC LIMIT 20",
+                (network_name, before.isoformat(sep=" "))).fetchall()
+    except Exception as e:  # noqa: BLE001
+        _l.debug("in-order playlist %s: last scheduled video unknown: %s", network_name, e)
+        return 0
+    where = {}
+    for i, r in enumerate(ordered):
+        for key in ("realpath", "path"):
+            if r.get(key):
+                where[r[key]] = i
+    for (plan_json,) in rows:
+        try:
+            plan = json.loads(plan_json or "[]")
+        except (TypeError, ValueError):
+            continue
+        for item in reversed(plan if isinstance(plan, list) else []):
+            if isinstance(item, dict) and item.get("content_type") == "feature":
+                i = where.get(item.get("path")) if item.get("path") in where else None
+                if i is None and item.get("path"):
+                    i = where.get(os.path.realpath(item["path"]))
+                if i is not None:
+                    return i + 1
+                if item.get("path"):
+                    # The last video scheduled is gone (removed, renamed):
+                    # carry on after where its name falls in the order. It
+                    # went back to an earlier one, or to the first file
+                    # (review 2026-12-09).
+                    import bisect
+                    keys = [_natural_key(os.path.basename(r.get("realpath") or r.get("path") or ""))
+                            for r in ordered]
+                    return bisect.bisect_right(keys, _natural_key(os.path.basename(item["path"])))
+    return 0
 
 
 def _collect_override_starts_in_window(

@@ -1,4 +1,4 @@
-"""Printable guide — schedule → listings data pipeline.
+"""Program Guide — schedule → listings data pipeline.
 
 M1 (data plumbing + ugly HTML render). See
 `docs/Krevon-Print-Guide-Kickoff.md` for the full design spec
@@ -10,7 +10,7 @@ returns a structured dict that downstream layers consume:
   * M1: `render_listings_html` — bare-bones HTML for eyeball check
   * M2: same dict, styled CSS + multi-column layout
   * M3: same dict, WeasyPrint → PDF
-  * M4: same dict, portal /admin/tvguide/ page
+  * M4: same dict, portal /admin/program_guide/ page
 """
 from __future__ import annotations
 
@@ -28,7 +28,7 @@ from krevon import db_util
 from krevon.station_manager import StationManager
 from krevon.strftime_portable import strftime as _strftime
 
-_log = logging.getLogger("Krevon.exports.tvguide")
+_log = logging.getLogger("Krevon.exports.program_guide")
 
 
 def _db_path() -> str:
@@ -39,7 +39,7 @@ def _db_path() -> str:
 
 
 # ---------------------------------------------------------------------------
-# Time-band slicing — mirrors 1985 TV Guide convention.
+# Time-band slicing — as 1980s listings magazines did it.
 # Each band heads its own listings section. Bands with no programming
 # get suppressed at render time.
 # ---------------------------------------------------------------------------
@@ -56,9 +56,9 @@ BANDS = [
 ]
 
 
-# Station types we INCLUDE in the print guide. Only standard
+# Station types we INCLUDE in the Program Guide. Only standard
 # scheduled-TV channels have the show-by-show listings shape that
-# a 1985 TV Guide expects — playlist/loop/music are time-anchored
+# a 1980s listings magazine has — playlist/loop/music are time-anchored
 # shuffles or continuous folders with no per-block episode metadata,
 # and guide/web/emulator are admin infrastructure.
 _INCLUDED_NETWORK_TYPES = frozenset({
@@ -124,7 +124,7 @@ class ListingEntry:
     # True when the underlying file is a movie (no show_title).
     is_movie: bool = False
     # Movie release year (used for the (BW) inline flag — pre-1965
-    # movies get a B&W badge per the 1985 TV Guide convention).
+    # movies get a B&W badge as 1980s listings magazines did).
     release_year: Optional[int] = None
     # Inline 1985-TV-Guide flag badges. is_new is the in-universe
     # "first aired on this station within last 7 days" rule (see
@@ -152,6 +152,9 @@ class ListingEntry:
     # Internal — set during pull_schedule so _enrich_cast_for_schedule
     # can resolve cast in a second pass without re-querying.
     tmdb_show_id: Optional[int] = None
+    # A radio station's stretch of songs under one name ("Morning
+    # radio"), not a programme (2026-12-17).
+    is_radio: bool = False
 
 
 @dataclass
@@ -206,6 +209,7 @@ def _entry_dict(e: ListingEntry) -> Dict[str, Any]:
         "episode_number":   e.episode_number,
         "episode_overview": e.episode_overview,
         "episode_air_date": e.episode_air_date,
+        "is_radio":         e.is_radio,
         "genre":            e.genre,
         "is_movie":         e.is_movie,
         "release_year":     e.release_year,
@@ -259,7 +263,7 @@ def pull_schedule(start_date: datetime.date, days: int) -> Schedule:
     if days < 1:
         days = 1
     if days > 31:
-        days = 31  # safety cap; printable guides are weekly-ish
+        days = 31  # safety cap; program guides are weekly-ish
     end_dt = datetime.datetime.combine(start_date, datetime.time.min) + datetime.timedelta(days=days)
     start_dt = datetime.datetime.combine(start_date, datetime.time.min)
 
@@ -267,13 +271,15 @@ def pull_schedule(start_date: datetime.date, days: int) -> Schedule:
 
     # Station index — for channel lookup + the channel directory page.
     # Only `standard` channels (scheduled TV with per-block episode
-    # metadata) are eligible for the print guide. Everything else
+    # metadata) are eligible for the Program Guide. Everything else
     # (playlist / loop / music / streaming / guide / web /
     # emulator) is suppressed: those don't have the
-    # show-by-show listings shape a 1985 TV Guide expects. The skip
+    # show-by-show listings shape a 1980s listings magazine has. The skip
     # propagates to the listings join below since blocks for excluded
     # stations won't find a match in stations_by_name.
+    radio_by_name: Dict[str, dict] = {}
     try:
+        from krevon import radio_config
         sm = StationManager()
         stations_by_name: Dict[str, dict] = {}
         for st in (sm.stations or []):
@@ -281,6 +287,17 @@ def pull_schedule(start_date: datetime.date, days: int) -> Schedule:
             if not name:
                 continue
             net_type = (st.get("network_type") or "standard").lower()
+            # A radio station is listed too, a stretch of the day at a
+            # time (_radio_listings); its songs are not programmes.
+            if radio_config.is_radio(st):
+                radio_by_name[name] = st
+                schedule.channel_directory.append(StationRow(
+                    channel_number=int(st.get("channel_number") or 0),
+                    network_name=name,
+                    network_type="radio",
+                    info_banner_subtitle=st.get("info_banner_subtitle") or None,
+                ))
+                continue
             if net_type not in _INCLUDED_NETWORK_TYPES:
                 continue
             stations_by_name[name] = st
@@ -295,6 +312,7 @@ def pull_schedule(start_date: datetime.date, days: int) -> Schedule:
     except Exception as e:
         _log.warning("station index load failed: %s", e)
         stations_by_name = {}
+        radio_by_name = {}
 
     # Pre-seed day buckets so suppressed bands are easy to detect.
     for offset in range(days):
@@ -494,8 +512,89 @@ def pull_schedule(start_date: datetime.date, days: int) -> Schedule:
     except Exception as e:
         _log.warning("pull_schedule DB scan failed: %s", e)
 
+    if radio_by_name:
+        try:
+            _radio_listings(schedule, radio_by_name, start_dt, end_dt)
+        except Exception as e:
+            _log.warning("pull_schedule radio listings failed: %s", e)
+
     _enrich_cast_for_schedule(schedule)
     return schedule
+
+
+# A radio station in the listings (2026-12-17). Its schedule is one block
+# a song, which is no listing: it was left out of the Program Guide
+# altogether. It is listed the way the on-screen Guide shows it (the
+# Guide's mergeRadioRuns): the songs that follow one another under one
+# name ("Morning radio", the daypart's) are one entry, from the first to
+# the end of the last. A stretch that runs on into the next part of the
+# listings' day (Morning, Afternoon, Evening, Late Night) is listed again
+# there, as a programme that runs on is not, because a station that is
+# "Evening radio" from six to midnight would otherwise be missing from
+# the Late Night page it is on.
+_RADIO_GAP_SECONDS = 90        # songs this close together are one stretch
+
+
+def _radio_listings(schedule: Schedule, radio_by_name: Dict[str, dict],
+                    start_dt: datetime.datetime, end_dt: datetime.datetime) -> None:
+    placeholders = ",".join(["?"] * len(radio_by_name))
+    with db_util.connect_db(_db_path()) as conn:
+        rows = conn.execute(
+            f"""
+            SELECT station, start_time, end_time, break_info
+            FROM liquid_blocks
+            WHERE start_time >= ? AND start_time < ?
+              AND block_kind = 'content'
+              AND station IN ({placeholders})
+            ORDER BY station ASC, start_time ASC
+            """,
+            [start_dt.isoformat(sep=" ", timespec="seconds"),
+             end_dt.isoformat(sep=" ", timespec="seconds")] + list(radio_by_name.keys()),
+        ).fetchall()
+
+    def bucket_of(t: datetime.datetime):
+        if t.hour < 6:
+            return ((t.date() - datetime.timedelta(days=1)).isoformat(), "Late Night")
+        return (t.date().isoformat(), _band_for(t.hour))
+
+    runs: List[Dict[str, Any]] = []
+    for station, start_iso, end_iso, break_info in rows:
+        try:
+            start = datetime.datetime.fromisoformat(start_iso)
+            end_ = datetime.datetime.fromisoformat(end_iso)
+        except (TypeError, ValueError):
+            continue
+        label = ""
+        try:
+            info = json.loads(break_info) if break_info else {}
+            label = str(((info or {}).get("radio") or {}).get("label") or "").strip()
+        except (TypeError, ValueError, AttributeError):
+            label = ""
+        where = bucket_of(start)
+        last = runs[-1] if runs else None
+        if (last and last["station"] == station and last["label"] == label and last["where"] == where
+                and abs((start - last["end"]).total_seconds()) <= _RADIO_GAP_SECONDS):
+            last["end"] = max(last["end"], end_)
+            continue
+        runs.append({"station": station, "label": label, "where": where, "start": start, "end": end_})
+
+    for run in runs:
+        st = radio_by_name[run["station"]]
+        name = run["label"] or "Music"
+        _bucket_entry(schedule, ListingEntry(
+            start_time=run["start"],
+            duration_min=max(1, int((run["end"] - run["start"]).total_seconds() // 60)),
+            channel_number=int(st.get("channel_number") or 0),
+            network_name=run["station"],
+            block_title=name,
+            show_title=name,
+            is_radio=True,
+        ))
+    # The radio entries were added after the programmes: each part of the
+    # day back in time order (programmes first at the same minute).
+    for bands in schedule.by_day.values():
+        for entries in bands.values():
+            entries.sort(key=lambda e: e.start_time)
 
 
 def _enrich_cast_for_schedule(schedule: Schedule) -> None:
@@ -577,7 +676,29 @@ _LIB_COLUMNS = (
 # Persistent disk cache for TV cast lookups. Keyed by tmdb_show_id;
 # value is the top-N character/actor list. One-time fetch per show
 # per box; subsequent renders are filesystem-local.
-_CAST_CACHE_DIR = os.path.join("runtime", "tvguide_cache", "cast")
+_CAST_CACHE_DIR = os.path.join("runtime", "program_guide_cache", "cast")
+
+
+def _move_old_cache() -> None:
+    """The caches' folder had another name before 2026-12-09: moved once
+    (or, when the new one was made meanwhile, the old one dropped; it is
+    only a cache, filled again as needed)."""
+    old = os.path.join("runtime", "tvguide_cache")
+    new = os.path.join("runtime", "program_guide_cache")
+    try:
+        if not os.path.isdir(old) or os.path.islink(old):
+            return
+        if not os.path.exists(new):
+            os.rename(old, new)
+        else:
+            import shutil
+            shutil.rmtree(old)
+        _log.info("Program Guide caches now in %s", new)
+    except OSError as e:
+        _log.info("Program Guide caches: the old folder stays (%s)", e)
+
+
+_move_old_cache()
 _CAST_TOP_N = 4
 
 
@@ -694,7 +815,7 @@ def _bucket_entry(schedule: Schedule, entry: ListingEntry) -> None:
     """Drop a listing entry into the right (day, band) bucket. Late
     Night entries that started before midnight stay on their start-
     date day; entries that fall between midnight and 06:00 roll back
-    to the previous day's Late Night band (1985 TV Guide convention)."""
+    to the previous day's Late Night band (as 1980s listings magazines did)."""
     hour = entry.start_time.hour
     day_key = entry.start_time.date()
     if 0 <= hour < 6:
@@ -761,11 +882,11 @@ ENTRIES_PER_BAND_PAGE = 60
 # external file resolution. Targets: 5.5×8.5 digest portrait, 0.4"
 # top/bottom margins, 0.45" inside / 0.35" outside (gutter), two-
 # column listings flow.
-_TVGUIDE_CSS = """
+_PROGRAM_GUIDE_CSS = """
 @page {
     size: 5.5in 8.5in;
     /* Tight 1985-newsprint margins so columns get the most width
-       possible. Real 1985 TV Guide ran ~0.25in outside, ~0.3in
+       possible. Real 1980s listings magazines ran ~0.25in outside, ~0.3in
        inside (binding). */
     margin: 0.3in 0.28in 0.35in 0.38in;
     @bottom-center {
@@ -1264,13 +1385,19 @@ html, body {
     color: var(--navy);
     background: rgba(0,0,0,0.02);
 }
+.tvg-chart-corner { width: 1.45in; }
 .tvg-chart-rowhead {
     text-align: left;
     padding: 3pt 4pt 3pt 0;
     font-weight: 700;
     white-space: nowrap;
     border-right: 1px solid var(--hairline);
-    width: 1.1in;
+    width: 1.45in;
+    /* A station name is 16 characters at most (station_io); 1.45in
+       fits 16 capitals beside the number. Wider letters than that end
+       in "…" rather than run into the shows (2026-12-09). */
+    overflow: hidden;
+    text-overflow: ellipsis;
 }
 .tvg-chart-net {
     margin-left: 0.3em;
@@ -1303,7 +1430,7 @@ VALID_RENDER_MODES = {RENDER_MODE_SINGLE, RENDER_MODE_BOOKLET}
 PDF_EXPORT_DIR = os.path.join("runtime", "exports")
 
 
-_IMAGE_CACHE_DIR = os.path.join("runtime", "tvguide_cache", "images")
+_IMAGE_CACHE_DIR = os.path.join("runtime", "program_guide_cache", "images")
 
 
 def _cached_image_path(url: str) -> str:
@@ -1482,7 +1609,7 @@ def cached_pdf_path(
         suffix = f"_v{_slugify(volume or '')}n{_slugify(issue or '')}"
     return os.path.join(
         PDF_EXPORT_DIR,
-        f"tvguide_{start_date.isoformat()}_{days}d_{mode}_{edition_slug}{suffix}.pdf",
+        f"program_guide_{start_date.isoformat()}_{days}d_{mode}_{edition_slug}{suffix}.pdf",
     )
 
 
@@ -1563,16 +1690,16 @@ def register_housekeeping_tasks() -> None:
     def _handler() -> Dict[str, Any]:
         return prune_old_pdfs()
 
-    housekeeping_registry.register("tvguide_pdf_prune", _handler)
+    housekeeping_registry.register("program_guide_pdf_prune", _handler)
     housekeeping_io.upsert_task(
-        "tvguide_pdf_prune",
+        "program_guide_pdf_prune",
         schedule_kind="daily_at",
         schedule_value="03:30",
         enabled=True,
     )
 
 
-_FILENAME_DATE_RE = re.compile(r"^tvguide_(\d{4}-\d{2}-\d{2})_")
+_FILENAME_DATE_RE = re.compile(r"^program_guide_(\d{4}-\d{2}-\d{2})_")
 
 
 def prune_old_pdfs(retention_days: int = CACHED_PDF_RETENTION_DAYS) -> Dict[str, Any]:
@@ -1581,7 +1708,7 @@ def prune_old_pdfs(retention_days: int = CACHED_PDF_RETENTION_DAYS) -> Dict[str,
     call when the export dir doesn't exist yet (just no-ops).
 
     Predicate (post-2026-05-13 P1 #36): prefer the embedded start
-    date in the filename (`tvguide_YYYY-MM-DD_…`) over `st_mtime`.
+    date in the filename (`program_guide_YYYY-MM-DD_…`) over `st_mtime`.
     Mtime drifts whenever the file is re-rendered or touched, so a
     cosmetic re-render kept evergreen PDFs alive forever even
     though the schedule they describe was months old. We still
@@ -1666,7 +1793,7 @@ def render_listings_html(
         "<!doctype html><html lang='en'><head>"
         "<meta charset='utf-8'>"
         f"<title>{_esc(edition_name)} — Guide</title>"
-        f"<style>{_TVGUIDE_CSS}</style>"
+        f"<style>{_PROGRAM_GUIDE_CSS}</style>"
         "</head><body>"
         + "".join(digest_pages) +
         "</body></html>"
@@ -2054,7 +2181,10 @@ def _render_chart_pages(schedule: Schedule) -> List[str]:
             f"&middot; {_strftime(date, '%b %-d')}</span>"
             f"</div>"
             f"<table class='tvg-chart-table'>"
-            f"<thead><tr><th></th>{head_cells}</tr></thead>"
+            # The corner sets the station column's width: with a fixed
+            # table layout the first row decides, and a bare corner left
+            # it an equal share of the page (2026-12-09).
+            f"<thead><tr><th class='tvg-chart-corner'></th>{head_cells}</tr></thead>"
             f"<tbody>{''.join(rows)}</tbody>"
             f"</table>"
             f"</div>"

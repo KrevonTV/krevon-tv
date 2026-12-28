@@ -639,7 +639,7 @@ def _regenerate_window_for_override(override: Dict[str, Any],
     # station. LiquidManager is a Borg singleton that loads all
     # station schedules once at __init__; without an explicit refresh
     # here, get_play_point keeps walking the PRE-override block list
-    # and the on-TV guide / now-showing panel display the displaced
+    # and the Guide / now-showing panel display the displaced
     # underlying content (e.g. the Cheers ep that the Coco override
     # is replacing) instead of the override itself. The grid is
     # unaffected because it queries the DB directly. Surfaced via

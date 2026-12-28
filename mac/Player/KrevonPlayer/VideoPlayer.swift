@@ -69,6 +69,8 @@ struct PlaybackEntry: Sendable {
     /// option so the show's chosen track is selected regardless of
     /// which track carries the file's 'default' flag. nil = file default.
     var audioLang: String? = nil
+    /// A song's level in dB (PlanItem.gain_db), as this file's own `af`.
+    var gainDB: Double? = nil
 }
 
 /// Render-context bridge function called from mpv's video thread when
@@ -223,8 +225,12 @@ final class VideoPlayer: NSObject {
     private static let platformAudioOutput = "avfoundation,coreaudio"
     private static let platformHwdec = "videotoolbox"
     private static let platformTerminal = "yes"
+    private static let platformAudioExclusive = "no"
     #else
-    private static let platformAudioOutput = "audiounit"
+    private static let platformAudioExclusive = "yes"
+    /// `-engineAudio null` (a launch argument) plays no sound: testing in
+    /// the simulator stays silent, as KVPlayerView's.
+    private static let platformAudioOutput = UserDefaults.standard.string(forKey: "engineAudio") ?? "audiounit"
     private static let platformHwdec = "videotoolbox-copy"
     private static let platformTerminal = "no"
     #endif
@@ -257,6 +263,11 @@ final class VideoPlayer: NSObject {
             // never initialises, so no listener is ever left behind; it
             // stays as the fallback.
             "ao": Self.platformAudioOutput,
+            // iPhone and Apple TV: the sound is the app's own, not mixed
+            // with other apps' (audiounit asks for MixWithOthers without
+            // it, and an app that mixes is never the Now Playing app:
+            // CarPlay and the lock screen passed it by). 2026-12-09.
+            "audio-exclusive": Self.platformAudioExclusive,
             // CRITICAL: keep-open=no makes mpv advance to next playlist
             // entry when the current one ends (or hits end-time). With
             // keep-open=yes (the default in some configs), mpv pauses at
@@ -365,6 +376,16 @@ final class VideoPlayer: NSObject {
             return
         }
 
+        #if os(iOS)
+        // Each file, as it is about to be opened, is asked for at the
+        // address the server answers at now (handleEvent, MPV_EVENT_HOOK):
+        // a phone's queue is made of addresses, and one made on the home
+        // Wi-Fi was all asked for at the home address after the phone had
+        // left it (in the car, 2026-12-16: every song sat at 0:00, the
+        // server never saw one of them asked for).
+        mpv_hook_add(handle, 0, "on_load", 50)
+        #endif
+
         // Observe playlist-pos so we know when mpv advances to a new entry.
         mpv_observe_property(handle, 0, "playlist-pos", MPV_FORMAT_INT64)
 
@@ -420,12 +441,74 @@ final class VideoPlayer: NSObject {
     /// over ~3 s and restarted at audio-format changes, so a loud ad
     /// blared for about half a second before it leveled; the
     /// compressor acts in 10 ms, the limiter in 5 ms.
+    /// The house leveling mpv runs ("lavfi=[...]" or ""): kept to tell when
+    /// a sync brings a different one.
+    private var houseAF = ""
+    private var houseApplied = false
+
+    /// A measured song's level: mpv's `af` for that file alone, in place of
+    /// the house leveling: `gain` dB louder (below 0, quieter), then the
+    /// limiter, for the quiet songs that are turned up. The house leveling
+    /// is a compressor made for a TV's ads and shows: on a song it squeezed
+    /// the music and took about 3 dB off it (2026-12-14; until then a
+    /// song's volume went ahead of it). The same as the server's
+    /// music_loudness.af_option.
+    private static func songFilter(_ gain: Double, eq: Bool = false) -> String {
+        String(format: "lavfi=[volume=%.1fdB%@,alimiter=limit=0.84:attack=5:release=50:level=disabled]",
+               gain, eq ? MusicEQ.chain() : "")
+    }
+
+    /// That filter as a loadfile option; %n% quotes the value (it holds
+    /// commas). nil for a song not measured yet: the house leveling, as
+    /// everything else.
+    static func gainOption(_ gain: Double?, eq: Bool = false) -> String? {
+        guard let gain else { return nil }
+        let value = songFilter(gain, eq: eq)
+        return "af=%\(value.utf8.count)%\(value)"
+    }
+
+    /// A song on the phone plays over the server's level (-16 LUFS), at
+    /// the level the other music apps play at. Two levels, this device's
+    /// choice (Settings, Playback: Music level), as they have: Normal, 2
+    /// dB over the server's (-14 LUFS: in a car, the same song at one
+    /// stereo setting matched the other app at its Normal), and Loud, 3 dB
+    /// over that (-11), where quiet records lean on the limiter.
+    static let phoneLoudKey = "krevon.music.loud"
+    static var phoneLoud: Bool { UserDefaults.standard.bool(forKey: phoneLoudKey) }
+    static var phoneSongLift: Double { phoneLoud ? 5.0 : 2.0 }
+
+    /// The phone's level was changed while a song plays: that song at the
+    /// new level at once (its own filter, for this file: the engine puts
+    /// the house's back when it ends, as after any song).
+    func musicRelevelPlaying(gain: Double?) {
+        guard let mpv, let gain else { return }
+        let r = mpv_set_property_string(mpv, "af", Self.songFilter(gain + Self.phoneSongLift, eq: true))
+        if r < 0 { NSLog("%@", "[VideoPlayer] the song's level was not changed: \(mpvErrorString(r))") }
+    }
+
+    /// The address a song still in the queue plays from.
+    func musicURL(entryID: Int64) -> String? {
+        guard let i = playlistIDs().firstIndex(of: Int(entryID)) else { return nil }
+        return getStringProperty("playlist/\(i)/filename")
+    }
+
+    /// A song's level for this screen: the phone's (sound only), or a TV's.
+    private func songOption(_ gain: Double?, phone: Bool) -> String? {
+        Self.gainOption(phone ? gain.map { $0 + Self.phoneSongLift } : gain, eq: phone)
+    }
+
     func applyLoudnessFilter(enabled: Bool, targetLufs: Int, masterAF: String? = nil) {
         guard let mpv else { return }
         let fallback = "lavfi=[acompressor=threshold=\(targetLufs - 2)dB:ratio=4:attack=10:"
             + "release=300:makeup=2,alimiter=limit=0.84:attack=5:release=50:level=disabled]"
         let given = masterAF?.trimmingCharacters(in: .whitespaces) ?? ""
         let af = enabled ? (given.isEmpty ? fallback : given) : ""
+        // Unchanged (every sync says it again): left alone. Set again, it
+        // took the place of the level of the song playing (a song's level
+        // is its own filter), for the rest of that song.
+        if houseApplied, af == houseAF { return }
+        houseApplied = true
+        houseAF = af
         let r = mpv_set_property_string(mpv, "af", af)
         if r < 0 {
             NSLog("%@", "[VideoPlayer] failed to set af=\(af): \(mpvErrorString(r))")
@@ -789,9 +872,19 @@ final class VideoPlayer: NSObject {
         // reserves as its separator) — matches the file's track lang
         // tags, overriding the 'default' disposition (Delicious in
         // Dungeon: English present but Japanese flagged default).
-        if let lang = entry.audioLang, !lang.isEmpty {
+        #if os(iOS)
+        // The phone's sound-track menu sets `aid` while a file plays.
+        // Naming it here makes it this file's own: mpv puts back what it
+        // was when the file ends, so a pick never follows into the next
+        // file (whose second track may be another language, or missing:
+        // an `aid` the file doesn't have plays no sound at all).
+        opts.append("aid=auto")
+        #endif
+        loadedAudioLang = viewerAudioLang ?? entry.audioLang
+        if let lang = loadedAudioLang, !lang.isEmpty {
             opts.append("alang=\(lang)")
         }
+        if let g = Self.gainOption(entry.gainDB) { opts.append(g) }
         // (Subtitle auto-on is handled in the FILE_LOADED / sidecar-
         // attach re-apply, not here — Krevon's subs are sidecars added
         // after load, which a baked slang= option wouldn't catch.)
@@ -888,6 +981,16 @@ final class VideoPlayer: NSObject {
         sendCommand(["set", "pause", paused ? "yes" : "no"])
     }
 
+    /// Pause without waiting for the player to answer. When the car or
+    /// the headphones go away the player is busy with its sound output,
+    /// and asking it the usual way held the app still until it was done
+    /// (4 s as a car's screen came back, the phone's diary, 2026-12-15).
+    func pauseWithoutWaiting() {
+        guard let mpv else { return }
+        var paused: Int32 = 1
+        mpv_set_property_async(mpv, 0, "pause", MPV_FORMAT_FLAG, &paused)
+    }
+
     // MARK: - Volume / playback controls
 
     /// Adjust volume by `delta` (typically ±5). mpv clamps to its
@@ -961,9 +1064,29 @@ final class VideoPlayer: NSObject {
     /// Replace the playlist with an ordered list of stream URLs and
     /// start at `startIndex`. Audio-only; the WebView stays on top as
     /// the UI. Mirrors the Linux /player/music/play behaviour.
-    func playMusicQueue(urls: [String], startIndex: Int) {
+    /// `audioOnly`: the songs play with no picture (vid=no) and their own
+    /// clock (video-sync=audio), each per file so the next video is as
+    /// before. The phone's Music tab draws its own cover; with a song's
+    /// cover as a picture timed to the screen, the sound stopped when the
+    /// app went to the background (the picture is not drawn there, so the
+    /// engine waited for screen refreshes that never came).
+    /// `readAhead`: the engine reads the next song while this one plays
+    /// (false on the phone since 2026-12-11: the phone fetches the next
+    /// songs itself, into its song cache, and they play from there).
+    func playMusicQueue(urls: [String], startIndex: Int, audioOnly: Bool = false, gains: [Double?] = [],
+                        readAhead: Bool = true) {
         guard !urls.isEmpty else { return }
         let start = max(0, min(startIndex, urls.count - 1))
+        buildingMusicQueue = true
+        defer { buildingMusicQueue = false }
+        // The next song read whole while this one plays (each is read whole
+        // as it starts, so the engine moves on to the next one early): a
+        // stretch without signal on the road doesn't stop the music at the
+        // song change (2026-12-10, after the music polish review).
+        if audioOnly, readAhead {
+            musicPrefetch = true
+            setStringProperty("prefetch-playlist", "yes")
+        }
         sendCommand(["stop"])
         sendCommand(["playlist-clear"])
         sendCommand(["set", "pause", "no"])
@@ -973,7 +1096,15 @@ final class VideoPlayer: NSObject {
         // the Mac). Rest are `append` so prev/next traverse the whole
         // queue; jump to the requested start once playback is live.
         for (i, u) in urls.enumerated() {
-            sendCommand(["loadfile", u, i == 0 ? "replace" : "append"])
+            var args = ["loadfile", u, i == 0 ? "replace" : "append"]
+            var opts: [String] = []
+            // Songs are read in whole as soon as they start (a few MB):
+            // a dead spot on the road doesn't stop the one playing.
+            if audioOnly { opts.append("vid=no,video-sync=audio,cache=yes,cache-secs=3600,demuxer-readahead-secs=3600") }
+            // Each song at one level (its measured gain).
+            if i < gains.count, let g = songOption(gains[i], phone: audioOnly) { opts.append(g) }
+            if !opts.isEmpty { args += ["-1", opts.joined(separator: ",")] }
+            sendCommand(args)
         }
         if start != 0 {
             sendCommand(["set", "playlist-pos", String(start)])
@@ -984,11 +1115,8 @@ final class VideoPlayer: NSObject {
         // is unique + stable across shuffle AND duplicate URLs (same
         // track twice), so the now-playing slot maps back exactly.
         var ids: [Int: Int] = [:]
-        let count = getIntProperty("playlist-count") ?? urls.count
-        for i in 0..<max(0, count) {
-            if let eid = getIntProperty("playlist/\(i)/id") {
-                ids[eid] = i
-            }
+        for (i, eid) in playlistIDs().enumerated() where eid >= 0 {
+            ids[eid] = i
         }
         musicIDToOrig = ids
     }
@@ -998,18 +1126,249 @@ final class VideoPlayer: NSObject {
     // the UI's queue[] is in submit order. id-based mapping is
     // shuffle- and duplicate-safe (URL-string matching was not).
     private var musicIDToOrig: [Int: Int] = [:]
+    /// The engine reads the next song ahead (a music queue is playing).
+    private var musicPrefetch = false
+    private var buildingMusicQueue = false
 
     private func musicOrigPos() -> Int {
         let pos = getIntProperty("playlist-pos") ?? -1
-        if pos >= 0, let eid = getIntProperty("playlist/\(pos)/id"),
-           let orig = musicIDToOrig[eid] {
+        let ids = playlistIDs()
+        if ids.indices.contains(pos), let orig = musicIDToOrig[ids[pos]] {
             return orig
         }
         return pos
     }
 
+    // MARK: the queue's entries, kept (2026-12-11)
+
+    /// The playlist's entry ids in order, as last read. Every change to the
+    /// playlist goes through `sendCommand` (it bumps `playlistGen`), so the
+    /// copy is good until then. Before, the Music tab asked the engine for
+    /// each entry, one at a time on the main thread: Coming up asked for 500
+    /// on every redraw, and the status poll ~16 times every 0.7 s. While the
+    /// engine was busy starting or dropping a song (skipping in the car on
+    /// cellular) each ask waited for it, the app stopped answering, and
+    /// CarPlay closed it with the music still playing.
+    private var playlistGen = 0
+    private var idsCache: (gen: Int, ids: [Int])?
+
+    private func playlistIDs() -> [Int] {
+        if let c = idsCache, c.gen == playlistGen { return c.ids }
+        let count = getIntProperty("playlist-count") ?? 0
+        let ids = (0..<max(0, count)).map { getIntProperty("playlist/\($0)/id") ?? -1 }
+        idsCache = (playlistGen, ids)
+        return ids
+    }
+
+    private static let playlistCommands: Set<String> = [
+        "loadfile", "loadlist", "playlist-clear", "playlist-move", "playlist-remove",
+        "playlist-shuffle", "playlist-unshuffle", "stop",
+    ]
+
+    /// The songs after the one playing, in the order they will play
+    /// (shuffled or not): each one's place in the queue as given and its
+    /// playlist entry id. At most `limit`.
+    /// `held`: the entry waited for while the player is stopped (no
+    /// position then: the list began at the top of the queue).
+    /// `at`: the playlist position as last read (MusicNow's status), so
+    /// the engine isn't asked again.
+    func musicUpcoming(limit: Int = 200, held: Int64? = nil, at: Int? = nil) -> [(orig: Int, entryID: Int64)] {
+        upcoming(ids: playlistIDs(), pos: at ?? getIntProperty("playlist-pos") ?? -1, limit: limit, held: held)
+    }
+
+    private func upcoming(ids: [Int], pos: Int, limit: Int, held: Int64?) -> [(orig: Int, entryID: Int64)] {
+        var pos = pos
+        if pos < 0, let held {
+            guard let i = ids.firstIndex(of: Int(held)) else { return [] }
+            pos = i
+        }
+        var out: [(orig: Int, entryID: Int64)] = []
+        var i = max(pos + 1, 0)
+        while i < ids.count && out.count < limit {
+            if let orig = musicIDToOrig[ids[i]] { out.append((orig, Int64(ids[i]))) }
+            i += 1
+        }
+        return out
+    }
+
     func musicNext() { sendCommand(["playlist-next", "weak"]) }
+
+    /// The entry `step` places on in play order from the entry with this id
+    /// (nil: from playlist position `at`, as last read), round the ends
+    /// when `wrap`: its place in the queue as given, its id and its
+    /// playlist position. For a skip shown before the engine is asked
+    /// (the phone's Music, 2026-12-11).
+    func musicEntry(from entryID: Int64?, at: Int?, step: Int, wrap: Bool) -> (orig: Int, entryID: Int64, index: Int)? {
+        let ids = playlistIDs()
+        guard !ids.isEmpty else { return nil }
+        let start: Int
+        if let entryID {
+            guard let i = ids.firstIndex(of: Int(entryID)) else { return nil }
+            start = i
+        } else {
+            start = at ?? getIntProperty("playlist-pos") ?? -1
+        }
+        guard ids.indices.contains(start) else { return nil }
+        var to = start + step
+        if !ids.indices.contains(to) {
+            guard wrap else { return nil }
+            to = ((to % ids.count) + ids.count) % ids.count
+        }
+        guard let orig = musicIDToOrig[ids[to]] else { return nil }
+        return (orig, Int64(ids[to]), to)
+    }
+
+    /// A song added to the music queue (the phone's Play Next and Add to
+    /// Queue, 2026-12-10): appended, then moved to play next when asked;
+    /// `orig` is its place in the caller's queue. Its entry id, or nil.
+    @discardableResult
+    func musicAdd(url: String, orig: Int, gain: Double? = nil, audioOnly: Bool = false, next: Bool = false) -> Int64? {
+        var opts: [String] = []
+        if audioOnly { opts.append("vid=no,video-sync=audio,cache=yes,cache-secs=3600,demuxer-readahead-secs=3600") }
+        if let g = songOption(gain, phone: audioOnly) { opts.append(g) }
+        var args = ["loadfile", url, "append"]
+        if !opts.isEmpty { args += ["-1", opts.joined(separator: ",")] }
+        // The copy kept gets the new entry (one ask), not a read of the whole
+        // playlist again: a radio's 25 songs added one after another each
+        // read every entry on the main thread.
+        var ids = playlistIDs()
+        guard sendCommand(args), let eid = getIntProperty("playlist/\(ids.count)/id") else { return nil }
+        ids.append(eid)
+        idsCache = (playlistGen, ids)
+        let count = ids.count
+        musicIDToOrig[eid] = orig
+        let pos = getIntProperty("playlist-pos") ?? -1
+        if next, pos >= 0, pos + 1 < count - 1,
+           sendCommand(["playlist-move", String(count - 1), String(pos + 1)]) {
+            ids.removeLast()
+            ids.insert(eid, at: pos + 1)
+            idsCache = (playlistGen, ids)
+        }
+        return Int64(eid)
+    }
+
+    /// A song still to come swapped for the same song at another address
+    /// (the phone's copy of it, fetched meanwhile): the new entry takes the
+    /// old one's place and its place in the queue as given. Its entry id;
+    /// nil when it is the one playing, already played, or not there.
+    func musicReplace(entryID: Int64, url: String, gain: Double? = nil, audioOnly: Bool = false) -> Int64? {
+        var ids = playlistIDs()
+        let pos = getIntProperty("playlist-pos") ?? -1
+        guard let i = ids.firstIndex(of: Int(entryID)), i > pos, let orig = musicIDToOrig[Int(entryID)] else { return nil }
+        var opts: [String] = []
+        if audioOnly { opts.append("vid=no,video-sync=audio,cache=yes,cache-secs=3600,demuxer-readahead-secs=3600") }
+        if let g = songOption(gain, phone: audioOnly) { opts.append(g) }
+        var args = ["loadfile", url, "append"]
+        if !opts.isEmpty { args += ["-1", opts.joined(separator: ",")] }
+        guard sendCommand(args), let eid = getIntProperty("playlist/\(ids.count)/id") else { return nil }
+        ids.append(eid)
+        idsCache = (playlistGen, ids)
+        // To the old one's place (it moves down one), then the old one out.
+        guard sendCommand(["playlist-move", String(ids.count - 1), String(i)]) else {
+            if sendCommand(["playlist-remove", String(ids.count - 1)]) { ids.removeLast() }
+            idsCache = (playlistGen, ids)
+            return nil
+        }
+        ids.removeLast()
+        ids.insert(eid, at: i)
+        musicIDToOrig[eid] = orig
+        if sendCommand(["playlist-remove", String(i + 1)]) {
+            ids.remove(at: i + 1)
+            musicIDToOrig[Int(entryID)] = nil
+        }
+        idsCache = (playlistGen, ids)
+        return Int64(eid)
+    }
+
+    /// The song before the one playing, in play order: its place in the
+    /// queue as given (the phone's Coming up shows it dimmed).
+    func musicBefore() -> Int? {
+        let pos = getIntProperty("playlist-pos") ?? -1
+        let ids = playlistIDs()
+        guard pos > 0, ids.indices.contains(pos - 1) else { return nil }
+        return musicIDToOrig[ids[pos - 1]]
+    }
+
+    /// The phone's Coming up, dragged (2026-12-10): the song with this
+    /// entry id moves to play just before `before` (nil: last).
+    func musicMove(entryID: Int64, before: Int64?) {
+        let ids = playlistIDs()
+        let count = ids.count
+        func index(_ id: Int64) -> Int? { ids.firstIndex(of: Int(id)) }
+        guard let from = index(entryID) else { return }
+        let to = before.flatMap(index) ?? count
+        guard to != from, to != from + 1 else { return }
+        guard sendCommand(["playlist-move", String(from), String(to)]) else { return }
+        // The copy kept, moved the same way (mpv puts it before `to`).
+        var moved = ids
+        let e = moved.remove(at: from)
+        moved.insert(e, at: from < to ? to - 1 : to)
+        idsCache = (playlistGen, moved)
+    }
+
+    /// The phone's Coming up, a song swiped away: out of the queue.
+    func musicRemove(entryID: Int64) {
+        let pos = getIntProperty("playlist-pos") ?? -1
+        var ids = playlistIDs()
+        guard let i = ids.firstIndex(of: Int(entryID)), i != pos else { return }
+        guard sendCommand(["playlist-remove", String(i)]) else { return }
+        // The copy kept, without it (Clear removes them one by one).
+        ids.remove(at: i)
+        idsCache = (playlistGen, ids)
+    }
+
+    /// A song of the music queue couldn't be played (its playlist entry
+    /// id). Set by the phone's Music tab while it plays; nil otherwise.
+    var onMusicLoadError: ((Int64) -> Void)?
+
+    /// The queue's original position (as given to playMusicQueue) of the
+    /// entry with this id.
+    func musicOrigIndex(entryID: Int64) -> Int? { musicIDToOrig[Int(entryID)] }
+
+    /// Stop where the queue is, keeping it (waiting for a connection).
+    func musicHold() { sendCommand(["stop", "keep-playlist"]) }
+
+    /// Play the queue's entry with this id (or the one after it); false
+    /// when the queue has no such entry.
+    @discardableResult
+    func musicPlay(entryID: Int64, next: Bool = false) -> Bool {
+        let ids = playlistIDs()
+        guard let i = ids.firstIndex(of: Int(entryID)) else { return false }
+        let target = next ? i + 1 : i
+        guard target < ids.count else { return false }
+        sendCommand(["playlist-play-index", String(target)])
+        return true
+    }
     func musicPrev() { sendCommand(["playlist-prev", "weak"]) }
+
+    /// Play the queue's song at this place in the queue as it was handed
+    /// over, now; the queue and its order (shuffled or not) stay as they
+    /// are (the music page's Coming up, "play from here"; 2026-12-12).
+    /// False when the queue has no such song.
+    @discardableResult
+    func musicJump(toQueueIndex index: Int) -> Bool {
+        let ids = playlistIDs()
+        guard let i = ids.firstIndex(where: { musicIDToOrig[$0] == index }) else { return false }
+        sendCommand(["playlist-play-index", String(i)])
+        setPaused(false)
+        return true
+    }
+
+    // The engine as the Mac player's track keys use it (MusicTrackKeys):
+    // its place in the playlist, the song's time and length, a move to a
+    // place in the playlist.
+    func musicPlaylistPlace() -> Int? { getIntProperty("playlist-pos") }
+    func musicSongTime() -> Double { getDoubleProperty("time-pos") ?? 0 }
+    func musicSongLength() -> Double { getDoubleProperty("duration") ?? 0 }
+    func musicGo(toPlaylistPlace place: Int) { sendCommand(["playlist-play-index", String(place)]) }
+
+    /// The playlist entry id of the song playing (nil: none).
+    func musicCurrentEntryID() -> Int64? {
+        guard let pos = getIntProperty("playlist-pos") else { return nil }
+        let ids = playlistIDs()
+        guard ids.indices.contains(pos) else { return nil }
+        return Int64(ids[pos])
+    }
 
     // Shuffle is a playlist mutation, not a queryable bool — track
     // the desired state (one player == one mpv == one session).
@@ -1017,6 +1376,11 @@ final class VideoPlayer: NSObject {
 
     func musicShuffle(on: Bool) {
         sendCommand([on ? "playlist-shuffle" : "playlist-unshuffle"])
+        if on, let pos = getIntProperty("playlist-pos"), pos > 0 {
+            // mpv shuffles the song playing too: the songs that land
+            // before it were never played (2026-12-09). It goes first.
+            sendCommand(["playlist-move", String(pos), "0"])
+        }
         musicShuffleOn = on
     }
 
@@ -1035,30 +1399,110 @@ final class VideoPlayer: NSObject {
         }
     }
 
-    private func musicRepeatMode() -> String {
-        let lf = getStringProperty("loop-file") ?? "no"
-        if lf == "inf" || lf == "yes" { return "one" }
-        let lp = getStringProperty("loop-playlist") ?? "no"
-        if lp == "inf" || lp == "yes" { return "all" }
-        return "off"
-    }
-
     /// Now-playing snapshot for the music UI's ~1s poll. Shape mirrors
     /// the Linux /player/music/status JSON so music.js consumes both
     /// players identically.
     func musicStatus() -> [String: Any] {
+        guard let mpv else { return musicStatus(MusicRead(), ids: []) }
+        return musicStatus(Self.readMusic(MPVHandle(p: mpv)), ids: playlistIDs())
+    }
+
+    /// What the status needs from the engine, read in one go.
+    struct MusicRead: Sendable {
+        var pos = -1
+        var time: Double?
+        var duration: Double?
+        var paused = false
+        var title = ""
+        var idle = true
+        var loopFile = "no"
+        var loopPlaylist = "no"
+        /// Waiting for data, and seconds of it read ahead (streamHealth).
+        var stalled = false
+        var ahead: Double = 0
+        /// The playlist's entry ids, when asked for (the copy kept was old).
+        var ids: [Int]?
+    }
+
+    private struct MPVHandle: @unchecked Sendable { let p: OpaquePointer }
+
+    private nonisolated static func readMusic(_ h: MPVHandle, ids: Bool = false) -> MusicRead {
+        func str(_ name: String) -> String? {
+            guard let c = mpv_get_property_string(h.p, name) else { return nil }
+            defer { mpv_free(c) }
+            return String(cString: c)
+        }
+        func int(_ name: String) -> Int? {
+            guard let raw = str(name) else { return nil }
+            return Int(raw) ?? Double(raw).map { Int($0.rounded()) }
+        }
+        var r = MusicRead()
+        r.pos = int("playlist-pos") ?? -1
+        r.time = str("time-pos").flatMap(Double.init)
+        r.duration = str("duration").flatMap(Double.init)
+        r.paused = str("pause")?.lowercased() == "yes"
+        r.title = str("media-title") ?? ""
+        r.idle = str("idle-active").map { $0.lowercased() == "yes" } ?? true
+        r.loopFile = str("loop-file") ?? "no"
+        r.loopPlaylist = str("loop-playlist") ?? "no"
+        r.stalled = str("paused-for-cache")?.lowercased() == "yes"
+        r.ahead = str("demuxer-cache-duration").flatMap(Double.init) ?? 0
+        if ids {
+            let count = int("playlist-count") ?? 0
+            r.ids = (0..<max(0, count)).map { int("playlist/\($0)/id") ?? -1 }
+        }
+        return r
+    }
+
+    private func musicStatus(_ r: MusicRead, ids: [Int]) -> [String: Any] {
+        let orig = ids.indices.contains(r.pos) ? musicIDToOrig[ids[r.pos]] ?? r.pos : r.pos
+        let lf = r.loopFile, lp = r.loopPlaylist
+        let repeatMode = (lf == "inf" || lf == "yes") ? "one" : (lp == "inf" || lp == "yes") ? "all" : "off"
         return [
             "ok": true,
-            "pos": musicOrigPos(),
-            "count": getIntProperty("playlist-count") ?? 0,
-            "time": currentTimeSeconds() ?? 0,
-            "duration": durationSeconds() ?? 0,
-            "paused": currentlyPaused(),
-            "title": getStringProperty("media-title") ?? "",
-            "idle": !isLoaded(),
+            "pos": orig,
+            "index": r.pos,
+            "count": ids.count,
+            "time": r.time ?? 0,
+            "duration": r.duration ?? 0,
+            "paused": r.paused,
+            "title": r.title,
+            "idle": r.idle,
             "shuffle": musicShuffleOn,
-            "repeat": musicRepeatMode(),
+            "repeat": repeatMode,
+            "stalled": r.stalled,
+            "ahead": r.ahead,
+            // The next songs in play order, as indices into the queue given
+            // (the music channel's Coming up strip; Linux sends the same).
+            "upcoming": upcoming(ids: ids, pos: r.pos, limit: 4, held: nil).map(\.orig),
         ]
+    }
+
+    /// Asked of the engine on a queue of its own, not the main thread
+    /// (2026-12-11): the engine answers only between its own steps, and
+    /// starting or dropping a song over a weak signal can hold it. nil
+    /// while the last ask is still waiting (asks don't pile up).
+    private static let statusQueue = DispatchQueue(label: "krevon.music-status", qos: .userInitiated)
+    private var statusAsked = false
+    /// When the ask still waiting began (the phone's stall log).
+    private(set) var statusAskedAt: Date?
+
+    func musicStatusOffMain() async -> [String: Any]? {
+        guard let mpv, !statusAsked else { return nil }
+        statusAsked = true
+        statusAskedAt = Date()
+        let h = MPVHandle(p: mpv)
+        let gen = playlistGen
+        let wantIDs = idsCache?.gen != gen
+        let r = await withCheckedContinuation { (done: CheckedContinuation<MusicRead, Never>) in
+            Self.statusQueue.async { done.resume(returning: Self.readMusic(h, ids: wantIDs)) }
+        }
+        statusAsked = false
+        statusAskedAt = nil
+        if let ids = r.ids, gen == playlistGen { idsCache = (gen, ids) }
+        // The playlist changed while it was read: its entries on the next ask.
+        guard let c = idsCache, c.gen == playlistGen else { return nil }
+        return musicStatus(r, ids: c.ids)
     }
 
     // MARK: - Subtitles (CC button)
@@ -1357,9 +1801,171 @@ final class VideoPlayer: NSObject {
         // sub-add <url> [<flags> [<title> [<lang>]]]. The language is
         // given rather than left to mpv's guess from the file name, so
         // the per-show preferred subtitle language finds the sidecar.
-        var args = ["sub-add", url.absoluteString, "auto", title ?? ""]
+        var args = ["sub-add", url.isFileURL ? url.path : url.absoluteString, "auto", title ?? ""]
         if let lang, !lang.isEmpty { args.append(lang) }
         sendCommand(args)
+    }
+
+    // MARK: - a stream in place of the file (the phone)
+
+    /// Subtitles that come with a stream rather than beside a file (the
+    /// phone's copies at a quality: the server's WebVTT tracks), keyed by
+    /// the stream's address; added when that stream has loaded.
+    var streamSubtitles: [String: [(url: URL, lang: String)]] = [:]
+
+    /// A stream's subtitle tracks, fetched: the server's address of each →
+    /// its copy on this device.
+    private var streamSubtitleFiles: [URL: URL] = [:]
+
+    private nonisolated static var streamSubtitleFolder: URL {
+        FileManager.default.temporaryDirectory.appendingPathComponent("krevon-stream-subs", isDirectory: true)
+    }
+
+    /// The stream's subtitles are fetched by the app, to the side, and
+    /// handed to the player as files. Given the server's addresses, the
+    /// player fetched them itself in the middle of playing: the server
+    /// makes a track by reading the whole episode (20 s and more), and
+    /// until it answered the picture did not come up while the sound
+    /// played on, and the app answered no touch (every question it asks
+    /// the player waited behind that fetch; a phone on cellular,
+    /// 2026-12-13: 45 s of sound with no picture).
+    private func attachStreamSubtitles() {
+        guard let path = getStringProperty("path"),
+              let subs = streamSubtitles[path], !subs.isEmpty else { return }
+        Task { [weak self] in
+            for sub in subs {
+                guard let self else { return }
+                let local: URL
+                if let have = self.streamSubtitleFiles[sub.url] {
+                    local = have
+                } else {
+                    guard let got = await Self.fetchStreamSubtitle(sub.url) else { continue }
+                    self.streamSubtitleFiles[sub.url] = got
+                    local = got
+                }
+                // Another programme, or the stream let go, while it was fetched.
+                guard self.getStringProperty("path") == path, self.streamSubtitles[path] != nil else { return }
+                self.addSubtitleURL(local, title: sub.lang, lang: sub.lang)
+            }
+            guard let self, self.getStringProperty("path") == path else { return }
+            self.reapplySubsForClip(path: path)
+        }
+    }
+
+    private nonisolated static func fetchStreamSubtitle(_ url: URL) async -> URL? {
+        var request = URLRequest(url: url)
+        request.timeoutInterval = 180            // the server may be making the track right now
+        guard let (data, response) = try? await URLSession.shared.masterData(for: request),
+              let code = (response as? HTTPURLResponse)?.statusCode, code == 200 || code == 206,
+              !data.isEmpty else { return nil }
+        let folder = streamSubtitleFolder
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let file = folder.appendingPathComponent(UUID().uuidString + ".vtt")
+        do {
+            try data.write(to: file, options: .atomic)
+            return file
+        } catch {
+            return nil
+        }
+    }
+
+    /// The stream was let go: its subtitle copies go too.
+    func forgetStreamSubtitleFiles() {
+        streamSubtitleFiles = [:]
+        try? FileManager.default.removeItem(at: Self.streamSubtitleFolder)
+    }
+
+    /// The same programme from another copy (the phone's stream quality),
+    /// at `seconds`: the file is replaced, so the list doesn't end and the
+    /// episode or movie carries on as it was.
+    /// `sound`: the file's sound track to play (mpv's id), for the file
+    /// itself; a stream carries one and plays that (nil).
+    func switchStream(to url: URL, at seconds: Double, sound: Int? = nil) {
+        let target = url.isFileURL ? url.path : url.absoluteString
+        var opts = "start=\(max(0, seconds)),aid=\(sound.map(String.init) ?? "auto")"
+        // The language the file was loaded in holds for its other copy
+        // (the file after the stream played its first track otherwise).
+        if sound == nil, let lang = viewerAudioLang ?? loadedAudioLang, !lang.isEmpty {
+            opts += ",alang=\(lang)"
+        }
+        sendCommand(["loadfile", target, "replace", "-1", opts])
+    }
+
+    /// The language the last file was asked for in (queueEntry).
+    private var loadedAudioLang: String?
+
+    /// A file was opened at another of the server's addresses than the one
+    /// it was queued with (the phone's diary notes it).
+    var onOpenedElsewhere: (() -> Void)?
+
+    // MARK: - Sound tracks (the phone's menu)
+
+    /// A language the viewer picked from the sound-track menu: the next
+    /// files start in it (over the show's own), until it is cleared.
+    var viewerAudioLang: String?
+
+    struct SoundTrack: Equatable {
+        /// mpv's id (`aid`): the file's sound tracks count from 1.
+        let id: Int
+        let lang: String
+        let title: String
+        let channels: Int
+        let selected: Bool
+    }
+
+    /// The sound tracks of the file that plays, in the file's order.
+    func soundTracks() -> [SoundTrack] {
+        let total = getIntProperty("track-list/count") ?? 0
+        guard total > 0 else { return [] }
+        var out: [SoundTrack] = []
+        for i in 0..<total where getStringProperty("track-list/\(i)/type") == "audio" {
+            guard let id = getIntProperty("track-list/\(i)/id") else { continue }
+            out.append(SoundTrack(
+                id: id,
+                lang: (getStringProperty("track-list/\(i)/lang") ?? "").lowercased(),
+                title: getStringProperty("track-list/\(i)/title") ?? "",
+                channels: getIntProperty("track-list/\(i)/demux-channel-count") ?? 0,
+                selected: getBoolProperty("track-list/\(i)/selected") ?? false))
+        }
+        return out
+    }
+
+    /// Plays that sound track of the file (no pause, no reload).
+    func pickSoundTrack(id: Int) {
+        setStringProperty("aid", "\(id)")
+    }
+
+    private var savedStreamSettings: (cacheSecs: String?, lavf: String?)?
+
+    /// Settings for playing the server's stream on the phone (on) or
+    /// files (off, put back as they were):
+    /// - read about a minute and a half ahead: the stream is made a piece
+    ///   at a time as asked for, and reading an hour ahead (the files'
+    ///   setting) had the server make the whole episode at once;
+    /// - ffmpeg's HLS reader without its own persistent or parallel
+    ///   connections, which it can't use through mpv's networking (it
+    ///   turned them off itself, with a warning at every load).
+    func useStreamSettings(_ on: Bool) {
+        if on {
+            if savedStreamSettings == nil {
+                savedStreamSettings = (getStringProperty("cache-secs"), getStringProperty("demuxer-lavf-o"))
+            }
+            setStringProperty("cache-secs", "90")
+            setStringProperty("demuxer-lavf-o", "http_persistent=0,http_multiple=0")
+        } else if let saved = savedStreamSettings {
+            if let c = saved.cacheSecs { setStringProperty("cache-secs", c) }
+            setStringProperty("demuxer-lavf-o", saved.lavf ?? "")
+            savedStreamSettings = nil
+        }
+    }
+
+    /// How a stream is keeping up: waiting for data, seconds of it read
+    /// ahead, paused by the viewer, and where it is.
+    func streamHealth() -> (stalled: Bool, ahead: Double, paused: Bool, time: Double) {
+        (getBoolProperty("paused-for-cache") ?? false,
+         getDoubleProperty("demuxer-cache-duration") ?? 0,
+         getBoolProperty("pause") ?? false,
+         getDoubleProperty("time-pos") ?? 0)
     }
 
     /// Discover + sub-add sidecar subtitles for the clip mpv just
@@ -1518,6 +2124,7 @@ final class VideoPlayer: NSObject {
         let parts = ["loadfile", url.absoluteString, "replace"].map { strdup($0) }
         defer { parts.forEach { free($0) } }
         args = parts.map { UnsafePointer($0) } + [nil]
+        playlistGen &+= 1
         _ = args.withUnsafeMutableBufferPointer { mpv_command(mpv, $0.baseAddress) }
     }
     #endif
@@ -1537,8 +2144,16 @@ final class VideoPlayer: NSObject {
     /// Send a command to mpv via mpv_command. mpv expects an array of
     /// C strings, null-terminated. Bridging from Swift is verbose but
     /// straightforward.
-    private func sendCommand(_ args: [String]) {
-        guard let mpv else { return }
+    @discardableResult
+    private func sendCommand(_ args: [String]) -> Bool {
+        guard let mpv else { return false }
+        // Anything but a music queue replacing what plays: the next entry
+        // is no longer read ahead (a channel's next clip shouldn't be).
+        if musicPrefetch, !buildingMusicQueue, let c = args.first,
+           c == "playlist-clear" || (c == "loadfile" && args.count > 2 && args[2] == "replace") {
+            musicPrefetch = false
+            setStringProperty("prefetch-playlist", "no")
+        }
 
         // Allocate C strings; libmpv reads them synchronously so we can
         // free them after the call returns.
@@ -1548,12 +2163,16 @@ final class VideoPlayer: NSObject {
         var ptrs: [UnsafePointer<CChar>?] = cStrings.map { UnsafePointer($0) }
         ptrs.append(nil)  // null-terminate
 
+        if let c = args.first, Self.playlistCommands.contains(c) {
+            playlistGen &+= 1
+        }
         let result = ptrs.withUnsafeMutableBufferPointer { buf in
             mpv_command(mpv, buf.baseAddress)
         }
         if result < 0 {
             NSLog("%@", "[VideoPlayer] mpv_command \(args.first ?? "?") failed: \(mpvErrorString(result))")
         }
+        return result >= 0
     }
 
     // MARK: - Event drainage
@@ -1583,6 +2202,23 @@ final class VideoPlayer: NSObject {
                 handlePlaylistPosChanged(Int(pos))
             }
 
+        case MPV_EVENT_HOOK:
+            // The engine waits here until it is told to go on: always told,
+            // whatever happens to the address.
+            guard let dataPtr = event.data else { return }
+            let hook = dataPtr.bindMemory(to: mpv_event_hook.self, capacity: 1).pointee
+            #if os(iOS)
+            if let asked = getStringProperty("stream-open-filename"),
+               asked.hasPrefix("http"), let url = URL(string: asked) {
+                let now = ServerAddresses.shared.rebase(url).absoluteString
+                if now != asked {
+                    setStringProperty("stream-open-filename", now)
+                    onOpenedElsewhere?()
+                }
+            }
+            #endif
+            if let mpv { mpv_hook_continue(mpv, hook.id) }
+
         case MPV_EVENT_START_FILE:
             if let dataPtr = event.data {
                 let sf = dataPtr.bindMemory(to: mpv_event_start_file.self, capacity: 1).pointee
@@ -1590,6 +2226,11 @@ final class VideoPlayer: NSObject {
             }
 
         case MPV_EVENT_FILE_LOADED:
+            #if !os(macOS)
+            // The Apple TV and iPhone: what the sound is going out through,
+            // when it is not what was last logged.
+            SoundRouteLog.note("as a file starts")
+            #endif
             // mpv has parsed the file header and the track-list is
             // populated, but no frames have been decoded yet — the
             // right moment to query subtitle tracks and re-apply the
@@ -1610,6 +2251,7 @@ final class VideoPlayer: NSObject {
             // subs un-toggleable on a normal channel, 2026-05-16).
             // Covers PPV and on-demand TV Shows episodes too.
             attachSidecarsForCurrentClip()
+            attachStreamSubtitles()
 
         case MPV_EVENT_PLAYBACK_RESTART:
             // First decoded frame of the new file is on the surface.
@@ -1674,6 +2316,13 @@ final class VideoPlayer: NSObject {
                 }
             }
             NSLog("%@", "[VideoPlayer] event: end-file reason=\(reasonStr)")
+            // A song of a music queue that couldn't be played (no signal):
+            // whoever plays the queue is told, so it can wait for the
+            // connection instead of letting mpv run down the queue.
+            if let dataPtr = event.data, let failed = onMusicLoadError {
+                let efe = dataPtr.bindMemory(to: mpv_event_end_file.self, capacity: 1).pointee
+                if efe.reason == MPV_END_FILE_REASON_ERROR { failed(efe.playlist_entry_id) }
+            }
 
         case MPV_EVENT_IDLE:
             // mpv has no more files to play. This is our list-end signal.
@@ -1707,5 +2356,69 @@ final class VideoPlayer: NSObject {
     private func mpvErrorString(_ code: Int32) -> String {
         guard let cStr = mpv_error_string(code) else { return "error \(code)" }
         return String(cString: cStr)
+    }
+}
+
+/// The phone's equalizer for music (2026-12-14): six bands, as the other
+/// music apps have, this device's choice (Settings, Equalizer). It sits in
+/// a song's own filter between its level and the limiter, so it shapes
+/// music on the phone and iPad only: never a TV's sound, never a show's.
+/// (The engine's `equalizer` filter is built for the iPhone and iPad only,
+/// tools/build-engine.sh.) A song the server hasn't measured yet plays
+/// through the house leveling, without it.
+enum MusicEQ {
+    /// The middle of each band, in Hz, and how wide it is, in octaves.
+    static let bands: [(hz: Double, label: String, width: Double)] = [
+        (60, "60", 1.4), (150, "150", 1.4), (400, "400", 1.4), (1000, "1K", 1.4), (2400, "2.4K", 1.6), (15000, "15K", 2.2)]
+    /// How far a band goes, in dB, either way.
+    static let reach = 12.0
+    static let onKey = "krevon.music.eq.on"
+    static let gainsKey = "krevon.music.eq.gains"
+
+    static let presets: [(name: String, gains: [Double])] = [
+        ("Flat", [0, 0, 0, 0, 0, 0]),
+        ("More bass", [5, 3.5, 1, 0, 0, 0]),
+        ("Less bass", [-5, -3.5, -1, 0, 0, 0]),
+        ("More treble", [0, 0, 0, 1, 3, 5]),
+        ("Less treble", [0, 0, 0, -1, -3, -5]),
+        ("Voices", [-2, -1, 1.5, 3.5, 3, 0.5]),
+        ("Quiet listening", [5, 2.5, 0, 0, 1.5, 4]),
+        ("Rock", [4, 2.5, -1, 0.5, 2.5, 3.5]),
+        ("Acoustic", [3.5, 2, 1, 1.5, 2.5, 2]),
+        ("Electronic", [4.5, 3, 0, -1, 1.5, 4]),
+        ("In the car", [4, 2, 0, 1, 2, 3]),
+    ]
+
+    static var on: Bool {
+        get { UserDefaults.standard.bool(forKey: onKey) }
+        set { UserDefaults.standard.set(newValue, forKey: onKey) }
+    }
+
+    /// Each band's dB, six of them, each within reach.
+    static var gains: [Double] {
+        get {
+            let kept = (UserDefaults.standard.array(forKey: gainsKey) as? [Double]) ?? []
+            return (0..<bands.count).map { i in i < kept.count ? min(reach, max(-reach, kept[i])) : 0 }
+        }
+        set { UserDefaults.standard.set(newValue.prefix(bands.count).map { min(reach, max(-reach, $0)) }, forKey: gainsKey) }
+    }
+
+    /// The preset these gains are, if they are one.
+    static func preset(of gains: [Double]) -> String? {
+        presets.first { p in zip(p.gains, gains).allSatisfy { abs($0 - $1) < 0.05 } && p.gains.count == gains.count }?.name
+    }
+
+    /// What goes into a song's filter after its level: "" when off or
+    /// flat. Half the largest boost comes off first, so a boosted band
+    /// leans on the limiter less.
+    static func chain(on: Bool = MusicEQ.on, gains: [Double] = MusicEQ.gains) -> String {
+        guard on, gains.contains(where: { abs($0) >= 0.1 }) else { return "" }
+        var out = ""
+        let boost = gains.max() ?? 0
+        if boost > 0.1 { out += String(format: ",volume=%.1fdB", -boost / 2) }
+        for (band, g) in zip(bands, gains) where abs(g) >= 0.1 {
+            out += String(format: ",equalizer=f=%.0f:t=o:w=%.1f:g=%.1f", band.hz, band.width, g)
+        }
+        return out
     }
 }

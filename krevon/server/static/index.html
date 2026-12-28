@@ -52,7 +52,7 @@
 </head>
 
 <body>
-    <script src="/static/common.js?v=portal81"></script>
+    <script src="/static/common.js?v=portal102"></script>
     <script src="/static/krevon_client.js"></script>
     <script>
         // ------------------------------------------------------------
@@ -70,12 +70,16 @@
         // ------------------------------------------------------------
 
         document.addEventListener('DOMContentLoaded', async function () {
+            // One page, two homes (krevon/sides.py): at / it is Watch's
+            // Home; at /admin it is Admin's Overview, with the sections
+            // about the server and its TVs.
+            const side = window.krevonCommon.pageSide();
             window.krevonCommon.initTheme();
 
             const content = `
                 <div class="p-page-title">
                     <div>
-                        <h1>On now</h1>
+                        <h1>${side === 'admin' ? 'Overview' : 'On now'}</h1>
                     </div>
                 </div>
 
@@ -86,7 +90,7 @@
                 <!-- Shown only while this server has no channels of its
                      own yet (a fresh install): the setup wizard ends at
                      "library indexed" and nothing said what comes next. -->
-                <div class="p-rail-section krevon-master-only" id="getting-started" style="display:none">
+                <div class="p-rail-section krevon-master-only krevon-side-admin" id="getting-started" style="display:none">
                     <div class="p-rail-header">
                         <div class="p-rail-title">Getting started</div>
                         <div class="p-rail-meta">Four steps to your first channel</div>
@@ -111,7 +115,7 @@
                     </div>
                 </div>
 
-                <div class="p-rail-section krevon-master-only">
+                <div class="p-rail-section krevon-master-only krevon-for-watchers">
                     <div class="p-rail-header">
                         <div class="p-rail-title">Lineup</div>
                         <div class="p-rail-meta" id="channels-meta">…</div>
@@ -125,7 +129,7 @@
                 <!-- master-only: data source is /system/clients which lists the
                      fleet from master's perspective. Hidden on player boxes
                      (a player doesn't manage other players). -->
-                <div class="p-rail-section krevon-master-only">
+                <div class="p-rail-section krevon-master-only krevon-side-admin">
                     <div class="p-rail-header">
                         <div class="p-rail-title">Now playing on your TVs</div>
                         <div class="p-rail-meta" id="now-playing-meta">…</div>
@@ -159,7 +163,9 @@
 
             `;
 
-            document.body.innerHTML = await window.krevonCommon.createPageLayout('Dashboard', content);
+            const title = side === 'watch' ? 'Home' : (side === 'admin' ? 'Overview' : 'Dashboard');
+            document.title = title + ' - Krevon';
+            document.body.innerHTML = await window.krevonCommon.createPageLayout(title, content);
 
             // Initial fetches in parallel — each section renders as soon
             // as its data lands, no blocking on the slowest one.
@@ -298,7 +304,12 @@
                 return;
             }
             const reservedCount = stations.filter(s => isReservedChannel(s.channel_number)).length;
-            meta.innerHTML = `${stations.length} channels · ${reservedCount} reserved · <a href="/static/guide.html">full guide →</a>`;
+            // On Admin nothing leads into Watch (a press there, not thinking,
+            // must not change sides): the link is to the stations instead.
+            const more = window.krevonCommon.pageSide() === 'admin'
+                ? '<a href="/static/stations.html">stations →</a>'
+                : '<a href="/static/guide.html">full guide →</a>';
+            meta.innerHTML = `${stations.length} channels · ${reservedCount} reserved · ${more}`;
 
             const cards = stations.map(s => renderChannelCard(s, nowByCh.get(s.channel_number)));
             grid.innerHTML = cards.join('');
@@ -327,9 +338,11 @@
             const name = escapeHtml(rawName);
             const type = (station.network_type || '').toLowerCase();
 
-            // Reserved system channels — no live program; describe role.
-            // Compare the number itself: `ch` is an escaped string.
-            if (isReservedChannel(chNum) && !station._has_schedule) {
+            // Built-in channels (Guide, Weather, PPV, Games, TV Shows,
+            // Music, Studio) — no live program; one line on what each is.
+            // The server says which (summary `builtin`); the old
+            // numbering is the fallback for an older server.
+            if ((station.builtin || isReservedChannel(chNum)) && !station._has_schedule) {
                 const desc = reservedDescription(chNum, type, station);
                 return `
                     <div class="p-ch-card reserved">
@@ -376,20 +389,19 @@
             // Music / streaming / web / loop / playlist — these don't
             // have per-block "episode" info that's meaningful to surface.
             // Show the operator-set guide_description (the same blurb
-            // that appears on the on-screen TV guide) so each card
+            // that appears in the Guide) so each card
             // tells the viewer what the station IS. This branch runs
             // BEFORE the schedule-empty check (2026-09-26): web channels
             // never have a liquid schedule, and "No schedule loaded" on
             // Studio/TV Shows/Music was nonsense.
-            if (type === 'music' || type === 'streaming' || type === 'loop'
-                    || type === 'web' || type === 'playlist') {
-                const friendly = {
-                    music: 'Music channel',
-                    loop: 'Continuous loop',
-                    streaming: 'Live stream',
-                    web: 'Web channel',
-                    playlist: 'Playlist channel',
-                }[type] || 'Active';
+            // A playlist (or loop) channel with something on now is drawn
+            // like any channel: what's playing. Without, and the web,
+            // music and stream channels: the station's own description,
+            // never its type (2026-12-09: no "Web channel" / "Playlist
+            // channel" on a tile).
+            const playing = (type === 'playlist' || type === 'loop') && now;
+            if (!playing && (type === 'music' || type === 'streaming' || type === 'loop'
+                    || type === 'web' || type === 'playlist')) {
                 const desc = (station.guide_description || '').trim();
                 return `
                     <div class="p-ch-card">
@@ -398,9 +410,8 @@
                             <span class="p-ch-net">${name}</span>
                         </div>
                         <div class="p-ch-now">
-                            <div class="p-ch-now-show">${escapeHtml(friendly)}</div>
+                            ${desc ? `<span class="p-ch-now-show">${escapeHtml(desc)}</span>` : ''}
                         </div>
-                        ${desc ? `<div class="p-ch-desc">${escapeHtml(desc)}</div>` : ''}
                         ${chCardFooter(station, null)}
                     </div>
                 `;
@@ -481,14 +492,17 @@
         }
 
         function reservedDescription(ch, type, station) {
-            const map = {
-                1: 'On-screen guide',
-                2: 'Local weather',
-                3: 'Pay-per-view movies',
-                4: 'Game library browser',
-                5: 'TV Shows on demand',
+            const byKind = {
+                guide: 'On-screen guide',
+                weather: 'Local weather',
+                ppv: 'Pay-per-view movies',
+                games: 'Game library browser',
+                tvshows: 'TV Shows on demand',
+                music: 'Music on demand',
+                studio: 'Station manager',
             };
-            return map[ch] || (type === 'web' ? 'Web channel' : 'Reserved');
+            const byNumber = {1: 'guide', 2: 'weather', 3: 'ppv', 4: 'games', 5: 'tvshows'};
+            return byKind[station && station.builtin] || byKind[byNumber[ch]] || '';
         }
 
         function looksLikeIdleSlot(name) {
@@ -584,6 +598,8 @@
             // master-only anyway (would 403/404). Saves a doomed request
             // per dashboard load.
             if (document.body.classList.contains('krevon-role-player')) return;
+            // Watch's Home doesn't show the TVs: that is Admin's.
+            if (window.krevonCommon.pageSide() === 'watch') return;
             try {
                 const res = await window.krevonApi.get('system/clients');
                 const players = (res.players || []).filter(p => p.role === 'player');

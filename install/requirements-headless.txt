@@ -28,8 +28,8 @@ zeroconf>=0.130
 # weather channel's Almanac slide. No network calls, no API keys.
 # BSD-licensed.
 astral>=3.2
-# HTML → PDF renderer for the printable Guide export
-# (/export/tvguide?format=pdf). v62 drops the GObject Introspection
+# HTML → PDF renderer for the Program Guide export
+# (/export/program-guide?format=pdf). v62 drops the GObject Introspection
 # requirement and just needs libpango + libpangoft2 at the apt
 # layer (added to the Dockerfile). Pure-Python on the wheel side.
 weasyprint>=62
@@ -39,6 +39,11 @@ weasyprint>=62
 # WeasyPrint flex-layout-based imposition was 5×+ slower than the
 # pypdf merge_translated_page approach we ship now.
 pypdf>=5.0
+# An Away from home invite as a picture a phone's camera reads
+# (krevon/away_invite.py): drawn as an SVG, so no image library is
+# needed for it. Pure Python, BSD. The Linux player draws its set-up
+# code with the same package.
+qrcode>=8.2
 # NOTE: python-mpv was tried in the v3 broadcaster (libmpv in-process)
 # and removed in v4. mpv's encode mode has no rate clock when run
 # headless (no display vsync, no real audio device), so it ran the
@@ -55,12 +60,12 @@ pypdf>=5.0
 pgsrip>=0.1.10,<0.3   # 0.3.0 (2026-10) dropped the `pgsrip.rip` / `Mkv` API subtitle_ocr.py calls
 
 # Commercial Vault — era-aware commercial sourcing engine.
-# yt-dlp: download single commercials / playlists / compilations from
-#   YouTube (the youtube ingest adapter). Pure-Python; uses the ffmpeg
-#   already installed at the apt layer for muxing/extraction.
 # archive.org (the primary, metadata-rich ingest adapter) needs no
 #   package: commercial_ingest.py calls its public HTTP API directly.
-yt-dlp>=2024.1.0
+# yt-dlp (the YouTube adapter) is not installed with the server: the
+#   owner sets it up from the Vault the first time, which downloads its
+#   current release (krevon/youtube_tools.py, 2026-12-09). A shipped copy
+#   was always months behind YouTube.
 
 # Whisper transcripts (and the NVIDIA libraries they use) are NOT here:
 # they are several GB and only make sense with a GPU. They live in

@@ -56,13 +56,43 @@ def _write(items: List[Dict[str, Any]]) -> None:
     os.replace(tmp, LIST_PATH)
 
 
+def _identity(path: str) -> str:
+    st = os.stat(path)
+    return f"{st.st_dev}:{st.st_ino}:{st.st_size}"
+
+
+def _same_file(item: dict) -> bool:
+    """Is the file at the item's path still the original it noted? A file
+    put at that name since (the owner replaced the clip) is not: it is
+    left alone, scanned, never moved (review 2026-12-09). Items noted
+    before identities were kept count as the same."""
+    want = item.get("id")
+    if not want:
+        return True
+    try:
+        return _identity(item["path"]) == want
+    except OSError:
+        return False
+
+
+def kept_paths() -> set:
+    """The originals kept at their place now (the scanner leaves them out)."""
+    return {i["path"] for i in _read()
+            if isinstance(i, dict) and i.get("path") and _same_file(i)}
+
+
 def keep(original: str, quarantine_dest: str, now: datetime.datetime | None = None) -> str:
     """Note an original kept at its place until it is due. Returns when."""
     now = now or datetime.datetime.now()
     due = (now + datetime.timedelta(hours=KEEP_HOURS)).isoformat(sep=" ", timespec="seconds")
     with _lock:
         items = [i for i in _read() if i.get("path") != original]
-        items.append({"path": original, "quarantine": quarantine_dest, "due": due})
+        item = {"path": original, "quarantine": quarantine_dest, "due": due}
+        try:
+            item["id"] = _identity(original)
+        except OSError:
+            pass
+        items.append(item)
         _write(items)
     return due
 
@@ -87,7 +117,17 @@ def sweep(now: datetime.datetime | None = None) -> int:
                 continue
             if not os.path.exists(path):
                 continue
+            if not _same_file(i):
+                _log.info("kept original %s was replaced; the new file stays", path)
+                continue
             try:
+                # The name may have been taken since it was noted (another
+                # original of the same name set aside that day): a free one.
+                stem, ext = os.path.splitext(dest)
+                n = 2
+                while os.path.lexists(dest):
+                    dest = f"{stem} ({n}){ext}"
+                    n += 1
                 os.makedirs(os.path.dirname(dest), exist_ok=True)
                 shutil.move(path, dest)
                 moved += 1

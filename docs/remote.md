@@ -36,7 +36,7 @@ They all work at the same time.
 3. Pair the U2 with the TV box over Bluetooth.
 
 That is all on a Windows or Mac TV, and on a Linux TV installed as the
-[Linux TV guide](install-player.md) describes (its first steps put your user
+[Linux TV setup](install-player.md) describes (its first steps put your user
 in the `input` group; log out and in once after that). The player finds the
 remote by itself, also when it is paired later or wakes from sleep.
 

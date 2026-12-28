@@ -259,6 +259,34 @@ else
         on && /^- \*\*/ { line = $0; sub(/^- \*\*/, "", line); sub(/\*\*.*/, "", line); print "- " line }
     ' "$WORK/src/CHANGELOG.md" | head -n 12)"
 fi
+# The Away-from-home program for Linux TVs (krevon/away_release.py): a
+# Linux TV is installed from source and carries none, so its installer
+# fetches it from the release. Taken out of the image just exported, which
+# holds one for each kind of TV; listed in the manifest (which is signed)
+# with its checksum.
+AWAY_LINES=""
+AWAY_CID="$(docker create "$IMAGE" 2>/dev/null || true)"
+if [ -n "$AWAY_CID" ]; then
+    for kind in linux-amd64 linux-arm64; do
+        away_file="krevon-away-$VERSION-$kind"
+        rm -f "$OUT/$away_file"
+        if docker cp "$AWAY_CID:/usr/local/share/krevon-away/$kind/krevon-away" "$OUT/$away_file" >/dev/null 2>&1; then
+            chmod 0755 "$OUT/$away_file"
+            away_key="away_$(printf '%s' "$kind" | tr - _)"
+            # Each begins on a new line of its own (the manifest is read
+            # one key per line), after the line it is appended to.
+            AWAY_LINES="$AWAY_LINES
+  \"${away_key}_file\": \"$away_file\",
+  \"${away_key}_size\": $(wc -c < "$OUT/$away_file" | tr -d ' '),
+  \"${away_key}_sha256\": \"$(sha256sum "$OUT/$away_file" | cut -c 1-64)\","
+            say "    $away_file: $(du -h "$OUT/$away_file" | awk '{print $1}')"
+        else
+            say "    no Away from home program for $kind in this image (a Linux TV gets it from its server)"
+        fi
+    done
+    docker rm "$AWAY_CID" >/dev/null 2>&1 || true
+fi
+
 json_text() { printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' | awk 'NR > 1 {printf "\\n"} {printf "%s", $0}'; }
 
 write_manifest() {
@@ -294,7 +322,7 @@ write_manifest() {
   "source_sha256": "$source_sha",
   "starter_pack_file": "$PACK_FILE",
   "starter_pack_size": $PACK_SIZE,
-  "starter_pack_sha256": "$PACK_SHA",
+  "starter_pack_sha256": "$PACK_SHA",${AWAY_LINES}
   "whats_new": "$(json_text "$WHATS_NEW")"
 }
 EOF

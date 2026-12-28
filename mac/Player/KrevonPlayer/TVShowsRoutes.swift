@@ -17,6 +17,7 @@
 //   GET    /watch-progress/{uuid}              → resume position
 //   POST   /watch-progress                     → record progress
 //   DELETE /watch-progress/{uuid}              → remove from Continue Watching
+//   POST   /watch-progress/bulk                → a show or season marked watched / new
 //   GET    /library/tv-shows/{tag}/playback-meta → per-episode badges
 //   POST /library/entries/{uuid}/play-native → native mpv handoff (resume)
 //
@@ -38,6 +39,15 @@ enum TVShowsRoutes {
             }
             // Master unreachable → empty rail rather than erroring the page.
             return json(["items": [], "generated_at": ""])
+        }
+
+        // The movies in progress (the Movies hub, 2026-12-12): the
+        // server's answer. Without this route "movies" was taken for an
+        // entry's uuid and the hub had no Continue watching on a Mac.
+        app.get("watch-progress", "movies") { req async -> Response in
+            guard AuthLocal.currentUserOrPlayerLocal(req) != nil else { return unauthorized() }
+            let limit = (try? req.query.get(Int.self, at: "limit")) ?? 12
+            return json(await WatchProgress.moviesInProgress(limit: limit) ?? ["items": []])
         }
 
         app.get("watch-progress", ":uuid") { req async -> Response in
@@ -81,6 +91,28 @@ enum TVShowsRoutes {
                 return json(["ok": true, "entry_uuid": body.entry_uuid, "forwarded": true])
             }
             return json(["ok": false, "entry_uuid": body.entry_uuid], .badGateway)
+        }
+
+        // POST /watch-progress/bulk — a whole show or one season marked
+        // watched or new (the TV show page's button, 2026-12-15). The rows
+        // are the server's: passed on, like the rest.
+        app.post("watch-progress", "bulk") { req async -> Response in
+            guard AuthLocal.currentUserOrPlayerLocal(req) != nil else { return unauthorized() }
+            struct Body: Content {
+                let derived_tag: String
+                let season: Int?
+                let state: String
+            }
+            guard let body = try? req.content.decode(Body.self),
+                  !body.derived_tag.isEmpty, body.state == "new" || body.state == "watched" else {
+                return json(["detail": "invalid body"], .badRequest)
+            }
+            if var answer = await WatchProgress.markShow(tag: body.derived_tag, season: body.season,
+                                                         state: body.state) {
+                answer["forwarded"] = true
+                return json(answer)
+            }
+            return json(["detail": "Couldn't reach the server to save that."], .serviceUnavailable)
         }
 
         // DELETE /watch-progress/{uuid} — "remove from Continue Watching".

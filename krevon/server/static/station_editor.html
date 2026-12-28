@@ -69,6 +69,9 @@
         }
         .sf-section[open] > summary::before { transform: rotate(90deg); }
         .sf-section > summary::-webkit-details-marker { display: none; }
+        .sf-section > summary .sf-sub { margin-left: 0.7em; font-weight: 400; font-size: 0.85em;
+            color: var(--p-text-muted); }
+        .sf-section[open] > summary .sf-sub { display: none; }
         .sf-section .sf-section-body { padding: 0.9em 1.1em 1.1em; }
         .sf-field { margin-bottom: 0.8em; }
         .sf-field label {
@@ -230,7 +233,9 @@
     </style>
 </head>
 <body>
-    <script src="/static/common.js?v=portal81"></script>
+    <script src="/static/common.js?v=portal102"></script>
+    <script src="/static/help_panel.js"></script>
+    <script src="/static/help_topics.js"></script>
     <script src="/static/krevon_client.js"></script>
     <script>
         // station_form.js carries the portal's asset version so a deploy

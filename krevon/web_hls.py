@@ -44,7 +44,7 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
-from typing import Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 from krevon.video_encoder import video_codec_args as _video_codec_args
 
@@ -371,6 +371,56 @@ def probe_audio_index_for_lang(realpath: str, lang: str) -> Optional[int]:
     return None
 
 
+def probe_audio_tracks(realpath: str) -> List[Dict[str, Any]]:
+    """The file's sound tracks in file order, for a viewer's menu: `idx`
+    is the audio-relative index (ffmpeg's ``0:a:N``), `lang` and `title`
+    the file's own tags (may be empty), `channels` the count, `default`
+    the file's default flag. Empty when the file can't be read."""
+    cmd = [
+        "ffprobe", "-v", "error", "-select_streams", "a",
+        "-show_entries",
+        "stream=channels:stream_tags=language,title:stream_disposition=default",
+        "-of", "json", realpath,
+    ]
+    try:
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=20)
+        if proc.returncode != 0:
+            return []
+        streams = (json.loads(proc.stdout or "{}").get("streams")) or []
+    except Exception:  # noqa: BLE001
+        return []
+    tracks = []
+    for a_idx, st in enumerate(streams):
+        tags = st.get("tags") or {}
+        try:
+            channels = int(st.get("channels") or 0)
+        except (TypeError, ValueError):
+            channels = 0
+        tracks.append({
+            "idx": a_idx,
+            "lang": (tags.get("language") or "").strip().lower(),
+            "title": (tags.get("title") or "").strip(),
+            "channels": channels,
+            "default": bool((st.get("disposition") or {}).get("default")),
+        })
+    return tracks
+
+
+def pick_audio_track(tracks: List[Dict[str, Any]], *, index: Optional[int] = None,
+                     lang: Optional[str] = None) -> int:
+    """Which sound track a stream carries: the one asked for by number,
+    else the first in the language asked for, else the first. Never one
+    the file doesn't have."""
+    if index is not None and any(t["idx"] == index for t in tracks):
+        return index
+    aliases = _lang_alias_set(lang or "")
+    if aliases:
+        for t in tracks:
+            if t["lang"] in aliases:
+                return t["idx"]
+    return 0
+
+
 # Segment requests run on their OWN threads. A sync FastAPI route sits in
 # the server's shared worker pool (40 threads) while it waits its turn
 # for an encode slot; a browser seek fires requests at every quality
@@ -439,6 +489,26 @@ def _get_prefetch_semaphore(max_concurrent: int) -> threading.BoundedSemaphore:
 # speed). Lower rungs use less audio bandwidth too — at 360p nobody
 # notices 96kbps AAC.
 # ----------------------------------------------------------------------
+
+
+# The seams between segments. Each segment is its own ffmpeg run, so:
+#  - its MPEG-TS continuity counters start again at 0. A player reading
+#    the playlist as one stream (mpv, ffmpeg's HLS demuxer) sees the jump
+#    and flags the next packet corrupt ("Packet corrupt", one at every
+#    segment) unless the first packet carries the discontinuity indicator
+#    (initial_discontinuity); hls.js never checked.
+#  - B-frames make the first decode timestamps negative, which MPEG-TS
+#    can't hold, so ffmpeg moves the whole segment later. Every segment
+#    but the first has a start offset that covers it; segment 0 does
+#    not, and was moved (about 0.08 s at 24 fps, 2 s on a 1-frame-a-second
+#    clip), overlapping segment 1 ("Invalid video timestamp" going
+#    backwards). Segment 0 is made without B-frames: it starts at 0 and
+#    the timeline is the same throughout.
+_SEAM_MUX_ARGS = ["-mpegts_flags", "+initial_discontinuity"]
+
+
+def _seam_video_args(idx: int) -> List[str]:
+    return ["-bf", "0"] if idx == 0 else []
 
 
 @dataclass(frozen=True)
@@ -556,9 +626,10 @@ class SubtitleTrack:
     sidecar file next to the video, or an embedded text stream we
     can ffmpeg-extract to WebVTT.
 
-    `vtt_path` is filled in lazily by ensure_vtt(); start_session
-    only DISCOVERS tracks (cheap), the actual extraction runs on
-    first /subs/{idx}/subs.vtt fetch (~100-500ms)."""
+    `vtt_path` is filled in lazily; start_session only DISCOVERS tracks
+    (cheap), the track itself is made on the first /subs/{idx}/subs.vtt
+    fetch: through a Matroska file's index (krevon/mkv_subs.py, about a
+    second), else by ffmpeg reading the whole file."""
     idx: int
     label: str
     lang: str                              # ISO 639-1/2 if known, else ""
@@ -646,6 +717,10 @@ class WebHlsSession:
         # overridden to the language-matched track in the registry's
         # start() once we've probed the source's audio streams.
         self.audio_map_arg = "0:a:0?"
+        # The file's sound tracks and the one this stream carries
+        # (probe_audio_tracks; filled in by the registry's start()).
+        self.audio_tracks: List[Dict[str, Any]] = []
+        self.audio_idx = 0
         self.created_at = time.monotonic()
         self.last_touch_at = self.created_at
         self.output_dir = os.path.join(_SESSION_ROOT, token_id)
@@ -893,11 +968,48 @@ class WebHlsSession:
         with lock:
             if os.path.isfile(out_path) and os.path.getsize(out_path) > 0:
                 return out_path
-            sem = _get_encode_semaphore(self.config.max_concurrent)
-            with sem:
-                self._extract_subtitle(track, out_path)
+            # A Matroska file's own text track is read through the file's
+            # index (krevon/mkv_subs.py): about a second, and next to
+            # nothing read, so no encode waits behind it. Anything else
+            # is ffmpeg's, which reads the whole file: one of the encodes.
+            if not self._subtitle_from_index(track, out_path):
+                sem = _get_encode_semaphore(self.config.max_concurrent)
+                with sem:
+                    self._extract_subtitle(track, out_path)
         track.vtt_path = out_path
         return out_path
+
+    def _subtitle_from_index(self, track: SubtitleTrack, out_path: str) -> bool:
+        """An embedded text track written to `out_path` from the file's
+        index. False when the file isn't one read that way, or anything
+        went wrong: ffmpeg makes the track then, as it always did."""
+        if track.source != "embedded" or track.stream_index is None:
+            return False
+        from krevon import mkv_subs
+        tmp = out_path + ".tmp.vtt"
+        t0 = time.monotonic()
+        try:
+            cues = mkv_subs.read_track(self.source_realpath, int(track.stream_index))
+            if not cues:
+                return False
+            os.makedirs(os.path.dirname(out_path), exist_ok=True)
+            mkv_subs.write_vtt(cues, tmp)
+            # Text kept as web code in the file ("&gt;&gt;") made plain,
+            # as for a track ffmpeg made.
+            from krevon.subtitle_text import clean_vtt_file
+            clean_vtt_file(tmp)
+            os.replace(tmp, out_path)
+        except Exception as e:  # noqa: BLE001
+            _log.info("web_hls %s sub %d: not read through the file's index (%s)",
+                      self.token_id, track.idx, e)
+            try:
+                os.remove(tmp)
+            except OSError:
+                pass
+            return False
+        _log.info("web_hls %s sub %d (%s) read through the file's index in %.2fs (%d captions)",
+                  self.token_id, track.idx, track.label, time.monotonic() - t0, len(cues))
+        return True
 
     def _extract_subtitle(self, track: SubtitleTrack, out_path: str) -> None:
         """Run ffmpeg to convert a sidecar file or extract an embedded
@@ -951,6 +1063,13 @@ class WebHlsSession:
                 f"ffmpeg subtitle extract failed (rc={proc.returncode}): "
                 f"{' | '.join(stderr_tail)}"
             )
+        # Text kept as web code in the file ("&gt;&gt;") made plain.
+        from krevon.subtitle_text import clean_vtt_file
+        try:
+            clean_vtt_file(tmp)
+        except OSError as e:
+            _log.warning("web_hls %s sub %d: text left as it was (%s)",
+                         self.token_id, track.idx, e)
         os.replace(tmp, out_path)
         _log.info("web_hls %s sub %d (%s) extracted in %.2fs",
                   self.token_id, track.idx, track.label, elapsed)
@@ -1259,6 +1378,7 @@ class WebHlsSession:
                 crf=quality.crf, preset=quality.preset,
                 maxrate_kbps=quality.maxrate_kbps, height=quality.height,
             ),
+            *_seam_video_args(idx),
             "-vf", f"scale=-2:{quality.height}",
             "-force_key_frames", "expr:gte(t,0)",
             "-c:a", "aac",
@@ -1272,6 +1392,7 @@ class WebHlsSession:
             # timestamps. Without this, seg_100 would have the same
             # timestamps as seg_0 → seeking forward jumps back to 0.
             "-output_ts_offset", f"{start:.3f}",
+            *_SEAM_MUX_ARGS,
             "-f", "mpegts",
             out_path + ".tmp",
         ]
@@ -1323,6 +1444,42 @@ class WebHlsSession:
             _log.warning("web_hls %s cleanup failed: %s", self.token_id, e)
 
 
+def clear_leftovers() -> int:
+    """Remove the stream folders the last run left behind; how many.
+
+    A session's folder goes when the stream is stopped or has sat idle
+    (the reaper). A server that is stopped or killed while someone is
+    watching never gets to either, and nothing looked afterwards: on a
+    server that runs straight on a Mac or a PC the folders stayed for
+    good (four of them, 75 MB, on a test server, 2026-12-16). Called as
+    the server starts and when the registry is made, before any session
+    of this run can exist, so every folder here is a dead one.
+
+    Only the folders directly under the session root: a file there is
+    left alone, and a link is not followed (nor removed). Never raises;
+    one that can't be removed is said once and left for the next start.
+    """
+    try:
+        with os.scandir(_SESSION_ROOT) as found:
+            entries = list(found)
+    except OSError:
+        return 0                        # no folder yet: nothing was left
+    removed = 0
+    for entry in entries:
+        try:
+            if entry.is_symlink() or not entry.is_dir(follow_symlinks=False):
+                continue
+            shutil.rmtree(entry.path)
+            removed += 1
+        except Exception as e:  # noqa: BLE001
+            _log.info("web_hls: a stream folder from the last run stays (%s): %s",
+                      entry.name, e)
+    if removed:
+        _log.info("web_hls: removed %d stream folder%s the last run left behind",
+                  removed, "" if removed == 1 else "s")
+    return removed
+
+
 class WebHlsRegistry:
     """Process-wide singleton holding active sessions. Handles the
     idle reaper. acquire()/get()/release() mirror the PPV pattern so
@@ -1332,6 +1489,7 @@ class WebHlsRegistry:
         self._sessions: Dict[str, WebHlsSession] = {}
         self._lock = threading.Lock()
         os.makedirs(_SESSION_ROOT, exist_ok=True)
+        clear_leftovers()               # nothing of this run is in there yet
         self._reaper_stop = threading.Event()
         self._reaper_thread = threading.Thread(
             target=self._reaper_loop, name="web-hls-reaper", daemon=True,
@@ -1342,7 +1500,10 @@ class WebHlsRegistry:
               source_realpath: str, duration_seconds: float,
               broadcaster_config,
               preferred_audio_lang: Optional[str] = None,
-              preferred_subtitle_lang: Optional[str] = None) -> WebHlsSession:
+              preferred_subtitle_lang: Optional[str] = None,
+              audio_index: Optional[int] = None) -> WebHlsSession:
+        """`audio_index`: the sound track a viewer picked from the menu
+        (the file's Nth, from 0); it wins over the language."""
         cfg = _config_from_broadcaster(broadcaster_config)
         with self._lock:
             existing = self._sessions.get(token_id)
@@ -1358,19 +1519,22 @@ class WebHlsRegistry:
                 preferred_audio_lang=preferred_audio_lang,
                 preferred_subtitle_lang=preferred_subtitle_lang,
             )
-            # Resolve the preferred audio track once (probe is cheap).
-            # Falls back to the first track when there's no preference
-            # or no language match — never goes silent.
-            if sess.preferred_audio_lang:
-                try:
-                    a_idx = probe_audio_index_for_lang(
-                        source_realpath, sess.preferred_audio_lang)
-                    if a_idx is not None:
-                        sess.audio_map_arg = f"0:a:{a_idx}?"
-                        _log.info("web_hls %s: audio lang %r -> track a:%d",
-                                  token_id, sess.preferred_audio_lang, a_idx)
-                except Exception as e:  # noqa: BLE001
-                    _log.debug("web_hls audio lang probe failed: %s", e)
+            # Which sound track the stream carries, decided once (the
+            # probe is cheap): the one the viewer picked, else the first
+            # in the preferred language, else the first — never silent.
+            try:
+                sess.audio_tracks = probe_audio_tracks(source_realpath)
+                a_idx = pick_audio_track(
+                    sess.audio_tracks, index=audio_index,
+                    lang=sess.preferred_audio_lang)
+                if a_idx:
+                    sess.audio_idx = a_idx
+                    sess.audio_map_arg = f"0:a:{a_idx}?"
+                    _log.info("web_hls %s: sound track a:%d (asked: %s, lang %r)",
+                              token_id, a_idx, audio_index,
+                              sess.preferred_audio_lang)
+            except Exception as e:  # noqa: BLE001
+                _log.debug("web_hls sound track probe failed: %s", e)
             # Build the quality ladder. Probe both source dimensions
             # — cinematic content (2.35:1, 2:1) is 1080p-class even
             # when its encoded height is below 1080 (e.g. 1920×960).

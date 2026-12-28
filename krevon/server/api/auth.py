@@ -107,7 +107,7 @@ class SetupBody(BaseModel):
 class CreateUserBody(BaseModel):
     username: str
     password: str = Field(min_length=kauth.MIN_PASSWORD_LENGTH)
-    role: str = Field(pattern="^(admin|member)$")
+    role: str = Field(pattern="^(admin|manager|watcher|member)$")
     # default_factory so the empty list isn't a shared module-level
     # object across instances. Pydantic v2 mostly handles this safely
     # but explicit factory matches the rest of the codebase + survives
@@ -117,7 +117,7 @@ class CreateUserBody(BaseModel):
 
 class UpdateUserBody(BaseModel):
     username: Optional[str] = None
-    role: Optional[str] = Field(default=None, pattern="^(admin|member)$")
+    role: Optional[str] = Field(default=None, pattern="^(admin|manager|watcher|member)$")
     capabilities: Optional[List[str]] = None
     new_password: Optional[str] = Field(default=None, min_length=kauth.MIN_PASSWORD_LENGTH)
 
@@ -134,6 +134,11 @@ def list_capabilities():
     return {
         "capabilities": kauth.CAPABILITIES,
         "presets": kauth.PRESETS,
+        # The three tiers of account, in the order the Users page lists
+        # them, and which permissions are for looking after the server
+        # (a watcher holds none of those).
+        "roles": kauth.ROLE_WORDS,
+        "managing": [c["id"] for c in kauth.CAPABILITIES if kauth.is_managing(c["id"])],
     }
 
 
@@ -259,8 +264,20 @@ def users_snapshot(request: Request):
             "password_hash": u.get("password_hash"),
             "created": u.get("created") or 0,
             "last_login": u.get("last_login") or 0,
+            # Where the server keeps this person's photo ("" for none): a
+            # TV box holds no photos of its own and shows the server's
+            # (krevon/profile_photos.py).
+            "photo": _photo_of(u.get("id")),
         })
     return {"users": cleaned}
+
+
+def _photo_of(user_id) -> str:
+    try:
+        from krevon import profile_photos
+        return profile_photos.url(str(user_id or ""))
+    except Exception:  # noqa: BLE001
+        return ""
 
 
 # Login rate-limit via the shared AttemptLimiter primitive
@@ -285,6 +302,17 @@ _CLAIM_LIMIT = AttemptLimiter(
 )
 
 
+@router.get("/profiles")
+def list_profiles(request: Request):
+    """The people a TV's "Who's watching?" shows (profiles, 2026-12-10):
+    id, name, colour; nothing secret. For a session, a paired device, the
+    media secret or a TV's own screens."""
+    if kauth.current_user_or_player_local(request) is None:
+        raise HTTPException(status_code=401, detail="login required")
+    from krevon import profiles
+    return {"profiles": profiles.listing()}
+
+
 @router.post("/login")
 def login(body: LoginBody, request: Request):
     ip = _client_ip(request)
@@ -303,7 +331,11 @@ def login(body: LoginBody, request: Request):
     # expires every session — that one is a security boundary.
     token = kauth.create_session(user.id)
     kauth.touch_last_login(user.id)
-    resp = JSONResponse({"ok": True, "user": user.to_dict()})
+    # Where the sign-in page goes next when nothing else was asked for
+    # (krevon/sides.py): Watch; Admin through the public address.
+    from krevon import public_portal, sides
+    land = sides.landing(user, public_portal.is_public(request.headers))
+    resp = JSONResponse({"ok": True, "user": user.to_dict(), "land": land})
     _set_session_cookie(resp, token, request)
     return resp
 
@@ -417,7 +449,118 @@ def me(request: Request):
     user = kauth.current_user_from_request(request)
     if user is None:
         raise HTTPException(status_code=401, detail="not logged in")
-    return {"user": user.to_dict()}
+    # manages: whether this person has any part of Admin (the Manage row).
+    # public: the page was reached through the public address, where
+    # nothing plays.
+    from krevon import public_portal, sides
+    # colour: this person's own (the one a TV's "Who's watching?" shows),
+    # for the account button until there is a photo.
+    try:
+        from krevon import profiles
+        colour = profiles.colour(user.id)
+    except Exception:  # noqa: BLE001
+        colour = ""
+    try:
+        from krevon import profile_photos
+        photo = profile_photos.url(user.id)
+    except Exception:  # noqa: BLE001
+        photo = ""
+    # direct: the page was reached at the Direct address, where everyone
+    # is someone who watches (the person above already is, there).
+    from krevon import direct_door
+    return {"user": user.to_dict(), "manages": sides.manages(user),
+            "public": public_portal.is_public(request.headers), "colour": colour,
+            "photo": photo, "direct": direct_door.is_direct(request.headers)}
+
+
+# ---------------------------------------------------------------------------
+# Access keys (krevon/access_keys.py): a script signing in as an account
+# ---------------------------------------------------------------------------
+
+class NewKey(BaseModel):
+    name: str
+    user_id: str
+
+
+@router.get("/keys")
+def list_keys(_admin = Depends(kauth.require_admin_in_person)):
+    from krevon import access_keys
+    return {"keys": access_keys.listing(), "header": access_keys.HEADER}
+
+
+@router.post("/keys")
+def make_key(body: NewKey, admin = Depends(kauth.require_admin_in_person)):
+    """Make a key. The answer carries the key itself, this once."""
+    from krevon import access_keys
+    try:
+        row, key = access_keys.create(body.name, body.user_id, made_by=admin.username)
+    except access_keys.Problem as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    return {"key": key, "record": row, "header": access_keys.HEADER}
+
+
+@router.delete("/keys/{key_id}")
+def revoke_key(key_id: str, _admin = Depends(kauth.require_admin_in_person)):
+    from krevon import access_keys
+    if not access_keys.revoke(key_id):
+        raise HTTPException(status_code=404, detail="no such key")
+    return {"ok": True}
+
+
+# ---------------------------------------------------------------------------
+# A person's photo (krevon/profile_photos.py)
+# ---------------------------------------------------------------------------
+
+@router.get("/photo/{user_id}")
+def photo(user_id: str):
+    """The photo itself. Answers anyone: its address is the person's id,
+    and a TV's "Who's watching?" asks before anybody is signed in."""
+    from fastapi.responses import FileResponse
+    from krevon import profile_photos
+    f = profile_photos.path(user_id)
+    if not f:
+        raise HTTPException(status_code=404, detail="no photo")
+    return FileResponse(f, media_type="image/jpeg",
+                        headers={"Cache-Control": "private, max-age=86400"})
+
+
+async def _take_photo(user_id: str, request: Request) -> dict:
+    from krevon import profile_photos
+    form = await request.form()
+    upload = form.get("file")
+    if upload is None or not hasattr(upload, "read"):
+        raise HTTPException(status_code=400, detail="Choose a picture.")
+    data = await upload.read(profile_photos.MAX_BYTES + 1)
+    try:
+        return {"photo": profile_photos.save(user_id, data)}
+    except profile_photos.Problem as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+@router.post("/me/photo")
+async def set_my_photo(request: Request, user = Depends(kauth.require_login)):
+    return await _take_photo(user.id, request)
+
+
+@router.delete("/me/photo")
+def remove_my_photo(user = Depends(kauth.require_login)):
+    from krevon import profile_photos
+    profile_photos.remove(user.id)
+    return {"photo": ""}
+
+
+@router.post("/users/{user_id}/photo")
+async def set_a_photo(user_id: str, request: Request, _admin = Depends(kauth.require_admin)):
+    if kauth.get_user_by_id(user_id) is None:
+        raise HTTPException(status_code=404, detail="user not found")
+    return await _take_photo(user_id, request)
+
+
+@router.delete("/users/{user_id}/photo")
+def remove_a_photo(user_id: str, _admin = Depends(kauth.require_admin)):
+    from krevon import profile_photos
+    profile_photos.remove(user_id)
+    return {"photo": ""}
 
 
 # ---------------------------------------------------------------------------
@@ -426,11 +569,24 @@ def me(request: Request):
 
 @router.get("/users")
 def list_users(_admin = Depends(kauth.require_admin)):
-    return {"users": [u.to_dict() for u in kauth.list_users()]}
+    # Each person with their colour and photo, for the Users page (the
+    # same two a TV's "Who's watching?" is given).
+    from krevon import profile_photos, profiles
+    rows = []
+    for u in kauth.list_users():
+        d = u.to_dict()
+        try:
+            d["colour"] = profiles.colour(u.id)
+            d["photo"] = profile_photos.url(u.id)
+        except Exception:  # noqa: BLE001
+            d.setdefault("colour", "")
+            d.setdefault("photo", "")
+        rows.append(d)
+    return {"users": rows}
 
 
 @router.post("/users")
-def create_user(body: CreateUserBody, _admin = Depends(kauth.require_admin)):
+def create_user(body: CreateUserBody, _admin = Depends(kauth.require_admin_in_person)):
     try:
         u = kauth.create_user(body.username, body.password, body.role,
                               body.capabilities)
@@ -478,10 +634,10 @@ def _push_users_sync_to_fleet() -> None:
 
 @router.put("/users/{user_id}")
 def update_user(user_id: str, body: UpdateUserBody,
-                admin = Depends(kauth.require_admin)):
+                admin = Depends(kauth.require_admin_in_person)):
     # Refuse to demote yourself out of admin if you're the only one —
     # avoids locking the operator out by accident.
-    if user_id == admin.id and body.role == "member":
+    if user_id == admin.id and body.role not in (None, "admin"):
         admins = [u for u in kauth.list_users() if u.role == "admin"]
         if len(admins) <= 1:
             raise HTTPException(status_code=400,
@@ -503,7 +659,7 @@ def update_user(user_id: str, body: UpdateUserBody,
 
 
 @router.delete("/users/{user_id}")
-def delete_user(user_id: str, admin = Depends(kauth.require_admin)):
+def delete_user(user_id: str, admin = Depends(kauth.require_admin_in_person)):
     if user_id == admin.id:
         raise HTTPException(status_code=400, detail="cannot delete yourself")
     try:
@@ -512,5 +668,13 @@ def delete_user(user_id: str, admin = Depends(kauth.require_admin)):
         raise HTTPException(status_code=404, detail="user not found")
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
+    # Their photo and their access keys go with them: nothing of a
+    # person is left behind.
+    try:
+        from krevon import access_keys, profile_photos
+        profile_photos.remove(user_id)
+        access_keys.forget_user(user_id)
+    except Exception:  # noqa: BLE001
+        pass
     _push_users_sync_to_fleet()
     return {"ok": True}

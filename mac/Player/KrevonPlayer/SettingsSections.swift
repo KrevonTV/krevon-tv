@@ -73,7 +73,7 @@ struct SettingsRowList: View {
             ForEach(Array(rows.enumerated()), id: \.element.id) { idx, row in
                 rowView(idx: idx, row: row)
                     .id("row-\(idx)")
-                    #if os(tvOS)
+                    #if os(tvOS) || os(visionOS)
                     .background(GeometryReader { g in
                         Color.clear.preference(key: RowFrames.self,
                                                value: [idx: g.frame(in: .named("settingsRows"))])
@@ -84,7 +84,7 @@ struct SettingsRowList: View {
         .padding(.bottom, m.height * 0.03)
     }
 
-    #if os(tvOS)
+    #if os(tvOS) || os(visionOS)
     /// The Apple TV: the rows move themselves so the focused one stays in
     /// view. A ScrollView there never scrolled to it (nothing in it takes
     /// tvOS focus; the remote drives the rows): Channels ran off the
@@ -241,7 +241,7 @@ struct SettingsRowList: View {
     }
 }
 
-#if os(tvOS)
+#if os(tvOS) || os(visionOS)
 /// Each settings row's frame in its list (SettingsRowList on the Apple TV).
 private struct RowFrames: PreferenceKey {
     static let defaultValue: [Int: CGRect] = [:]
@@ -408,9 +408,38 @@ struct CoresSectionView: View {
 
 // MARK: - Remote
 
+/// Who this TV's TV Shows, Music and Movies are for (profiles, 2026-12-10):
+/// the people from the server, the one chosen marked; choosing another
+/// switches (the screens start over for them when next opened).
+struct WhoIsWatchingSectionView: View {
+    let m: SettingsOverlay.Metrics
+    @State private var who = TVPerson.shared
+
+    private var rows: [SettingsRowSpec] {
+        if !who.loaded {
+            return [SettingsRowSpec(id: "loading", title: "Loading…", status: "Asking the server", action: nil)]
+        }
+        if who.people.isEmpty {
+            return [SettingsRowSpec(id: "none", title: "No people yet",
+                                    status: "Add people on the server's Users page", action: nil)]
+        }
+        return who.people.map { p in
+            let on = p.id == who.person?.id
+            return SettingsRowSpec(id: p.id, title: p.name,
+                                   status: on ? "Watching now" : "Choose to switch",
+                                   action: on ? nil : { who.choose(p) })
+        }
+    }
+
+    var body: some View {
+        SettingsRowList(rows: rows, m: m)
+            .task { await who.load() }
+    }
+}
+
 struct RemoteSectionView: View {
     let m: SettingsOverlay.Metrics
-    #if os(tvOS)
+    #if os(tvOS) || os(visionOS)
     @State private var sofabaton = KeyboardRemote.buttonsOn
     #endif
 
@@ -418,7 +447,7 @@ struct RemoteSectionView: View {
     // always on). This section just reports that, mirroring the Linux
     // player's Remote section.
     private var rows: [SettingsRowSpec] {
-        #if os(tvOS)
+        #if os(tvOS) || os(visionOS)
         // The Siri Remote (tvOS): what each press does on this TV. First,
         // the one choice: is the Bluetooth keyboard here a Sofabaton?
         [
@@ -493,6 +522,8 @@ struct ThisPlayerSectionView: View {
     @State private var name: String = SettingsStore.shared.current.bonjourName
     @State private var kiosk: Bool = SettingsStore.shared.current.kioskMode
     @State private var launchAtLogin: Bool = SettingsStore.shared.current.launchAtLogin
+    /// Away from home (AwayNet): the row follows what it is doing.
+    @State private var away = AwayNet.shared
 
     /// Which field the on-screen keyboard is currently editing, so
     /// the shared keyboardCommitTick is routed to the right setter.
@@ -508,7 +539,17 @@ struct ThisPlayerSectionView: View {
     @State private var switchNotice: String?
 
     private var serverDisplay: String {
-        if let u = SettingsStore.shared.current.masterURL, !u.isEmpty { return u }
+        if let u = SettingsStore.shared.current.masterURL, !u.isEmpty {
+            // Which of the server's addresses it is (it moves between them
+            // by itself; ServerAddresses).
+            switch ServerAddresses.shared.currentKind {
+            case "home": return "\(u)  (at home)"
+            case "tailscale": return "\(u)  (Tailscale)"
+            case "public": return "\(u)  (away)"
+            case "away": return "Your server, through Away from home"
+            default: return u
+            }
+        }
         return "Bonjour auto-discovery"
     }
 
@@ -565,7 +606,22 @@ struct ThisPlayerSectionView: View {
             // when it's up (2026-12-07).
             SettingsRowSpec(id: "address", title: "Address",
                             status: NetAddresses.describe(), action: nil),
-        ] + desktopRows
+        ] + awayRows + desktopRows
+    }
+
+    /// Away from home: this device on its owner's own private network
+    /// through its server, so it reaches the server anywhere (AwayNet).
+    /// A switch, on a device that has a server.
+    private var awayRows: [SettingsRowSpec] {
+        guard let server = SettingsStore.shared.current.masterURL, !server.isEmpty else { return [] }
+        return [
+            SettingsRowSpec(
+                id: "away", title: "Away from home",
+                status: away.working ? away.describe
+                    : "\(away.describe)  ·  press OK to turn \(away.wanted == true ? "off" : "on")",
+                isBusy: away.working,
+                action: away.working ? nil : { AwayNet.shared.set(wanted: AwayNet.shared.wanted != true) }),
+        ]
     }
 
     /// Kiosk and launch-at-login are about a Mac; a TV app has neither.
@@ -692,6 +748,8 @@ struct ThisPlayerSectionView: View {
             // (PlayerService), so remotes see the new name at once.
             NotificationCenter.default.post(name: .krevonBonjourNameChanged,
                                             object: nil)
+            // And its name on its owner's network follows (Away from home).
+            AwayNet.shared.nameChanged()
         } catch {
             NSLog("%@", "[settings] failed to save bonjour name: \(error)")
         }
@@ -699,7 +757,7 @@ struct ThisPlayerSectionView: View {
 
     private func setServer(_ raw: String) {
         let clean = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        #if os(tvOS)
+        #if os(tvOS) || os(visionOS)
         // The TV app owns its server (it pairs with it and syncs it
         // before showing anything): it checks the address and switches.
         guard !clean.isEmpty else { return }
@@ -745,9 +803,17 @@ struct ThisPlayerSectionView: View {
 extension Notification.Name {
     /// A server address picked or typed in Settings → This Player, for
     /// the TV app (tvOS) to check and switch to. Object: the address.
+    /// "Theme music on TV Shows" was switched on this TV (ShowTheme).
+    static let krevonThemeMusicChanged = Notification.Name("krevonThemeMusicChanged")
+    /// The phone's Music level (Normal or Loud) was changed.
+    static let krevonMusicLevelChanged = Notification.Name("krevonMusicLevelChanged")
     static let krevonServerChosen = Notification.Name("krevonServerChosen")
+    /// Back to choosing a server, before this one has let the device in.
+    static let krevonServerForget = Notification.Name("krevonServerForget")
     /// The TV app's answer: checking, or why it didn't switch. Object: the text.
     static let krevonServerSwitchNotice = Notification.Name("krevonServerSwitchNotice")
+    /// A phone signed in as someone else, or out (profiles, 2026-12-10).
+    static let krevonPersonChanged = Notification.Name("krevonPersonChanged")
 }
 
 // MARK: - Channels (per-box show / hide)
@@ -926,6 +992,16 @@ struct PlaybackSectionView: View {
     @State private var currentID: AudioDeviceID? = nil
     #endif
     @State private var subsDefault: Bool = SettingsStore.shared.current.subtitlesDefaultOn
+    @State private var recallLast: Bool = SettingsStore.shared.current.recallLastChannel
+    @State private var weatherAlerts: Bool = SettingsStore.shared.current.weatherAlerts
+    @State private var themeMusic: Bool = SettingsStore.shared.current.themeMusic
+    /// Music goes on after a queue ends (Krevon radio, 2026-12-11): this
+    /// device's own choice, on unless turned off.
+    @State private var keepPlaying: Bool = UserDefaults.standard.object(forKey: "krevon.music.keepPlaying") as? Bool ?? true
+    #if os(iOS)
+    /// How loud songs play on this phone (VideoPlayer.phoneSongLift).
+    @State private var musicLoud: Bool = VideoPlayer.phoneLoud
+    #endif
 
     private var rows: [SettingsRowSpec] {
         let subtitles = SettingsRowSpec(
@@ -935,8 +1011,25 @@ struct PlaybackSectionView: View {
                 ? "On — captions auto-enable when available"
                 : "Off — captions stay off until you \(Self.captionsKey)",
             action: { toggleSubsDefault() })
+        // As on the Linux TVs, and changeable from the server's TVs page
+        // too (2026-12-09).
+        let lastChannel = SettingsRowSpec(
+            id: "recall-last",
+            title: "Start on the last channel",
+            status: recallLast ? "On — opens on the channel last watched" : "Off — opens on the Guide, as a new TV does",
+            action: { toggle(\.recallLastChannel, $recallLast) })
+        let weather = SettingsRowSpec(
+            id: "weather-alerts",
+            title: "Severe-weather popups",
+            status: weatherAlerts ? "On — an alert for your area shows over what plays" : "Off — no weather alerts on this TV",
+            action: { toggle(\.weatherAlerts, $weatherAlerts) })
+        let theme = SettingsRowSpec(
+            id: "theme-music",
+            title: "Theme music on TV Shows",
+            status: themeMusic ? "On — a show's theme plays quietly on its page" : "Off — a show's page is silent on this TV",
+            action: { toggle(\.themeMusic, $themeMusic) })
         #if os(macOS)
-        var out = [subtitles]
+        var out = [subtitles, lastChannel, weather, theme]
         out.append(contentsOf: [
             SettingsRowSpec(
                 id: "audio-header",
@@ -956,11 +1049,48 @@ struct PlaybackSectionView: View {
         }
         return out
         #else
-        return [subtitles]
+        let keep = SettingsRowSpec(
+            id: "keep-playing",
+            title: "Keep music playing",
+            status: keepPlaying
+                ? "On — when a queue ends, more like it plays"
+                : "Off — music stops at the end of a queue",
+            action: {
+                keepPlaying.toggle()
+                UserDefaults.standard.set(keepPlaying, forKey: "krevon.music.keepPlaying")
+            })
+        #if os(iOS)
+        let level = SettingsRowSpec(
+            id: "music-level",
+            title: "Music level",
+            status: musicLoud
+                ? "Loud — 3 dB over Normal; quiet records lose a little punch"
+                : "Normal — as loud as most music apps",
+            action: {
+                musicLoud.toggle()
+                UserDefaults.standard.set(musicLoud, forKey: VideoPlayer.phoneLoudKey)
+                NotificationCenter.default.post(name: .krevonMusicLevelChanged, object: nil)
+            })
+        return [subtitles, lastChannel, weather, theme, keep, level]
+        #else
+        return [subtitles, lastChannel, weather, theme, keep]
+        #endif
         #endif
     }
 
-    #if os(tvOS)
+    private func toggle(_ key: WritableKeyPath<Settings, Bool>, _ state: Binding<Bool>) {
+        let newVal = !state.wrappedValue
+        do {
+            try SettingsStore.shared.update { $0[keyPath: key] = newVal }
+            state.wrappedValue = newVal
+            if key == \Settings.weatherAlerts, !newVal { PlayerState.shared.setWeatherAlert(nil) }
+            if key == \Settings.themeMusic { NotificationCenter.default.post(name: .krevonThemeMusicChanged, object: nil) }
+        } catch {
+            NSLog("%@", "[settings] failed to save \(key): \(error)")
+        }
+    }
+
+    #if os(tvOS) || os(visionOS)
     private static let captionsKey = "press ▲ during a show"
     #else
     private static let captionsKey = "press CC"
@@ -977,6 +1107,9 @@ struct PlaybackSectionView: View {
         currentID = AudioOutputDevices.currentDefault()
         #endif
         subsDefault = SettingsStore.shared.current.subtitlesDefaultOn
+        recallLast = SettingsStore.shared.current.recallLastChannel
+        weatherAlerts = SettingsStore.shared.current.weatherAlerts
+        themeMusic = SettingsStore.shared.current.themeMusic
     }
 
     private func toggleSubsDefault() {

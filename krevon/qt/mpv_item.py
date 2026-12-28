@@ -50,7 +50,7 @@ import logging
 import os
 import sys
 import re
-from typing import Optional
+from typing import List, Optional
 
 import mpv  # python-mpv (libmpv ctypes wrapper)
 from krevon.qt import platform_compat
@@ -108,7 +108,12 @@ _MPV_IPC_PATH = platform_compat.mpv_ipc_path()  # /tmp socket (Linux) / named pi
 # pattern); both processes read/write it. Reads are one tiny file open
 # at clip-transition / toggle frequency — negligible.
 _STICKY_STATE_PATH = platform_compat.temp_path("krevon-sticky-subs.json")
-_STICKY_DEFAULTS = {"on": False, "lang": None, "user_touched": False}
+_STICKY_DEFAULTS = {"on": False, "lang": None, "user_touched": False,
+                    # The file's own subtitle tracks (mpv ids) shown instead
+                    # by a plain copy from the server ("&gt;&gt;" read as
+                    # ">>"; krevon/subtitle_cleanup.py PlainCopies), and the
+                    # file they belong to.
+                    "replaced": [], "replaced_for": None}
 
 
 # fcntl is POSIX-only (no Windows). Guard so the cross-process sticky-
@@ -213,6 +218,19 @@ def sub_user_touched() -> bool:
     return bool(_read_sticky_state()["user_touched"])
 
 
+def set_replaced_sub_ids(path: Optional[str], ids: List[int]) -> None:
+    _update_sticky_state(replaced=sorted(set(int(i) for i in ids)), replaced_for=path)
+
+
+def replaced_sub_ids(path: Optional[str] = None) -> set:
+    """The playing file's own tracks a plain copy stands in for (none
+    when `path` isn't the file they were noted for)."""
+    st = _read_sticky_state()
+    if path is not None and st.get("replaced_for") != path:
+        return set()
+    return set(int(i) for i in (st.get("replaced") or []))
+
+
 def is_sticky_subs_on() -> bool:
     return bool(_read_sticky_state()["on"])
 
@@ -239,6 +257,28 @@ _GET_PROC_ADDRESS_T = ctypes.CFUNCTYPE(
 )
 
 
+# OpenGL's sync objects are kept from libmpv (2026-12-11). Through the
+# render API it makes one after every frame it draws and none was ever
+# released while the player ran (mpv 0.40 and 0.41). On Mesa's V3D (a
+# Raspberry Pi 5) and virgl (a virtual machine) each one holds a file
+# descriptor: 24 a second during a film, 8192 after a few minutes, then
+# "Too many open files" and a crash in the next render. Other drivers kept
+# them in memory. Without the three functions libmpv makes none; it needs
+# them only for upload paths the player does not use.
+# On an OpenGL of 3.2 or more libmpv counts them as part of OpenGL itself
+# and refuses to make a render context without them ("GL 3.2 function
+# glFenceSync not found", then "system requirements are not fulfilled":
+# seen with mpv 0.37 on Intel and with the Windows player's own libmpv);
+# under 3.2, a Raspberry Pi's 3.1, they are an extension it can do
+# without. So the first attempt is made without them, and one that is
+# refused is made again with them (_MpvRenderer._new_ctx), which is what
+# every player did before.
+# KREVON_MPV_GL_SYNC=1 hands them over from the start.
+_SYNC_FUNCTIONS = ("glFenceSync", "glClientWaitSync", "glDeleteSync")
+_HIDDEN_FROM_MPV = set(
+    () if os.environ.get("KREVON_MPV_GL_SYNC") == "1" else _SYNC_FUNCTIONS)
+
+
 @_GET_PROC_ADDRESS_T
 def _get_proc_address(_ctx, name_b):
     """Resolve an OpenGL function pointer by name. Called by libmpv
@@ -249,6 +289,8 @@ def _get_proc_address(_ctx, name_b):
     if glctx is None:
         return 0
     name = name_b.decode("utf-8") if isinstance(name_b, bytes) else name_b
+    if name in _HIDDEN_FROM_MPV:
+        return 0
     addr = glctx.getProcAddress(name)
     if not addr:
         return 0
@@ -312,6 +354,8 @@ class _MpvRenderer(QQuickFramebufferObject.Renderer):
     render thread. Owns the MpvRenderContext."""
 
     _logged_first_render = False  # one-shot diagnostic flag
+    # The player is closing (stop_drawing): no more frames are drawn.
+    quitting = False
 
     def __init__(self, item: "MpvItem") -> None:
         super().__init__()
@@ -323,12 +367,7 @@ class _MpvRenderer(QQuickFramebufferObject.Renderer):
         if self._ctx is not None:
             return
         try:
-            self._ctx = mpv.MpvRenderContext(
-                self._mpv,
-                "opengl",
-                opengl_init_params={"get_proc_address": _get_proc_address},
-                **_native_display_params(),
-            )
+            self._ctx = self._new_ctx()
             # Trigger Qt repaint whenever libmpv signals a new
             # frame. update_cb fires on libmpv's render thread; the
             # Signal.emit marshals back to the GUI thread.
@@ -338,7 +377,29 @@ class _MpvRenderer(QQuickFramebufferObject.Renderer):
             _log.error("MpvRenderContext create failed: %s", e)
             self._ctx = None
 
+    def _new_ctx(self):
+        """A render context: first without OpenGL's sync functions (see
+        _HIDDEN_FROM_MPV); a libmpv that refuses that gets them, as before."""
+        def make():
+            return mpv.MpvRenderContext(
+                self._mpv,
+                "opengl",
+                opengl_init_params={"get_proc_address": _get_proc_address},
+                **_native_display_params(),
+            )
+        if not _HIDDEN_FROM_MPV:
+            return make()
+        try:
+            return make()
+        except Exception as e:  # noqa: BLE001
+            _log.info("this libmpv needs OpenGL's sync functions (%s): "
+                      "making the render context with them", e)
+            _HIDDEN_FROM_MPV.clear()
+            return make()
+
     def render(self) -> None:
+        if _MpvRenderer.quitting:
+            return
         if not _MpvRenderer._logged_first_render:
             _MpvRenderer._logged_first_render = True
             _log.info("MpvItem.render() first call (GL context present=%s)",
@@ -370,6 +431,19 @@ class _MpvRenderer(QQuickFramebufferObject.Renderer):
         # Called on the GUI thread while the render thread is blocked.
         # Currently nothing to copy across — _item is shared.
         pass
+
+
+def stop_drawing() -> None:
+    """The player is about to close: draw no more frames. On Windows a
+    player quitting for an update hung with the GUI thread inside
+    app.quit() and the render thread inside the video engine's draw call
+    (runtime/quit-stacks.txt, 2026-12-11); the 8 s backstop ended the
+    process, and Windows could not finish ending it: a leftover process
+    that held the program file (the update failed) and kept the player
+    from starting until the PC was restarted. With no frame under way when
+    the window closes there is nothing for the two threads to wait on each
+    other for. A plain flag: safe to set from any thread."""
+    _MpvRenderer.quitting = True
 
 
 class MpvItem(QQuickFramebufferObject):
@@ -500,8 +574,13 @@ class MpvItem(QQuickFramebufferObject):
         # (Hill Street Blues subs were un-toggleable, 2026-05-16).
         def _pick_first_sub_and_apply():
             try:
+                try:
+                    playing = self.mpv.path
+                except Exception:  # noqa: BLE001
+                    playing = None
+                skip = replaced_sub_ids(playing)
                 tracks = [t for t in (self.mpv.track_list or [])
-                          if t.get("type") == "sub"]
+                          if t.get("type") == "sub" and t.get("id") not in skip]
                 if not tracks:
                     return
                 target = None
@@ -590,8 +669,16 @@ class MpvItem(QQuickFramebufferObject):
     # ------------- public surface -------------
 
     @Slot(str)
+    def _gain_option(self, gain_db) -> str:
+        """A song's level as this file's own `af` (music_loudness)."""
+        try:
+            from krevon.music_loudness import af_option
+            return af_option(gain_db)
+        except Exception:  # noqa: BLE001
+            return ""
+
     def play(self, path_or_url: str, start_seconds: float = 0.0,
-             audio_lang: Optional[str] = None) -> None:
+             audio_lang: Optional[str] = None, gain_db: Optional[float] = None) -> None:
         """Start playback. Accepts local paths or http(s) URLs.
         For HTTP URLs, ensure ``set_http_auth_secret`` was called
         first if the master enforces auth (it does).
@@ -633,9 +720,11 @@ class MpvItem(QQuickFramebufferObject):
             # option. Not the global `start` property — that stays set
             # for every file loaded after it, so the next loop, music or
             # stream channel would begin each of its files at this offset.
-            opts = (f"start={start_seconds:.3f}"
-                    if (start_seconds and start_seconds > 0) else "")
+            opts = ",".join(o for o in (
+                f"start={start_seconds:.3f}" if (start_seconds and start_seconds > 0) else "",
+                self._gain_option(gain_db)) if o)
             self._key_for(path_or_url)
+            self._queued_next = None        # replace clears mpv's playlist too
             self._loadfile(path_or_url, "replace", opts)
         except Exception as e:
             _log.error("play(%s, start=%.1fs) raised: %s",
@@ -643,6 +732,7 @@ class MpvItem(QQuickFramebufferObject):
 
     @Slot()
     def stop(self) -> None:
+        self._queued_next = None
         try:
             self.mpv.command("stop")
         except Exception as e:
@@ -696,7 +786,8 @@ class MpvItem(QQuickFramebufferObject):
         except Exception as e:  # noqa: BLE001
             _log.debug("http-header-fields for %s raised: %s", path_or_url, e)
 
-    def _discover_and_attach_sidecars(self, stream_url: str) -> None:
+    def _discover_and_attach_sidecars(self, stream_url: str, attempt: int = 0,
+                                      done: Optional[set] = None) -> None:
         """Worker thread: ask master's /media/subs for sidecars
         matching the currently-loaded stream URL and sub-add each into
         mpv with the `auto` flag (load but DON'T select — `cached`
@@ -706,6 +797,9 @@ class MpvItem(QQuickFramebufferObject):
         force sid=no so a freshly-added track never auto-displays.
         Best-effort. Runs off the mpv event thread so the HTTP
         round-trip never stalls playback events."""
+        done = done if done is not None else set()
+        if attempt == 0:
+            set_replaced_sub_ids(stream_url, [])
         try:
             import requests as _rq
             subs_url = stream_url.replace("/media/stream/",
@@ -716,10 +810,26 @@ class MpvItem(QQuickFramebufferObject):
             headers = {}
             if self._auth_secret:
                 headers["X-Krevon-Media-Auth"] = self._auth_secret
-            r = _rq.get(subs_url, headers=headers, timeout=4)
+            r = _rq.get(subs_url, params={"plain": 1}, headers=headers, timeout=4)
             if r.status_code != 200:
                 return
-            subs = (r.json() or {}).get("subs") or []
+            body = r.json() or {}
+            subs = body.get("subs") or []
+            if body.get("plain_pending") and attempt < 3:
+                # The server is still looking at this file's own tracks:
+                # ask again in a while, if it's still the one playing.
+                import threading as _th
+                t = _th.Timer(20.0 * (attempt + 1), self._discover_and_attach_sidecars,
+                              args=(stream_url, attempt + 1, done))
+                t.daemon = True
+                t.start()
+            if attempt:
+                try:
+                    if self.mpv.path != stream_url:
+                        return
+                except Exception:  # noqa: BLE001
+                    return
+            subs = [s for s in subs if s.get("url") not in done]
             if not subs:
                 return
             from urllib.parse import urlsplit
@@ -727,6 +837,7 @@ class MpvItem(QQuickFramebufferObject):
             origin = f"{sp.scheme}://{sp.netloc}"
             subs.sort(key=lambda s: s.get("url") or "")
             added = 0
+            replaces = []
             for s in subs:
                 u = s.get("url")
                 if not u:
@@ -734,12 +845,32 @@ class MpvItem(QQuickFramebufferObject):
                 try:
                     self.mpv.command("sub-add", origin + u, "auto")
                     added += 1
+                    done.add(u)
+                    if s.get("replaces") is not None:
+                        replaces.append(int(s["replaces"]))
                 except Exception as e:  # noqa: BLE001
                     _log.debug("sub-add failed for %s: %s", u, e)
             if added:
                 _log.info("attached %d sidecar sub(s) for %s",
                           added, stream_url)
             if not added:
+                return
+            showing_replaced = False
+            if replaces:
+                # The file's own tracks, in order, are its subtitle
+                # ordinals: the ones a plain copy stands in for.
+                own = [t for t in (self.mpv.track_list or [])
+                       if t.get("type") == "sub" and not t.get("external")]
+                ids = list(replaced_sub_ids(stream_url))
+                for o in replaces:
+                    if 0 <= o < len(own):
+                        ids.append(own[o].get("id"))
+                        showing_replaced = showing_replaced or bool(own[o].get("selected"))
+                set_replaced_sub_ids(stream_url, [i for i in ids if i is not None])
+            if showing_replaced:
+                fn = getattr(self, "_reapply_sticky_after_subs", None)
+                if fn:
+                    fn()            # on to the plain copy
                 return
             if is_sticky_subs_on():
                 fn = getattr(self, "_reapply_sticky_after_subs", None)
@@ -755,6 +886,60 @@ class MpvItem(QQuickFramebufferObject):
         except Exception as e:  # noqa: BLE001
             _log.debug("sidecar discovery failed for %s: %s",
                        stream_url, e)
+
+    # ---- the next song queued ahead (a radio channel, 2026-12-10) ----
+    # Each song is its own block; opened cold at the change, a song over
+    # the network began after a fraction of a second of silence. The next
+    # one is appended a few seconds early (mpv reads it ahead) and taken at
+    # the change: already playing (mpv moved on at the end) or stepped to.
+
+    def queue_next(self, url: str, gain_db: Optional[float] = None) -> None:
+        """Append `url` to mpv's playlist, read ahead before it plays."""
+        try:
+            self.mpv["prefetch-playlist"] = "yes"
+            self.mpv["gapless-audio"] = "yes"
+        except Exception as e:  # noqa: BLE001
+            _log.debug("prefetch/gapless on raised: %s", e)
+        try:
+            self._key_for(url)
+            self._loadfile(url, "append", self._gain_option(gain_db))
+            self._queued_next = url
+            _log.info("queued next: %s", url)
+        except Exception as e:  # noqa: BLE001
+            self._queued_next = None
+            _log.debug("queue_next(%s) raised: %s", url, e)
+
+    def take_queued(self, url: str, start_seconds: float = 0.0) -> bool:
+        """The queued song is the one due now: on it (it is playing already,
+        or mpv steps to it) and True; False when it isn't the one queued, or
+        is too far from where the schedule is (the caller loads it afresh)."""
+        queued, self._queued_next = getattr(self, "_queued_next", None), None
+        if not queued or queued != url:
+            return False
+        try:
+            current = self.mpv.path
+        except Exception:  # noqa: BLE001
+            current = None
+        if current != url:
+            try:
+                listed = [e.get("filename") for e in (self.mpv.playlist or []) if isinstance(e, dict)]
+            except Exception:  # noqa: BLE001
+                listed = []
+            if url not in listed:
+                return False            # gone (a channel change cleared it)
+            try:
+                self.mpv.command("playlist-next", "force")
+            except Exception as e:  # noqa: BLE001
+                _log.debug("playlist-next raised: %s", e)
+                return False
+            return start_seconds <= 3.0
+        try:
+            at = float(self.mpv.time_pos or 0.0)
+        except Exception:  # noqa: BLE001
+            at = 0.0
+        # Playing already (mpv moved on at the song's end): kept unless far
+        # from the schedule; reloading it would be an audible jump.
+        return abs(at - start_seconds) <= 6.0
 
     def playback_ended(self) -> bool:
         """True when mpv has nothing playing (idle) or the current file
@@ -855,6 +1040,24 @@ class MpvItem(QQuickFramebufferObject):
             self.mpv.command("show-text", text, duration_ms)
         except Exception as e:
             _log.debug("show_text raised: %s", e)
+
+    def use_light_scaling(self) -> None:
+        """Scale the picture the light way (bilinear), for a small GPU:
+        mpv's "fast" profile, or its two scalers where there is no such
+        profile."""
+        if self.mpv is None:
+            return
+        try:
+            self.mpv.command("apply-profile", "fast")
+            _log.info("picture scaling: light (a small GPU)")
+            return
+        except Exception as e:  # noqa: BLE001
+            _log.info("mpv has no 'fast' profile (%s); setting its scalers", e)
+        for name in ("scale", "dscale"):
+            try:
+                self.mpv[name] = "bilinear"
+            except Exception as e:  # noqa: BLE001
+                _log.warning("%s=bilinear refused by mpv: %s", name, e)
 
     def set_hwdec(self, mode: str) -> None:
         """libmpv's hardware decoding (main_config `player_hwdec`).

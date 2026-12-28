@@ -3,8 +3,8 @@
 //  KrevonPlayer
 //
 //  macOS-native CPU/memory/system metrics for the /player/info endpoint.
-//  Mirrors the Python player's psutil-derived shape so Krevon Studio +
-//  KrevonRemote consume our response with no client-side branching.
+//  Mirrors the Python player's psutil-derived shape so clients read our
+//  response with no branching.
 //
 //  Why mach APIs instead of shelling out to vm_stat/sysctl: shelling
 //  out is fragile (string parsing, locale, output format changes) and

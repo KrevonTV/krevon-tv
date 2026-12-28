@@ -30,30 +30,8 @@
 
             <div class="pc-card">
                 <p class="help" style="margin:0 0 0.8em 0;">
-                    <strong>Holiday commercials:</strong> each holiday's ads
-                    play only between its dates below. To see which ads a
-                    holiday has, tag more, or change its dates in one place,
-                    use <a href="/static/commercials.html#cv-holidays"
-                    style="color:var(--p-accent);">Commercials → Holiday
-                    commercials</a>. A count beside each holiday is how many
-                    ads it has; <em>· 0</em> means none are tagged yet.
-                </p>
-                <p class="help" style="margin:0 0 0.8em 0;">
-                    Date-bound rules that inject extra commercial pools or themed
-                    bumps into every commercial-airing station. Use this for
-                    holidays, seasons, or one-off events without editing each
-                    station's pool selection manually. Behavior is
-                    <strong>additive</strong> by default — rule pools play
-                    <em>alongside</em> the station's normal pools. Bump rules
-                    can opt into <strong>replace</strong> mode for themed-only
-                    bump windows.
-                </p>
-                <p class="help" style="margin:0 0 0.8em 0;">
-                    After adding or editing rules, regenerate schedules for the
-                    affected window via the
-                    <a href="/static/schedule.html" style="color:var(--p-accent);">Schedule page</a>
-                    (Add Time / Reset Schedule). Existing schedule blocks
-                    don't auto-update.
+                    Commercials and bumps tied to dates: holidays, seasons, events.
+                    <button type="button" class="kh-q" data-help="pool_calendar" aria-label="About the calendar" title="About the calendar">?</button>
                 </p>
                 <button class="p-btn p-btn-primary"
                         onclick="window.pc.openModal(null)">+ Add Rule</button>
@@ -151,12 +129,7 @@
                     <div class="field bump-fields" id="pc-bump-fields" style="display:none;">
                         <label for="pc-bump-theme">Bump theme — subfolder name to look for</label>
                         <input type="text" id="pc-bump-theme" placeholder="e.g. holiday, halloween">
-                        <p class="help" style="margin:0.4em 0 0;">
-                            At schedule-generation time, every station that has
-                            <code>bumps/{StationName}/&lt;theme&gt;/</code>
-                            on disk picks bumps from there during the window.
-                            Stations without that subfolder are unaffected.
-                        </p>
+                        <p class="help" style="margin:0.4em 0 0;">Stations with a folder for this theme play its bumps then.<button type="button" class="kh-q" data-help="bump_theme" aria-label="About Themed bumps" title="About Themed bumps">?</button></p>
                     </div>
 
                     <div class="field bump-fields" id="pc-behavior-field" style="display:none;">

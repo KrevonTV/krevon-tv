@@ -237,8 +237,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, @unchecked Sendable {
                 // Now they run concurrently with everything else
                 // post-server-bind. Both are no-ops if no masterURL
                 // is set yet (first-run install).
+                // The address that answers, before anything asks the
+                // server: a Mac opened away from home (the office, a
+                // hotel) sat 91 s on a black screen, asking the home
+                // address for its media key three times over, before the
+                // address switching even started (2026-12-10). At home
+                // this is one quick check; away, the home address gets
+                // 1.5 s and the next one answers.
+                await ServerAddresses.shared.reconsider()
                 if let me = self {
-                    await me.refreshMediaCredentialsIfNeeded()
+                    // A media key kept from this server plays at once; the
+                    // fresh one comes in behind it. Without one, wait for it.
+                    if await me.hasCachedMediaSecretForThisServer() {
+                        Task { await me.refreshMediaCredentialsIfNeeded() }
+                    } else {
+                        await me.refreshMediaCredentialsIfNeeded()
+                    }
                 }
                 // A plain `let` for the pairing hook below to capture
                 // (the task's own `self` is a captured weak var, which
@@ -269,6 +283,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, @unchecked Sendable {
                     PairingAgent.shared.onPaired = { [weak delegate] in
                         await delegate?.refreshMediaCredentialsIfNeeded()
                         _ = await MasterSync.syncAll()
+                        // The server's other addresses (home, Tailscale,
+                        // public), now that it answers us.
+                        await ServerAddresses.shared.learn()
+                        await ServerAddresses.shared.reconsider()
                         let idle = await MainActor.run {
                             PlayerState.shared.currentChannel == nil
                         }
@@ -277,6 +295,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate, @unchecked Sendable {
                         }
                     }
                     PairingAgent.shared.start()
+
+                    // The server's home / Tailscale / public addresses: a
+                    // Mac carried away from home keeps playing from the
+                    // same server at the address that answers there, and
+                    // back home moves to the home one (2026-12-09; the
+                    // Apple TV and iPhone have done it since 12-08). The
+                    // server's Address switching switch governs it.
+                    //
+                    // And found again on the home network when none of its
+                    // known addresses answers (a new router, a reset: its
+                    // home address changed). The Apple TV and the Linux
+                    // TVs did this; a Mac TV stayed dark until someone
+                    // typed the new address (2026-12-15). Everything that
+                    // is not another TV is offered; ServerAddresses takes
+                    // only the one that proves it is this TV's server.
+                    ServerAddresses.shared.discover = { _ in
+                        let browser = BonjourBrowser()
+                        await MainActor.run { browser.start() }
+                        try? await Task.sleep(for: .seconds(3))
+                        return await MainActor.run {
+                            let found = browser.discovered.filter { $0.role != "player" }.map(\.url)
+                            browser.stop()
+                            return found
+                        }
+                    }
+                    ServerAddresses.shared.start()
 
                     // Cross-channel severe-weather interrupt banner —
                     // polls master's /weather/active-alerts.
@@ -303,6 +347,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, @unchecked Sendable {
                         Task {
                             await PlaybackController.shared
                                 .recoverAfterMasterReconnect()
+                        }
+                    }
+                    // The same when the Mac moves to another of the
+                    // server's addresses (home ↔ away): what the channel
+                    // had lined up was addressed to the one it left.
+                    NotificationCenter.default.addObserver(
+                        forName: .krevonServerAddressMoved,
+                        object: nil,
+                        queue: .main,
+                    ) { _ in
+                        Task {
+                            await PlaybackController.shared
+                                .recoverAfterServerMoved()
                         }
                     }
 
@@ -411,6 +468,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, @unchecked Sendable {
                     // Best-effort (≤8s, keeps cache on failure).
                     await AdultPinGate.shared.refreshGatedChannels()
                     _ = try? await PlaybackController.shared.tuneAndPlay(channel: lastChannel)
+                } else if SettingsStore.shared.current.setupComplete,
+                          !SettingsStore.shared.current.recallLastChannel {
+                    // "Start on the last channel" off (2026-12-09): where a
+                    // new Mac starts, the Guide or the first channel.
+                    try? await Task.sleep(nanoseconds: 1_500_000_000)
+                    await AdultPinGate.shared.refreshGatedChannels()
+                    await delegate?.autoTuneFirstContentChannel()
                 }
 
                 // Drain any PPV finalize-watch calls that got queued
@@ -604,6 +668,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, @unchecked Sendable {
         }
     }
 
+    /// A media key is kept, issued by the server in use (at any of its
+    /// addresses).
+    private func hasCachedMediaSecretForThisServer() async -> Bool {
+        await MainActor.run {
+            let s = SettingsStore.shared.current
+            guard !s.cachedMediaSecret.isEmpty, let url = s.masterURL else { return false }
+            return Self.normalizeMasterURL(s.cachedMediaSecretBoundMasterURL) == Self.normalizeMasterURL(url)
+                || ServerAddresses.shared.sameServer(s.cachedMediaSecretBoundMasterURL, url)
+        }
+    }
+
     /// Same normalization the Linux/Python side does — lowercase +
     /// strip trailing slash so cosmetic differences don't cause false
     /// cache invalidation across boots.
@@ -685,7 +760,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, @unchecked Sendable {
             let noticeUp = MainActor.assumeIsolated { ServerUpdateNotice.shared.visible }
             if noticeUp {
                 if [36, 76, 53].contains(event.keyCode) {
-                    Task { @MainActor in ServerUpdateNotice.shared.dismiss() }
+                    // Its one question (away from home): OK is yes, Back
+                    // (Esc) is not now. The update notice: either dismisses it.
+                    let yes = event.keyCode != 53
+                    Task { @MainActor in ServerUpdateNotice.shared.answer(yes: yes) }
                 }
                 return nil
             }

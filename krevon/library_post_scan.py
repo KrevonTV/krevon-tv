@@ -142,6 +142,15 @@ def run_post_scan_cleanup(*, relinked: Optional[List[Dict[str, Any]]] = None) ->
         _log.warning("Block repair failed: %s", e)
         summary["block_repair"]["errors"].append(str(e))
 
+    # Phase 4: each album's artist, what artists and albums group by
+    # (krevon/music_album_artist.py; the tags of songs already in the
+    # library are read a couple of minutes' worth per pass).
+    try:
+        from krevon import music_album_artist
+        summary["album_artists"] = music_album_artist.refresh()
+    except Exception as e:  # noqa: BLE001
+        _log.warning("Album artists not worked out: %s", e)
+
     return summary
 
 

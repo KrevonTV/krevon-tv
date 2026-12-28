@@ -63,7 +63,7 @@ def _expand_multi_movie_stacks(blocks):
 
     Why: a STACK block is a single LiquidBlock — one title, one
     [start,end] over the whole span — with `content` as a list of N
-    CatalogEntries. The on-TV guide grid (guide_channel.js) renders
+    CatalogEntries. The Guide grid (guide_channel.js) renders
     one cell per block and labels it with `block.title`, which the
     scheduler set to "<first> (+ N more)". Result: a 10-hour overnight
     movie marathon shows as a single 10-hour "Batman (+ 4 more)" cell
@@ -166,7 +166,7 @@ def _expand_multi_movie_stacks(blocks):
 
 
 def _prefer_movie_title(blocks):
-    """For the on-TV guide grid: when a block's content is a MOVIE,
+    """For the Guide grid: when a block's content is a MOVIE,
     label the cell with the movie's own title rather than the block
     title. A movie block scheduled into a named programming slot (e.g.
     a "Saturday Afternoon Movies" slot) otherwise shows the slot name

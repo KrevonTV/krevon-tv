@@ -27,6 +27,9 @@ struct PlayerStatusReport: Codable, Sendable {
     /// A search or a name being typed (the Krevon keyboard), for the
     /// phone remotes' typing box; left out when none (TypingRelay).
     var typing: TypingState? = nil
+    /// This TV's own settings, for the server's TVs page (TVSettings,
+    /// 2026-12-09; the same keys as the Linux TVs).
+    var tv_settings: [String: Bool]? = nil
 
     /// The tuned channel (PlayerState) with station metadata
     /// (StationsCatalog) and the current schedule slot (ScheduleReader),
@@ -34,6 +37,12 @@ struct PlayerStatusReport: Codable, Sendable {
     /// episode reports content_type ppv / tvshow, which the remotes gate
     /// their transport buttons on.
     static func current() async -> PlayerStatusReport {
+        var report = await build()
+        report.tv_settings = await MainActor.run { TVSettings.current() }
+        return report
+    }
+
+    private static func build() async -> PlayerStatusReport {
         let isoFormatter = ISO8601DateFormatter()
         isoFormatter.formatOptions = [.withInternetDateTime]
 

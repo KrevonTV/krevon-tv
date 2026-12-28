@@ -55,7 +55,9 @@
     </style>
 </head>
 <body>
-    <script src="/static/common.js?v=portal81"></script>
+    <script src="/static/common.js?v=portal102"></script>
+    <script src="/static/help_panel.js"></script>
+    <script src="/static/help_topics.js"></script>
     <script src="/static/krevon_client.js"></script>
     <script>
         let backupsCache = [];
@@ -68,18 +70,14 @@
             <a href="/static/clients.html" data-cap="system.clients" class="p-subnav-link">Health</a>
             <a href="/static/users.html" class="p-subnav-link krevon-admin-only" style="display:none">Users</a>
             <a href="/static/features.html" data-cap="system.features" class="p-subnav-link">Features</a>
-            <a href="/static/api_keys.html" data-cap="system.features" class="p-subnav-link">API Keys</a>
+            <a href="/static/api_keys.html" data-cap="system.api_keys" class="p-subnav-link">API Keys</a>
             <a href="/static/backups.html" data-cap="system.backups" class="p-subnav-link active">Backups</a>
             <a href="/static/logs.html" data-cap="system.logs" class="p-subnav-link">Logs</a>
         </nav>
         <div class="p-page-title">
                     <div>
                         <h1>Backups</h1>
-                        <p class="desc">
-                            Snapshots of <code>runtime/krevon_fluid.db</code>. Create one before any
-                            risky operation, restore to roll back. Pinned snapshots are kept beyond
-                            the rolling retention window.
-                        </p>
+                        <p class="desc">Copies of the library and schedule database, to go back to.<button type="button" class="kh-q" data-help="backups" aria-label="About Backups" title="About Backups">?</button></p>
                     </div>
                 </div>
 

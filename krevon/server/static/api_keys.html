@@ -77,7 +77,9 @@
 </head>
 <body>
     <script src="/static/krevon_client.js"></script>
-    <script src="/static/common.js?v=portal81"></script>
+    <script src="/static/common.js?v=portal102"></script>
+    <script src="/static/help_panel.js"></script>
+    <script src="/static/help_topics.js"></script>
     <script>
     document.addEventListener('DOMContentLoaded', async () => {
         const content = `
@@ -85,7 +87,7 @@
             <a href="/static/clients.html" data-cap="system.clients" class="p-subnav-link">Health</a>
             <a href="/static/users.html" class="p-subnav-link krevon-admin-only" style="display:none">Users</a>
             <a href="/static/features.html" data-cap="system.features" class="p-subnav-link">Features</a>
-            <a href="/static/api_keys.html" data-cap="system.features" class="p-subnav-link active">API Keys</a>
+            <a href="/static/api_keys.html" data-cap="system.api_keys" class="p-subnav-link active">API Keys</a>
             <a href="/static/backups.html" data-cap="system.backups" class="p-subnav-link">Backups</a>
             <a href="/static/logs.html" data-cap="system.logs" class="p-subnav-link">Logs</a>
             </nav>
@@ -99,17 +101,8 @@
 
             <!-- ============ TMDB ============ -->
             <div class="ak-card">
-                <h2>TMDB</h2>
-                <p>
-                    The TMDB API key powers movie / TV show / episode lookups
-                    used by the library scanner, library enrichment, the
-                    metadata editor, PPV, and the legacy catalog metadata page —
-                    anywhere Krevon looks up content from
-                    <a href="https://www.themoviedb.org/" target="_blank" rel="noopener">themoviedb.org</a>.
-                    Stored at <code>runtime/secrets.json</code> with permissions
-                    <code>0600</code>. The full key is never shown — only the
-                    last few characters.
-                </p>
+                <h2>TMDB<button type="button" class="kh-q" data-help="key_tmdb" aria-label="About TMDB" title="About TMDB">?</button></h2>
+                <p>Posters, titles and descriptions for your library.</p>
 
                 <div id="tmdb-warn-main-config" class="ak-warning" style="display:none;">
                     <strong>Heads up:</strong> a TMDB key is also present in
@@ -129,17 +122,7 @@
                     <span class="key-source" id="tmdb-key-source"></span>
                 </div>
 
-                <p class="help">
-                    Need a key? Sign up at
-                    <a href="https://www.themoviedb.org/settings/api" target="_blank" rel="noopener">
-                        themoviedb.org/settings/api</a>
-                    — copy the <strong>API Key</strong> (the short one),
-                    not the much longer API Read Access Token.
-                    The key is yours, and so is the agreement with TMDB:
-                    their free API is for non-commercial use.
-                    This product uses TMDB and the TMDB APIs but is not
-                    endorsed, certified, or otherwise approved by TMDB.
-                </p>
+                <p class="help">Need a key? It's free.<button type="button" class="kh-q" data-help="key_tmdb_get" aria-label="About Getting a TMDB key" title="About Getting a TMDB key">?</button> This product uses TMDB and the TMDB APIs but is not endorsed, certified, or otherwise approved by TMDB.</p>
 
                 <div class="ak-form-row">
                     <label for="tmdb-input">API Key</label>
@@ -179,18 +162,8 @@
 
             <!-- ============ IMVDb ============ -->
             <div class="ak-card">
-                <h2>IMVDb</h2>
-                <p>
-                    The
-                    <a href="https://imvdb.com/developers/api" target="_blank" rel="noopener">IMVDb API</a>
-                    (Internet Music Video Database) powers the on-screen
-                    music-video info strap — director, year, and canonical
-                    artist / song title. Combined with MusicBrainz (record
-                    label + release year) on stations with the
-                    <em>Music video info strap</em> toggle on. Stored at
-                    <code>runtime/secrets.json</code> with permissions
-                    <code>0600</code>. The full key is never shown.
-                </p>
+                <h2>IMVDb<button type="button" class="kh-q" data-help="key_imvdb" aria-label="About IMVDb" title="About IMVDb">?</button></h2>
+                <p>Director and year on the music-video strap.</p>
 
                 <div id="imvdb-warn-main-config" class="ak-warning" style="display:none;">
                     <strong>Heads up:</strong> an IMVDb key is also present in
@@ -235,20 +208,8 @@
 
             <!-- ============ TheTVDB ============ -->
             <div class="ak-card">
-                <h2>TheTVDB</h2>
-                <p>
-                    A
-                    <a href="https://thetvdb.com/api-information" target="_blank" rel="noopener">TheTVDB v4 API</a>
-                    key gives episode title matching a third opinion:
-                    when a filename's episode title isn't in TMDB or
-                    TVmaze (most rippers name files from TVDB), TVDB
-                    resolves it to the right season / episode and the
-                    canonical TMDB metadata follows. Used by the
-                    <em>Match episodes by title</em> flow and the
-                    ep-titles audit on the Manage Shows page. Stored at
-                    <code>runtime/secrets.json</code> with permissions
-                    <code>0600</code>. The full key is never shown.
-                </p>
+                <h2>TheTVDB<button type="button" class="kh-q" data-help="key_tvdb" aria-label="About TheTVDB" title="About TheTVDB">?</button></h2>
+                <p>Matches episodes by their titles when TMDB can't.</p>
 
                 <div id="tvdb-warn-main-config" class="ak-warning" style="display:none;">
                     <strong>Heads up:</strong> a TVDB key is also present in
@@ -293,18 +254,8 @@
 
             <!-- ============ Discogs ============ -->
             <div class="ak-card">
-                <h2>Discogs</h2>
-                <p>
-                    The
-                    <a href="https://www.discogs.com/developers" target="_blank" rel="noopener">Discogs API</a>
-                    is the <strong>primary</strong> source for the music-video
-                    strap's <em>album</em> and <em>record label</em> — it has far
-                    better coverage of commercial releases than MusicBrainz
-                    (which stays on as a fallback). Used on stations with the
-                    <em>Music video info strap</em> toggle on. Stored at
-                    <code>runtime/secrets.json</code> with permissions
-                    <code>0600</code>. The full token is never shown.
-                </p>
+                <h2>Discogs<button type="button" class="kh-q" data-help="key_discogs" aria-label="About Discogs" title="About Discogs">?</button></h2>
+                <p>Album and label on the music-video strap.</p>
 
                 <div id="discogs-warn-main-config" class="ak-warning" style="display:none;">
                     <strong>Heads up:</strong> a Discogs token is also present in
@@ -323,13 +274,7 @@
                     <span class="key-source" id="discogs-key-source"></span>
                 </div>
 
-                <p class="help">
-                    Need a token? Sign in at
-                    <a href="https://www.discogs.com/settings/developers" target="_blank" rel="noopener">
-                        discogs.com/settings/developers</a>
-                    and click <em>Generate new token</em> — paste the personal
-                    access token here. (Free; 60 requests/minute.)
-                </p>
+                <p class="help">Need a token? It's free.<button type="button" class="kh-q" data-help="key_discogs_get" aria-label="About Getting a Discogs token" title="About Getting a Discogs token">?</button></p>
 
                 <div class="ak-form-row">
                     <label for="discogs-input">Token</label>
@@ -350,18 +295,8 @@
 
             <!-- ============ IGDB ============ -->
             <div class="ak-card">
-                <h2>IGDB</h2>
-                <p>
-                    The
-                    <a href="https://api-docs.igdb.com/" target="_blank" rel="noopener">IGDB API</a>
-                    (operated by Twitch) provides cover art, titles,
-                    descriptions, and release years for the games library.
-                    Both the Client ID and Client Secret come from a Twitch dev
-                    application. Stored at <code>runtime/secrets.json</code>
-                    with permissions <code>0600</code>. Saving here also wipes
-                    the cached OAuth token so the next call re-mints with the
-                    new secret immediately — no restart needed.
-                </p>
+                <h2>IGDB<button type="button" class="kh-q" data-help="key_igdb" aria-label="About IGDB" title="About IGDB">?</button></h2>
+                <p>Covers and details for the games library.</p>
 
                 <div class="ak-status-row">
                     <strong>Client ID:</strong>
@@ -372,13 +307,7 @@
                     <span class="key-current" id="igdb-sec-current">–</span>
                 </div>
 
-                <p class="help">
-                    Need credentials? Sign in at
-                    <a href="https://dev.twitch.tv/console/apps" target="_blank" rel="noopener">dev.twitch.tv/console/apps</a>,
-                    register a new application (any OAuth redirect URL works,
-                    e.g. <code>http://localhost</code>; category "Application Integration"),
-                    then copy the Client ID and a generated Client Secret here.
-                </p>
+                <p class="help">Need credentials? They're free from Twitch.<button type="button" class="kh-q" data-help="key_igdb_get" aria-label="About Getting IGDB credentials" title="About Getting IGDB credentials">?</button></p>
 
                 <div class="ak-form-row">
                     <label for="igdb-cid-input">Client ID</label>
@@ -405,21 +334,13 @@
 
             <!-- ============ OpenSubtitles ============ -->
             <div class="ak-card">
-                <h2>OpenSubtitles</h2>
-                <p>
-                    Fetch subtitles from
-                    <a href="https://www.opensubtitles.com/" target="_blank" rel="noopener">OpenSubtitles</a>
-                    for movies / episodes that have none (no sidecar, no
-                    embedded track). Sign in with your own OpenSubtitles
-                    account: a free account works, and its tier sets how
-                    many subtitles a day it can download.
-                    Subtitles save as a sidecar named to match the video so
-                    they always line up.
-                </p>
+                <h2>OpenSubtitles<button type="button" class="kh-q" data-help="key_opensubtitles" aria-label="About OpenSubtitles" title="About OpenSubtitles">?</button></h2>
+                <p>Subtitles for videos that have none.</p>
 
                 <div class="ak-form-row">
-                    <label for="sub-enabled">Enable fetching</label>
-                    <label class="toggle-switch" style="display:inline-block;min-width:0;margin:0;"><input type="checkbox" id="sub-enabled"><span class="toggle-slider"></span></label>
+                    <label>Fetching</label>
+                    <span>On or off under <a href="/static/features.html#library">Server › Features</a>.</span>
+                    <label class="toggle-switch" style="display:none"><input type="checkbox" id="sub-enabled"><span class="toggle-slider"></span></label>
                 </div>
                 <div class="ak-form-row">
                     <label for="sub-langs">Languages</label>

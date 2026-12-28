@@ -32,8 +32,7 @@ Required:
     Mint (Cinnamon, X11) on Intel mini PCs. Distributions without `apt` are
     not supported. See
     [Supported systems](docs/install-player.md#supported-systems).
-  - **a Raspberry Pi 5** with Raspberry Pi OS "trixie" (64-bit) or newer:
-    works, but not yet tested on a real board.
+  - **a Raspberry Pi 5** with Raspberry Pi OS "trixie" (64-bit) or newer.
   - **a Mac** with macOS 15 or later (Apple silicon or Intel).
   - **a Windows PC** with 64-bit Windows 10 or 11. See
     [docs/install-windows-player.md](docs/install-windows-player.md).
@@ -121,7 +120,7 @@ cd krevon
 
 # On each Linux TV box (Debian / Ubuntu / Mint, Raspberry Pi OS), the release
 # that matches your server:
-git clone --branch v1.0.2 https://github.com/KrevonTV/krevon-tv ~/Krevon && cd ~/Krevon
+git clone --branch v1.1.0 https://github.com/KrevonTV/krevon-tv ~/Krevon && cd ~/Krevon
 sudo bash install/system-deps.sh && bash install.sh   # answer yes to "set this box up as a TV"
 # The TV shows a QR code: finish setup on your phone. Then in the server's
 # portal, Server → Health: approve the 4-digit code the TV shows.
@@ -140,20 +139,28 @@ Full instructions: [docs/install-server-app.md](docs/install-server-app.md)
   moved on, like broadcast TV.
 - **Lineup rules.** Recurring programming as plain rules: this show, these
   days, this time, in order. Each rule remembers which episode is next.
-- **Other station types.** Loop (a folder on repeat), playlist (time-anchored
-  shuffle), music, web page, and external stream URLs.
+- **Other station types.** Playlist (a folder on a schedule, shuffled or in
+  order), radio (your songs by the time of day, the same second on every TV)
+  and music.
 - **Starter pack (optional download).** A small zip of ready-made channel
   logos from the project's site, to use on your own channels if you like.
 - **On-screen guide** on channel 1, plus a guide page in the portal and a
   printable PDF guide.
 - **Weather** on channel 2: current conditions, forecast and radar for
   the location you set.
-- **Pay-per-view** on channel 3: your movie library, rented with a weekly
-  credit allowance.
+- **Movies** on channel 3: your movie library to browse and play, or PPV,
+  where a movie is rented with a weekly credit allowance.
 - **Game rentals** on channel 4: your own ROMs, played through libretro
   emulator cores on the TV.
 - **TV Shows on demand** on channel 5: browse the library, resume where you
-  left off, autoplay the next episode.
+  left off, autoplay the next episode. Each person in the house has their own
+  place, list and suggestions.
+- **Music** on channel 6: your music library, with mixes, radio, liked songs,
+  lyrics and podcasts.
+- **Your channels in Plex, Jellyfin, Emby and Channels DVR**, as a TV tuner
+  with seven days of guide.
+- **Away from home.** Your TVs reach the server from anywhere over a private
+  network of your own. Off unless turned on.
 - **Watch Live TV in a browser.** The master encodes any channel to HLS (a
   browser video-streaming format) on demand.
 - **Library scanner.** Rescans your folders on a timer, picks up new files and
@@ -184,6 +191,7 @@ Full instructions: [docs/install-server-app.md](docs/install-server-app.md)
 | [docs/remote.md](docs/remote.md) | The remote: SofaBaton U2, FLIRC, keyboard, phone, every button |
 | [docs/install-windows-player.md](docs/install-windows-player.md) | Windows player install, first-run setup, pairing, full screen and quitting, updates |
 | [docs/first-channel.md](docs/first-channel.md) | Folder layout, library, first station, schedules, built-in channels |
+| [docs/plex-jellyfin.md](docs/plex-jellyfin.md) | Your channels in Plex, Jellyfin and other TV apps, with the schedule in their guide |
 | [docs/optional-services.md](docs/optional-services.md) | API keys, local LLM, GPU, remote access |
 | [docs/add-ons.md](docs/add-ons.md) | Writing a channel that lives outside the source tree |
 | [docs/config-reference.md](docs/config-reference.md) | Every key in `main_config.json` and the station config files |

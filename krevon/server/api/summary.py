@@ -3,7 +3,7 @@ import threading
 import time
 from typing import Any, Dict, Optional
 
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, HTTPException, Request
 
 from krevon import commercials_mode as _commercials_mode
 from krevon.catalog_api import CatalogAPI
@@ -110,11 +110,21 @@ def _schedule_reach(station):
 _ALWAYS_THERE = ("network_name", "channel_number", "_has_schedule")
 
 
+def _builtin_kind(station):
+    from krevon import system_logos
+    try:
+        if (station.get("network_type") or "").lower() == "emulator":
+            return None                  # the game-rental slots: their own tiles
+        return system_logos.kind_of(station)
+    except Exception:  # noqa: BLE001
+        return None
+
+
 def _station_overview(station):
     overview = {key: station[key] for key in _ALWAYS_THERE}
     overview.update({
         "hidden": station.get("hidden", False),
-        # The web Guide shows loop stations the way the on-TV guide
+        # The web Guide shows loop stations the way the Guide
         # does: by their guide_description, not by the placeholder
         # blocks (titled with the station's name) that fill their day.
         "network_type": station.get("network_type"),
@@ -126,6 +136,10 @@ def _station_overview(station):
         # rail uses it as cover art for reserved channels (Guide,
         # Weather, PPV, Games, TV Shows) that have no episode art.
         "channel_logo": station.get("channel_logo"),
+        # Which built-in channel this is (guide, weather, ppv, games,
+        # tvshows, music, studio), or None: the dashboard draws them all
+        # alike (2026-12-09: Music and Studio read "Web channel").
+        "builtin": _builtin_kind(station),
         # The Commercials setting (2026-12-07): the Guides draw a
         # back-to-back station's runs of one show as one cell.
         "commercials": _commercials_mode.mode_of(station),
@@ -192,7 +206,10 @@ def get_schedule_summaries():
 
 @router.get("/schedules/{network_name}")
 def get_schedule_summary(network_name: str):
-    if not StationManager().station_by_name(network_name)["_has_schedule"]:
+    station = StationManager().station_by_name(network_name)
+    if station is None:
+        raise HTTPException(status_code=404, detail=f"No station named {network_name}")
+    if not station.get("_has_schedule"):
         return {"error": f"No schedule found for network {network_name}"}
     return {"schedule_summary": LiquidManager().get_summary_json(network_name=network_name)}
 

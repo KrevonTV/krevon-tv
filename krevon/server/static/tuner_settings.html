@@ -1,0 +1,279 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Stream Settings · Plex &amp; Jellyfin - Krevon</title>
+    <link rel="stylesheet" href="/static/vendor/pure-min.css">
+    <link rel="stylesheet" href="/static/vendor/grids-responsive-min.css">
+    <link rel="stylesheet" id="theme-css" href="/static/themes/default.css?v=portal7">
+    <style>
+        .config-card {
+            background: var(--p-surface);
+            border: 1px solid var(--p-border);
+            border-radius: 6px;
+            padding: 1.5em;
+            margin-bottom: 1.5em;
+        }
+        .config-card h2 { margin-top: 0; margin-bottom: 0.6em; }
+        .config-row {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 1em;
+            padding: 0.6em 0;
+            border-bottom: 1px solid var(--p-border);
+        }
+        .config-row:last-child { border-bottom: none; }
+        .config-label { color: var(--p-text); font-weight: 600; }
+        .config-help {
+            color: var(--p-text-muted);
+            font-size: 0.85em;
+            margin-top: 0.25em;
+            max-width: 70ch;
+        }
+        .toggle-switch { position: relative; display: inline-block; width: 50px; height: 26px; flex-shrink: 0; }
+        .toggle-switch input { display: none; }
+        .toggle-slider {
+            position: absolute; cursor: pointer; inset: 0;
+            background: var(--p-border); transition: .2s; border-radius: 26px;
+        }
+        .toggle-slider:before {
+            position: absolute; content: ""; height: 20px; width: 20px;
+            left: 3px; bottom: 3px; background: var(--p-text);
+            transition: .2s; border-radius: 50%;
+        }
+        .toggle-switch input:checked + .toggle-slider { background: #3fb950; }
+        .toggle-switch input:checked + .toggle-slider:before { transform: translateX(24px); background: #ffffff; }
+        .addr-row { display: flex; gap: 0.5em; align-items: center; margin-top: 0.35em; }
+        .addr-row input {
+            flex: 1; min-width: 0;
+            background: var(--p-bg); color: var(--p-text);
+            border: 1px solid var(--p-border); border-radius: 4px;
+            padding: 0.4em 0.6em; font-family: ui-monospace, Menlo, monospace; font-size: 0.9em;
+        }
+        .addr-block { padding: 0.6em 0; border-bottom: 1px solid var(--p-border); }
+        .addr-block:last-of-type { border-bottom: none; }
+        .chan-list { display: flex; flex-wrap: wrap; gap: 0.4em; margin-top: 0.4em; }
+        .chan {
+            border: 1px solid var(--p-border); border-radius: 4px;
+            padding: 0.2em 0.55em; font-size: 0.88em; color: var(--p-text);
+        }
+        .chan.out { color: var(--p-text-muted); text-decoration: line-through; }
+        .steps { margin: 0.3em 0 0 1.2em; padding: 0; color: var(--p-text); }
+        .steps li { margin: 0.3em 0; }
+        .steps code { font-size: 0.9em; }
+        .muted { color: var(--p-text-muted); }
+        .p-tabs.p-tabs-inner { margin: 0.6em 0 0.2em 0; }
+        .p-tabs.p-tabs-inner .p-tab { padding: 0.35em 0.9em; font-size: 0.86em; }
+    </style>
+</head>
+<body>
+    <script src="/static/common.js?v=portal102"></script>
+    <script src="/static/help_panel.js"></script>
+    <script src="/static/help_topics.js"></script>
+    <script>
+        window.Krevon_NAV = "stream-settings";
+        let state = null;
+        let chosen = "page";    // which address set the fields show
+
+        document.addEventListener("DOMContentLoaded", async function () {
+            window.krevonCommon.initTheme();
+            const content = `
+                <nav class="p-subnav" aria-label="Stream Settings sections">
+                    <a href="/static/livetv_settings.html" class="p-subnav-link">Live TV</a>
+                    <a href="/static/ppv_stream_settings.html" class="p-subnav-link">Movies</a>
+                    <a href="/static/tuner_settings.html" class="p-subnav-link active">Plex &amp; Jellyfin</a>
+                </nav>
+                <div class="p-page-title">
+                    <div>
+                        <h1>Stream Settings</h1>
+                        <p class="desc">Your channels in Plex, Jellyfin and other TV apps.</p>
+                    </div>
+                </div>
+
+                <div class="config-card">
+                    <h2>Plex &amp; Jellyfin</h2>
+                    <p class="config-help">Your channels in Plex, Jellyfin, Emby and Channels DVR.<button type="button" class="kh-q" data-help="tuner_page" aria-label="About Plex and Jellyfin" title="About Plex and Jellyfin">?</button></p>
+                    <div class="config-row">
+                        <div>
+                            <div class="config-label">Offer my channels to Plex and Jellyfin</div>
+                            <div class="config-help">On or off under <a href="/static/features.html#network">Server › Features</a>.</div>
+                        </div>
+                        <label class="toggle-switch" style="display:none">
+                            <input type="checkbox" id="enabledToggle" onchange="setEnabled(this.checked)">
+                            <span class="toggle-slider"></span>
+                        </label>
+                    </div>
+                </div>
+
+                <div id="onCards" style="display:none;">
+                    <div class="config-card">
+                        <h2>Addresses</h2>
+                        <p class="config-help">Paste these into Plex or Jellyfin. Anyone with them can watch your channels.<button type="button" class="kh-q" data-help="tuner_addresses" aria-label="About the addresses" title="About the addresses">?</button></p>
+                        <div class="p-tabs p-tabs-inner" id="addrChoice" role="tablist" aria-label="Which address" style="display:none;"></div>
+                        <div class="addr-block">
+                            <div class="config-label">Tuner</div>
+                            <div class="config-help">Plex: "Enter its network address manually" (the whole address). Jellyfin: a tuner device of type HD Homerun.</div>
+                            <div class="addr-row"><input id="tunerUrl" readonly><button class="p-btn" onclick="copyField('tunerUrl', this)">Copy</button></div>
+                        </div>
+                        <div class="addr-block">
+                            <div class="config-label">Guide (XMLTV)</div>
+                            <div class="config-help">Seven days of your schedule. Plex: "Have an XMLTV guide on your server? Click here to use it". Jellyfin: a guide provider of type XMLTV.</div>
+                            <div class="addr-row"><input id="guideUrl" readonly><button class="p-btn" onclick="copyField('guideUrl', this)">Copy</button></div>
+                        </div>
+                        <div class="addr-block">
+                            <div class="config-label">Channel list (M3U)</div>
+                            <div class="config-help">For apps that take an M3U list instead of a tuner (Jellyfin's M3U tuner, Emby, Channels DVR, VLC).</div>
+                            <div class="addr-row"><input id="m3uUrl" readonly><button class="p-btn" onclick="copyField('m3uUrl', this)">Copy</button></div>
+                        </div>
+                        <div class="config-row">
+                            <div>
+                                <div class="config-label">New key</div>
+                                <div class="config-help">Makes new addresses. The old ones stop working, so Plex and Jellyfin need the new ones.</div>
+                            </div>
+                            <button class="p-btn" onclick="newKey()">New key</button>
+                        </div>
+                    </div>
+
+                    <div class="config-card">
+                        <h2>Channels</h2>
+                        <p class="config-help"><span id="tunerCount"></span> Leave a channel out on its station page.<button type="button" class="kh-q" data-help="tuner_leave_out" aria-label="About Leaving a channel out" title="About Leaving a channel out">?</button></p>
+                        <div class="chan-list" id="chanList"></div>
+                    </div>
+
+                    <div class="config-card">
+                        <h2>Setting up Plex</h2>
+                        <ol class="steps">
+                            <li>In Plex: <b>Settings › Live TV &amp; DVR › Set Up Plex Tuner</b>.</li>
+                            <li>Choose <b>Don't see your HDHomeRun device? Enter its network address manually</b>, paste the <b>Tuner</b> address (the whole address), <b>Connect</b>.</li>
+                            <li>Plex shows <b>Krevon</b>. Choose <b>Have an XMLTV guide on your server? Click here to use it</b>.</li>
+                            <li>Paste the <b>Guide</b> address into <b>XMLTV Guide</b>, give it a title, <b>Continue</b>.</li>
+                            <li>Plex matches every channel by itself: <b>Continue</b>. Your channels are under <b>Live TV</b>.</li>
+                        </ol>
+                    </div>
+
+                    <div class="config-card">
+                        <h2>Setting up Jellyfin</h2>
+                        <ol class="steps">
+                            <li>In Jellyfin: <b>Dashboard › Live TV</b>.</li>
+                            <li><b>Add Tuner Device</b>, Tuner type <b>HD Homerun</b>, paste the <b>Tuner</b> address into <b>Tuner IP Address</b> (the whole address), <b>Save</b>.</li>
+                            <li><b>Add Provider › XMLTV</b>, paste the <b>Guide</b> address into <b>File or URL</b>, <b>Save</b>.</li>
+                            <li><b>Refresh Guide Data</b> reads the guide now. Your channels are under <b>Live TV</b>.</li>
+                        </ol>
+                    </div>
+                </div>
+            `;
+            document.body.innerHTML = await window.krevonCommon.createPageLayout("Stream Settings", content);
+            load();
+        });
+
+        async function load() {
+            try {
+                const res = await fetch("/system/tuner");
+                if (!res.ok) throw new Error((await res.json()).detail || `HTTP ${res.status}`);
+                state = await res.json();
+                render();
+            } catch (err) {
+                showBanner("Could not load the settings: " + err.message, "error");
+            }
+        }
+
+        function render() {
+            document.getElementById("enabledToggle").checked = !!state.enabled;
+            document.getElementById("onCards").style.display = state.enabled ? "" : "none";
+            if (!state.enabled) return;
+            renderAddresses();
+            const n = state.tuner_count;
+            document.getElementById("tunerCount").textContent =
+                `Plex and Jellyfin see ${n} tuner${n === 1 ? "" : "s"}: as many channels as this server encodes at once (Live TV tab).`;
+            const chips = state.channels.map(c =>
+                `<span class="chan">${c.channel_number} ${escapeHTML(c.network_name)}</span>`);
+            const out = state.left_out.map(c =>
+                `<span class="chan out" title="Left out">${c.channel_number} ${escapeHTML(c.network_name)}</span>`);
+            document.getElementById("chanList").innerHTML =
+                chips.concat(out).join("") || `<span class="muted">No channels can be offered yet.</span>`;
+            if (!state.livetv_enabled) {
+                showBanner("Live TV is off (Live TV tab): Plex and Jellyfin can't play channels until it is on.", "error");
+            }
+        }
+
+        // The tuner's addresses by each route to this server: the one this
+        // page was opened with, the home network's, Tailscale's.
+        function renderAddresses() {
+            const sets = (state.addresses && state.addresses.length) ? state.addresses
+                : [{ kind: "page", label: location.hostname, tuner_url: state.tuner_url,
+                     guide_url: state.guide_url, m3u_url: state.m3u_url }];
+            if (!sets.some(a => a.kind === chosen)) chosen = sets[0].kind;
+            const strip = document.getElementById("addrChoice");
+            strip.style.display = sets.length > 1 ? "" : "none";
+            strip.innerHTML = sets.map(a =>
+                `<button type="button" class="p-tab${a.kind === chosen ? " active" : ""}" role="tab"
+                    aria-selected="${a.kind === chosen}" data-kind="${escapeHTML(a.kind)}">${escapeHTML(a.label)}</button>`).join("");
+            strip.querySelectorAll("button").forEach(b => b.addEventListener("click", () => {
+                chosen = b.dataset.kind;
+                renderAddresses();
+            }));
+            const a = sets.find(x => x.kind === chosen);
+            document.getElementById("tunerUrl").value = a.tuner_url || "";
+            document.getElementById("guideUrl").value = a.guide_url || "";
+            document.getElementById("m3uUrl").value = a.m3u_url || "";
+        }
+
+        async function send(method, url, body) {
+            const res = await fetch(url, {
+                method,
+                headers: { "Content-Type": "application/json" },
+                body: body === undefined ? undefined : JSON.stringify(body),
+            });
+            const data = await res.json();
+            if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
+            return data;
+        }
+
+        async function setEnabled(on) {
+            try {
+                state = await send("PUT", "/system/tuner", { enabled: on });
+                render();
+                showBanner(on ? "On. Paste the addresses below into Plex or Jellyfin."
+                              : "Off. Plex and Jellyfin can no longer reach your channels.", "success");
+            } catch (err) {
+                showBanner("Could not save: " + err.message, "error");
+                document.getElementById("enabledToggle").checked = !on;
+            }
+        }
+
+        async function newKey() {
+            if (!confirm("Make new addresses? The old ones stop working, and Plex and Jellyfin need the new ones.")) return;
+            try {
+                state = await send("POST", "/system/tuner/new-key");
+                render();
+                showBanner("New addresses made. Paste them into Plex and Jellyfin again.", "success");
+            } catch (err) {
+                showBanner("Could not make a new key: " + err.message, "error");
+            }
+        }
+
+        async function copyField(id, btn) {
+            const el = document.getElementById(id);
+            try {
+                await navigator.clipboard.writeText(el.value);
+            } catch (_) {
+                el.select();
+                document.execCommand("copy");
+            }
+            const label = btn.textContent;
+            btn.textContent = "Copied";
+            setTimeout(() => { btn.textContent = label; }, 1500);
+        }
+
+        function escapeHTML(s) {
+            if (s === null || s === undefined) return "";
+            return String(s)
+                .replace(/&/g, "&amp;").replace(/</g, "&lt;")
+                .replace(/>/g, "&gt;").replace(/"/g, "&quot;")
+                .replace(/'/g, "&#39;");
+        }
+    </script>
+</body>
+</html>

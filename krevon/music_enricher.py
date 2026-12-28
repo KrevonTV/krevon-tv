@@ -345,6 +345,17 @@ def enrich_artist(artist_name: str, *, force: bool = True) -> Dict[str, Any]:
         return summary
     summary["musicbrainz_artist_id"] = mbid
 
+    # An artist with no description gets a bio (krevon/music_bio.py). An id
+    # the owner pinned is taken at their word; one found by name has to be
+    # MusicBrainz's sure match. Never fatal to the art lookup below.
+    try:
+        from krevon import music_bio
+        summary["bio"] = music_bio.fill_artist(
+            io, artist_name, detail.get("musicbrainz_artist_id") or None, detail.get("description"))
+    except Exception as e:  # noqa: BLE001
+        summary["bio"] = False
+        _log.info("bio for %r failed (non-fatal): %s", artist_name, e)
+
     for album in (detail.get("albums") or []):
         summary["examined_albums"] += 1
         album_name = album.get("album") or ""

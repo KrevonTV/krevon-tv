@@ -80,7 +80,7 @@
         .rebuild-scope .scope-actions a:hover { text-decoration: underline; }
         .scope-grid {
             display: grid;
-            grid-template-columns: repeat(auto-fill, minmax(120px, 1fr));
+            grid-template-columns: repeat(auto-fill, minmax(160px, 1fr));
             gap: 0.2em 0.6em;
         }
         /* Theme's global `label { margin-top: 1em; color: #61afef }`
@@ -98,28 +98,26 @@
             margin: 0 !important;
             padding: 0.1em 0;
         }
-        /* Theme has `input { background: #1f242c !important; padding:
-           0.7em; border: ... }` which kills the native checkbox
-           render entirely (you click and nothing visibly happens).
-           Force the native UA control back via appearance: auto and
-           override the conflicting properties. The !important on
-           `background` from the theme means we have to !important it
-           back; a sentinel transparent value isn't enough — needs
-           the actual auto/initial keyword. */
-        .scope-grid input[type="checkbox"] {
-            -webkit-appearance: auto !important;
-            -moz-appearance: auto !important;
-            appearance: auto !important;
-            width: 18px !important; height: 18px !important;
-            min-width: 18px;
-            margin: 0 !important;
-            padding: 0 !important;
-            background: revert !important;
-            border: revert !important;
-            accent-color: var(--p-accent);
-            cursor: pointer;
-            flex-shrink: 0;
-            box-sizing: content-box;
+        /* Scope switches: pill toggles (canonical copy from
+           themes/portal.css; this page loads default.css). */
+        .toggle-switch {
+            position: relative; display: inline-block;
+            width: 42px; height: 22px; flex-shrink: 0;
+        }
+        .toggle-switch input { display: none !important; }
+        .toggle-slider {
+            position: absolute; cursor: pointer;
+            top: 0; left: 0; right: 0; bottom: 0;
+            background: var(--p-border); transition: .2s; border-radius: 22px;
+        }
+        .toggle-slider:before {
+            position: absolute; content: "";
+            height: 16px; width: 16px; left: 3px; bottom: 3px;
+            background: var(--p-text); transition: .2s; border-radius: 50%;
+        }
+        .toggle-switch input:checked + .toggle-slider { background: var(--p-accent); }
+        .toggle-switch input:checked + .toggle-slider:before {
+            transform: translateX(20px); background: #ffffff;
         }
 
         /* Directory-picker modal */
@@ -155,10 +153,21 @@
         .dir-modal-actions {
             display: flex; gap: 0.5em; justify-content: flex-end; margin-top: 1em;
         }
-    </style>
+        .lib-tabs { display: flex; flex-wrap: wrap; gap: 0.3em; margin: 0 0 1.2em; border-bottom: 1px solid var(--p-border); }
+    .lib-tab { background: none; border: 0; border-bottom: 2px solid transparent; color: var(--p-text-muted);
+      padding: 0.55em 0.8em; font: inherit; font-weight: 600; cursor: pointer; margin-bottom: -1px; }
+    .lib-tab:hover { color: var(--p-text); }
+    .lib-tab.active { color: var(--p-text); border-bottom-color: var(--p-accent, #4a90e2); }
+    .lib-dot { display: inline-block; width: 7px; height: 7px; border-radius: 50%; margin-left: 0.4em;
+      background: var(--p-accent, #4a90e2); vertical-align: middle; }
+    .lib-dot[hidden] { display: none; }
+    .lib-card.lib-tab-off { display: none !important; }
+</style>
 </head>
 <body>
-<script src="/static/common.js?v=portal81"></script>
+<script src="/static/common.js?v=portal102"></script>
+<script src="/static/help_panel.js"></script>
+<script src="/static/help_topics.js"></script>
 <script src="/static/progress_panel.js"></script>
 <script>
 document.addEventListener('DOMContentLoaded', async () => {
@@ -173,26 +182,24 @@ document.addEventListener('DOMContentLoaded', async () => {
                 <div class="p-page-title">
                     <div>
                         <h1>Library</h1>
-                        <p class="desc">Universal library roots, scan status, and files.</p>
+                        <p class="desc">Your library: scanning, its folders, chapters and details.</p>
                     </div>
                 </div>
+                <div class="lib-tabs" role="tablist"></div>
 <div id="banner" class="banner" style="display:none;"></div>
 
         <div class="lib-card">
             <h2>Library Overview</h2>
             <div id="statsRow" class="stat-row"><div class="empty">Loading…</div></div>
             <div style="margin-top: 1em;">
-                <p class="help" style="margin-bottom: 0.4em;">A background agent periodically rescans every library root, picks up new files, and prunes deletions — you don't normally need to touch this. Use a button below if you just dropped content in and don't want to wait. Tick categories to scope the scan; leave them all blank to scan everything.</p>
+                <p class="help" style="margin-bottom: 0.4em;">The library rescans by itself; update it now if you just added something.<button type="button" class="kh-q" data-help="library_scan" aria-label="About Updating the library" title="About Updating the library">?</button></p>
                 <div id="rebuildCategories" class="rebuild-scope">
                     <div class="empty" style="padding:0.5em">Loading categories…</div>
                 </div>
                 <button id="btnUpdate" class="p-btn p-btn-primary" onclick="doRebuild(false)">Update Library</button>
                 <button id="btnRebuild" class="p-btn p-btn-outline" onclick="doRebuild(true)" style="margin-left: 0.4em;">Rebuild Library</button>
                 <span id="rebuildHint" class="help" style="margin-left: 0.5em;"></span>
-                <p class="help" style="margin-top: 0.4em;">
-                  <strong>Update</strong>: fast incremental — picks up new + changed files only. Use this almost always.
-                  <strong>Rebuild</strong>: full re-read of every file (ffprobe, NFO + poster sidecars, ID3 tags). Use after editing sidecars or when something looks wrong.
-                </p>
+                <p class="help" style="margin-top: 0.4em;">Update: new and changed files. Rebuild: re-read every file.<button type="button" class="kh-q" data-help="library_rebuild" aria-label="About Update or Rebuild" title="About Update or Rebuild">?</button></p>
                 <div id="scanProgress" style="display:none; margin-top:1em;"></div>
             </div>
         </div>
@@ -201,16 +208,15 @@ document.addEventListener('DOMContentLoaded', async () => {
              ambiguous orphan/new-row pairs that need operator pick.
              Kicked off by loadReconcilePending() at the bottom of the
              DOMContentLoaded handler; stays display:none otherwise. -->
+        <div class="lib-card" id="heldCard" style="display:none;">
+            <h2>Files that look deleted<button type="button" class="kh-q" data-help="prune_held" aria-label="About files that look deleted" title="About files that look deleted">?</button></h2>
+            <p class="help">The last scan kept these: so many went at once that it could be a drive that isn't plugged in.</p>
+            <div id="heldList"></div>
+        </div>
+
         <div class="lib-card" id="reconcileCard" style="display:none;">
             <h2>Reconcile renamed files <span id="reconcileBadge" style="color:#ff9357; font-size:0.7em; vertical-align:middle;"></span></h2>
-            <p class="help">
-              Files that disappeared from disk during the last scan, paired with newly-found files
-              that look like possible matches (same size + mtime). Pick the right partner from
-              each dropdown and click <strong>Link</strong> — the existing library row updates to
-              the new path in place, every schedule block that referenced it gets refreshed, and
-              your sequence position stays intact. Pick <strong>Skip</strong> if the missing file
-              is a true delete and the new files are unrelated.
-            </p>
+            <p class="help">Files that went missing, each beside new files that look like it.<button type="button" class="kh-q" data-help="reconcile" aria-label="About renamed files" title="About renamed files">?</button></p>
             <div style="display:flex; gap:0.5em; margin:0.6em 0 1em 0;">
                 <button class="p-btn p-btn-outline" onclick="loadReconcilePending()">Refresh</button>
                 <button class="p-btn p-btn-primary" id="btn-link-all-defaults" onclick="reconcileLinkAllDefaults()"
@@ -222,36 +228,28 @@ document.addEventListener('DOMContentLoaded', async () => {
         </div>
 
         <div class="lib-card">
-            <h2>Chapter Markers</h2>
-            <p class="help" style="margin-bottom: 0.4em;">
-              The schedule generator places commercial breaks at chapter boundaries. We use baked-in chapters when a file has them, and otherwise auto-detect break points by scanning for fade-to-black, audio silence, and scene changes. <strong>New files added by a library scan are detected automatically</strong> in a background thread — the buttons below are for catching up the existing backlog or re-running after threshold tuning.
-            </p>
-            <p class="help" style="margin-bottom: 0.6em;">
-              Detection is CPU-heavy — figure roughly <strong>2-15 minutes per file</strong> depending on length and resolution. Movies dominate the cost; if you just dropped in TV episodes, scope to <em>TV Shows</em> to stay quick.
-            </p>
+            <h2>Chapter Markers<button type="button" class="kh-q" data-help="chapters" aria-label="About chapter markers" title="About chapter markers">?</button></h2>
+            <p class="help" style="margin-bottom: 0.6em;">Where commercial breaks go. Found by itself after each scan; the buttons do the backlog now.</p>
             <div id="chapterStatsRow" class="stat-row" style="margin-bottom: 0.6em;">
               <div class="empty">Loading…</div>
             </div>
             <div id="chapterCategories" class="rebuild-scope" style="margin-bottom: 0.6em;">
               <div class="scope-head">
-                <span><strong>Scope:</strong> tick one or both categories, or leave both blank to scan everything.</span>
+                <span><strong>Scope:</strong> turn on one or both categories, or leave both off to scan everything.</span>
                 <span class="scope-actions">
                   <a onclick="setAllChapterCats(true)">Select all</a>
                   <a onclick="setAllChapterCats(false)">Clear</a>
                 </span>
               </div>
               <div class="scope-grid">
-                <label><input type="checkbox" class="chapter-cat" value="shows"> TV Shows</label>
-                <label><input type="checkbox" class="chapter-cat" value="movies"> Movies</label>
+                <label><span class="toggle-switch"><input type="checkbox" class="chapter-cat" value="shows"><span class="toggle-slider"></span></span> TV Shows</label>
+                <label><span class="toggle-switch"><input type="checkbox" class="chapter-cat" value="movies"><span class="toggle-slider"></span></span> Movies</label>
               </div>
             </div>
             <button id="btnChapterDetect"  class="p-btn p-btn-primary" onclick="doChapterDetect(false)">Detect Chapters</button>
             <button id="btnChapterRedetect" class="p-btn p-btn-outline" onclick="doChapterDetect(true)" style="margin-left: 0.4em;">Re-detect Derived</button>
             <span id="chapterHint" class="help" style="margin-left: 0.5em;"></span>
-            <p class="help" style="margin-top: 0.4em;">
-              <strong>Detect Chapters</strong>: scans files with no chapters yet. Skips intrinsic, derived, and operator-overridden rows. Safe, incremental.
-              <strong>Re-detect Derived</strong>: re-runs detection on derived rows only — for after threshold tuning. Intrinsic and overridden rows are always preserved.
-            </p>
+            <p class="help" style="margin-top: 0.4em;">Detect finds breaks in files without them; Re-detect runs again after tuning.<button type="button" class="kh-q" data-help="chapters_buttons" aria-label="About Detect Chapters" title="About Detect Chapters">?</button></p>
             <p class="help" style="margin-top: 0.2em;">
               Existing schedules are <em>not</em> regenerated when detection finishes; click <strong>Reset Schedule</strong> in the schedule editor when you want a station to use new break placements.
             </p>
@@ -260,23 +258,21 @@ document.addEventListener('DOMContentLoaded', async () => {
 
         <div class="lib-card">
             <h2>Metadata enrichment</h2>
-            <p class="help" style="margin-bottom: 0.4em;">
-              Reaches out to TMDB to fill in show titles, episode names, overviews, posters, and air dates for files that didn't ship with that metadata. New files added by a library scan are auto-enriched in the background — this card is for catching up the existing backlog, re-running after TMDB updates, or scoping a refresh to one category.
-            </p>
+            <p class="help" style="margin-bottom: 0.4em;">Fill in titles, episode names and posters from TMDB.<button type="button" class="kh-q" data-help="tmdb_enrich" aria-label="About TMDB details" title="About TMDB details">?</button></p>
             <p class="help" style="margin-bottom: 0.6em;">
               Network-bound (TMDB rate-limits to ~4 req/s) and safe to re-run — already-enriched rows are skipped.
             </p>
             <div id="enrichCategories" class="rebuild-scope" style="margin-bottom: 0.6em;">
               <div class="scope-head">
-                <span><strong>Scope:</strong> leave blank for everything, or tick a category.</span>
+                <span><strong>Scope:</strong> leave both off for everything, or turn one on.</span>
                 <span class="scope-actions">
                   <a onclick="setAllEnrichCats(true)">Select all</a>
                   <a onclick="setAllEnrichCats(false)">Clear</a>
                 </span>
               </div>
               <div class="scope-grid">
-                <label><input type="checkbox" class="enrich-cat" value="shows"> TV Shows</label>
-                <label><input type="checkbox" class="enrich-cat" value="movies"> Movies</label>
+                <label><span class="toggle-switch"><input type="checkbox" class="enrich-cat" value="shows"><span class="toggle-slider"></span></span> TV Shows</label>
+                <label><span class="toggle-switch"><input type="checkbox" class="enrich-cat" value="movies"><span class="toggle-slider"></span></span> Movies</label>
               </div>
             </div>
             <button id="btnEnrich" class="p-btn p-btn-primary" onclick="doEnrich()">Enrich Metadata</button>
@@ -289,9 +285,7 @@ document.addEventListener('DOMContentLoaded', async () => {
 
         <div class="lib-card" id="quarantineCard" style="display:none;">
             <h2>Transcode quarantine <span id="quarantineBadge" style="color:var(--p-text-muted); font-weight:normal; font-size:0.85em;"></span></h2>
-            <p class="help">
-              When the Convert tool replaces an original file in place, the original moves here rather than being deleted. The system auto-sweeps files older than 30 days at 03:15 daily; use this card to delete them sooner.
-            </p>
+            <p class="help">Originals replaced by Convert wait here for 30 days.<button type="button" class="kh-q" data-help="quarantine" aria-label="About Converted originals" title="About Converted originals">?</button></p>
             <p class="help" style="margin-top: 0.4em;">
               <strong>Preview</strong> reads the quarantine and lists what's there. <strong>Delete</strong> removes the files you select. Deletes are permanent — they don't go to a second-stage trash.
             </p>
@@ -303,9 +297,7 @@ document.addEventListener('DOMContentLoaded', async () => {
 
         <div class="lib-card">
             <h2>Sequence housekeeping</h2>
-            <p class="help">
-              Sequence cells in the schedule grid remember where they were in their rotation, so an interrupted run resumes in place. Deleting a cell leaves that bookmark behind — harmless until you re-add a cell with the same name and tag, which then picks up at the old position. Use this to clean up the leftovers.
-            </p>
+            <p class="help">Clear the series positions left behind by deleted grid cells.<button type="button" class="kh-q" data-help="seq_orphans" aria-label="About Sequence leftovers" title="About Sequence leftovers">?</button></p>
             <p class="help" style="margin-top: 0.4em;">
               <strong>Preview</strong> runs a read-only scan and lists what would be deleted. Nothing changes. <strong>Delete orphans</strong> only enables after a preview reports orphans and commits the deletion.
             </p>
@@ -317,7 +309,7 @@ document.addEventListener('DOMContentLoaded', async () => {
 
         <div class="lib-card">
             <h2>Library Roots</h2>
-            <p class="help">Map content categories to filesystem directories. Paths are as the Krevon server sees them — not your host machine's. In Docker, that means the path inside the container. Use <strong>Browse</strong> next to each row to pick a directory the server can see.</p>
+            <p class="help">Which folder holds each kind of content.<button type="button" class="kh-q" data-help="library_roots" aria-label="About Library folders" title="About Library folders">?</button></p>
             <table class="roots-table" id="rootsTable"><tbody></tbody></table>
             <button class="p-btn p-btn-outline" onclick="addRootRow()">+ Add category</button>
             <button id="roots-save-btn" class="p-btn p-btn-primary" onclick="saveRoots()" style="margin-left: 0.5em;">Save</button>
@@ -338,12 +330,14 @@ document.addEventListener('DOMContentLoaded', async () => {
             </div>
         </div>
 
+        <div class="lib-card">
+            <h2>Conversions</h2>
+            <p class="help">Conversions start on the <a href="/static/transcode.html">Convert</a> page; what's running, and the originals they replaced, show here.</p>
+        </div>
+
         <div class="lib-card" id="tx-queue-card" style="display:none;">
             <h2>Convert queue <span id="tx-queue-counts" style="color:var(--p-text-muted); font-weight:normal; font-size:0.85em;"></span></h2>
-            <p class="help" style="margin-bottom:0.6em;">
-              Re-encoding jobs running in the background. Per-episode and show-level conversion is started from the
-              show detail page or the library edit modal &mdash; this card is the queue monitor.
-            </p>
+            <p class="help" style="margin-bottom:0.6em;">Conversions running in the background.<button type="button" class="kh-q" data-help="transcode_queue" aria-label="About Conversions" title="About Conversions">?</button></p>
             <a href="/static/transcode.html" class="p-btn p-btn-outline">Open Convert queue</a>
         </div>
 
@@ -377,8 +371,58 @@ document.addEventListener('DOMContentLoaded', async () => {
     } else {
         document.body.innerHTML = content;
     }
-    await Promise.all([loadStats(), loadRoots(), loadChapterStats(), loadReconcilePending(), loadTranscodeQueueSummary(), loadQuarantineSummary()]);
+    libraryTabs();
+    await Promise.all([loadStats(), loadRoots(), loadChapterStats(), loadReconcilePending(), loadPruneHeld(), loadTranscodeQueueSummary(), loadQuarantineSummary()]);
 });
+
+// Tabs (2026-12-09: ten cards on one page). Each card goes to a tab by
+// its heading; the cards that appear only when something needs a look
+// keep their own show/hide, and their tab gets a dot meanwhile.
+function libraryTabs() {
+    const TABS = [['overview', 'Overview'], ['files', 'Files'], ['folders', 'Folders'],
+                  ['chapters', 'Chapters'], ['details', 'Details'], ['conversions', 'Conversions'],
+                  ['tidy', 'Tidy-up']];
+    const BY_HEADING = [
+        ['Library Overview', 'overview'], ['Files that look deleted', 'overview'],
+        ['Reconcile renamed files', 'overview'], ['Browse / Search', 'files'],
+        ['Library Roots', 'folders'], ['Chapter Markers', 'chapters'],
+        ['Metadata enrichment', 'details'], ['Convert queue', 'conversions'], ['Conversions', 'conversions'],
+        ['Transcode quarantine', 'conversions'], ['Sequence housekeeping', 'tidy'],
+    ];
+    const cards = [...document.querySelectorAll('.lib-card')];
+    cards.forEach(c => {
+        const h = (c.querySelector('h2') || {}).textContent || '';
+        const hit = BY_HEADING.find(([t]) => h.trim().startsWith(t));
+        c.dataset.tab = hit ? hit[1] : 'overview';
+    });
+    const bar = document.querySelector('.lib-tabs');
+    bar.innerHTML = TABS.map(([k, t]) =>
+        `<button type="button" role="tab" class="lib-tab" data-tab="${k}">${t}<span class="lib-dot" hidden></span></button>`).join('');
+    const show = key => {
+        if (!TABS.some(([k]) => k === key)) key = 'overview';
+        bar.querySelectorAll('.lib-tab').forEach(b => {
+            b.classList.toggle('active', b.dataset.tab === key);
+            b.setAttribute('aria-selected', b.dataset.tab === key ? 'true' : 'false');
+        });
+        cards.forEach(c => c.classList.toggle('lib-tab-off', c.dataset.tab !== key));
+    };
+    bar.addEventListener('click', e => {
+        const b = e.target.closest('.lib-tab');
+        if (!b) return;
+        history.replaceState(null, '', '#' + b.dataset.tab);
+        show(b.dataset.tab);
+    });
+    window.addEventListener('hashchange', () => show(location.hash.slice(1)));
+    show(location.hash.slice(1) || 'overview');
+    // A dot on a tab whose attention card is showing.
+    const attention = cards.filter(c => c.id && c.style.display === 'none');
+    const dots = () => {
+        const want = new Set(attention.filter(c => c.style.display !== 'none').map(c => c.dataset.tab));
+        bar.querySelectorAll('.lib-tab').forEach(b => { b.querySelector('.lib-dot').hidden = !want.has(b.dataset.tab); });
+    };
+    new MutationObserver(dots).observe(document.body, {subtree: true, attributes: true, attributeFilter: ['style']});
+    dots();
+}
 
 // ----- Transcode quarantine -------------------------------------
 // Mirrors the orphan-sequence two-step UX: Preview → Delete. The card
@@ -582,6 +626,42 @@ async function loadTranscodeQueueSummary() {
 // ---------------------------------------------------------------------
 // Reconcile pending-renames inline section. Hidden when nothing pending.
 // ---------------------------------------------------------------------
+
+// Files the last scan kept although they look deleted: too many went at
+// once to be sure it wasn't an unplugged drive (krevon/prune_held.py).
+async function loadPruneHeld() {
+    const card = document.getElementById('heldCard');
+    if (!card) return;
+    let held = {};
+    try {
+        const r = await fetch('/library/prune-held', {cache: 'no-store'});
+        if (r.ok) held = (await r.json()).held || {};
+    } catch (_) { return; }
+    const cats = Object.keys(held);
+    card.style.display = cats.length ? '' : 'none';
+    if (!cats.length) return;
+    const esc = v => String(v == null ? '' : v).replace(/[&<>"']/g,
+        c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c]));
+    const name = p => String(p).split('/').slice(-2).join('/');
+    document.getElementById('heldList').innerHTML = cats.map(c => {
+        const h = held[c];
+        const label = CATEGORY_LABELS[c] || c;
+        return `<div class="held-cat" style="margin:0.6em 0 1em;">
+            <div><strong>${esc(label)}:</strong> ${Number(h.count).toLocaleString()} of ${Number(h.total).toLocaleString()} files are missing.</div>
+            <ul style="margin:0.4em 0; font-size:0.85em; color:var(--p-text-muted);">
+                ${(h.sample || []).map(p => `<li>${esc(name(p))}</li>`).join('')}
+                ${h.count > (h.sample || []).length ? `<li>and ${Number(h.count - h.sample.length).toLocaleString()} more</li>` : ''}
+            </ul>
+            <button class="p-btn p-btn-primary" onclick="removeHeld('${esc(c)}', ${Number(h.count)})">They were deleted: remove them</button>
+        </div>`;
+    }).join('');
+}
+
+async function removeHeld(category, count) {
+    if (!confirm(`Remove ${count.toLocaleString()} missing files from the library? Their play history and places in schedules go with them. Files that come back later are added again by the next scan.`)) return;
+    document.getElementById('heldCard').style.display = 'none';
+    await doRebuild(false, {categories: [category], removeMissing: true});
+}
 
 async function loadReconcilePending() {
     const card = document.getElementById('reconcileCard');
@@ -809,13 +889,13 @@ function renderRebuildCategories() {
     const labelFor = (c) => CATEGORY_LABELS[c] || c;
     const checkboxes = cats.map(c => `
         <label>
-            <input type="checkbox" class="rebuild-cat" value="${escapeHtml(c)}">
+            <span class="toggle-switch"><input type="checkbox" class="rebuild-cat" value="${escapeHtml(c)}"><span class="toggle-slider"></span></span>
             ${escapeHtml(labelFor(c))}
         </label>
     `).join('');
     wrap.innerHTML = `
         <div class="scope-head">
-            <span><strong>Scope:</strong> tick one or more categories, or leave all blank to scan everything.</span>
+            <span><strong>Scope:</strong> turn on one or more categories, or leave all off to scan everything.</span>
             <span class="scope-actions">
                 <a onclick="setAllRebuildCats(true)">Select all</a>
                 <a onclick="setAllRebuildCats(false)">Clear</a>
@@ -1071,7 +1151,10 @@ async function doSearch() {
 // until the scan finished — fine on small libraries, but on a
 // NAS-backed Plex tree the "Scanning…" button could spin for several
 // minutes with zero feedback.
-async function doRebuild(force) {
+async function doRebuild(force, opts) {
+    // opts.categories / opts.removeMissing: the "files that look deleted"
+    // card's "They were deleted: remove them" (krevon/prune_held.py).
+    opts = opts || {};
     // `force=true` re-reads every file (ffprobe, NFO/sidecars, ID3)
     // — full Rebuild button. `force=false` (default Update button)
     // uses the incremental fast-path: skips files whose size+mtime
@@ -1084,7 +1167,7 @@ async function doRebuild(force) {
     const verb = force ? 'Rebuild' : 'Update';
     const hint = document.getElementById('rebuildHint');
     const panel = document.getElementById('scanProgress');
-    const selectedCats = Array.from(document.querySelectorAll('.rebuild-cat:checked'))
+    const selectedCats = opts.categories || Array.from(document.querySelectorAll('.rebuild-cat:checked'))
         .map(el => el.value);
     btnUpdate.disabled = true;
     btnRebuild.disabled = true;
@@ -1096,6 +1179,7 @@ async function doRebuild(force) {
         const bodyObj = {};
         if (selectedCats.length) bodyObj.categories = selectedCats;
         if (force)               bodyObj.force = true;
+        if (opts.removeMissing)  bodyObj.remove_missing = true;
         const res = await fetch('/library/rebuild', {
             method: 'POST',
             headers: {'Content-Type':'application/json'},
@@ -1136,6 +1220,7 @@ async function doRebuild(force) {
     // Failure here is non-fatal — the scan already completed; if stats
     // can't reload, the banner below still tells the user the result.
     try { await loadStats(); } catch (e) { console.warn('loadStats post-rebuild failed:', e); }
+    try { await loadPruneHeld(); } catch (e) { console.warn('loadPruneHeld post-rebuild failed:', e); }
     // Banner mirrors the inline panel for consistency with the rest
     // of the admin page (other actions surface success/error in the
     // banner row).
@@ -1148,7 +1233,7 @@ async function doRebuild(force) {
             const unchangedNote = (s.unchanged != null && s.unchanged > 0)
                 ? `, ${s.unchanged} unchanged (skipped)` : '';
             showBanner(
-                `Library ${verb.toLowerCase()} (${scope}): ${s.added ?? 0} added, ${s.updated ?? 0} updated${unchangedNote}, ${s.orphans_deleted ?? 0} orphans pruned. Total: ${s.total_entries ?? 0}.` +
+                `Library ${verb.toLowerCase()} (${scope}): ${s.added ?? 0} added, ${s.updated ?? 0} updated${unchangedNote}, ${s.orphans_deleted ?? 0} removed${s.held_back ? `, ${s.held_back} kept that look deleted` : ''}. Total: ${s.total_entries ?? 0}.` +
                 (s.settling ? ` ${s.settling} file${s.settling === 1 ? ' was' : 's were'} still copying — they'll be picked up automatically in a few minutes.` : ''),
                 'success',
             );
@@ -1202,7 +1287,8 @@ function renderScanPanel({state, snap, scope, errorMsg}) {
                 <span class="progress-panel-bigstat">${(s.total_entries ?? 0).toLocaleString()}</span>
                 entries indexed
                 <div class="progress-panel-meta">
-                    ${s.added ?? 0} added · ${s.updated ?? 0} updated · ${s.orphans_deleted ?? 0} orphans pruned
+                    ${s.added ?? 0} added · ${s.updated ?? 0} updated · ${s.orphans_deleted ?? 0} removed
+                    ${s.held_back ? ` · <strong>${Number(s.held_back).toLocaleString()} look deleted but were kept</strong> (see Files that look deleted)` : ''}
                     ${s.settling ? ` · ${s.settling} still copying (picked up automatically in a few minutes)` : ''}
                 </div>
             </div>`,
@@ -1243,9 +1329,13 @@ async function loadChapterStats() {
             ['Intrinsic',            s.intrinsic],
             ['Derived',              s.derived],
             ['Operator override',    s.manual_override],
+            ['Edited by hand',       s.manual || 0],
             ['Empty (no chapters found)', s.empty],
             ['Unscanned',            s.unscanned],
         ];
+        // Files that failed three tries: the catch-up waits a week
+        // before trying them again; Detect Chapters takes them now.
+        if (s.set_aside) cells.push(['Set aside (3 tries failed)', s.set_aside]);
         row.innerHTML = cells.map(([label, n]) =>
             `<div class="stat-cell">
                 <div class="stat-num">${(n ?? 0).toLocaleString()}</div>

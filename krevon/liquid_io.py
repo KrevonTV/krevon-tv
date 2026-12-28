@@ -236,7 +236,7 @@ def _parsed(text, empty=None):
 def _plan_entry(saved):
     return BlockPlanEntry(saved["path"], saved["skip"], saved["duration"], saved["is_stream"],
                           saved.get("content_type", "feature"), saved.get("media_type", "video"),
-                          saved.get("credits_at"))
+                          saved.get("credits_at"), saved.get("gain_db"))
 
 
 def _entries_for(rows, station_name):

@@ -241,6 +241,11 @@ async def rent_game(request: Request):
 
     Player → master forwarding: the slot mutation must run on master,
     so a player just forwards the POST. Master executes locally.
+
+    "tune": false in the body rents without sending any TV to the
+    channel (Games in a browser, 2026-12-16: the game is picked on a
+    laptop or a phone and played later; without it a browser on a
+    machine that is also a TV had that TV synced and tuned).
     """
     try:
         body = await request.json()
@@ -381,9 +386,12 @@ async def rent_game(request: Request):
     # 2026-04-28 evening as the master going unresponsive for ~30s
     # after every rent. asyncio.to_thread keeps the loop free.
     import asyncio
-    auto_tune = await asyncio.to_thread(
-        _auto_tune_requesting_player, request, slot_ch,
-    )
+    if body.get("tune") is False:
+        auto_tune = {"ok": False, "error": "not_asked"}
+    else:
+        auto_tune = await asyncio.to_thread(
+            _auto_tune_requesting_player, request, slot_ch,
+        )
 
     return {
         "ok": True,
@@ -439,6 +447,13 @@ def _auto_tune_requesting_player(request: Request, slot_channel: int) -> dict:
         }
 
     player_url = f"http://{match['ip']}:{match['port']}"
+    return _sync_and_tune(player_url, slot_channel)
+
+
+def _sync_and_tune(player_url: str, slot_channel: int) -> dict:
+    """Have a TV take the rented game's channel as it now is, then tune
+    it there: {ok, player_url, error?}. Slow (the sync is the TV pulling
+    the library and every station): call it off the event loop."""
     import requests as _requests
 
     # 1) Force the player to sync its station configs from master
@@ -473,13 +488,115 @@ def _auto_tune_requesting_player(request: Request, slot_channel: int) -> dict:
                 "player_url": player_url}
 
 
+# ---------------------------------------------------------------------
+# A rented game sent to a TV (2026-12-17). A browser rents a game for the
+# TVs (tune: false: nothing is tuned, the game waits on its channel) and
+# the person then walked to a TV and found it in Games. Now the browser
+# can put it on a TV: it lists the TVs that play games and asks for one
+# to be tuned to the rental's channel.
+# ---------------------------------------------------------------------
+
+# The kinds of TV that play games (krevon/fleet_targets.py PLATFORMS): not
+# an Apple TV, a Vision Pro or a phone, which have no Games. A TV whose kind was never
+# said is offered (it is one of the three more often than not).
+_GAME_TV_KINDS = ("mac", "linux", "windows", "")
+
+
+def _tv_id(player: dict) -> str:
+    """A TV as the browser names it: not its address."""
+    import hashlib
+    return hashlib.sha1(f"{player.get('ip')}:{player.get('port')}".encode()).hexdigest()[:12]
+
+
+def _game_tvs() -> list:
+    """The TVs the server knows that play games, as the fleet's last look
+    has them: [(id, entry)]."""
+    try:
+        from krevon import fleet_monitor
+        monitor = fleet_monitor.get_singleton()
+        snapshot = monitor.snapshot() if monitor else None
+    except Exception as e:  # noqa: BLE001
+        _log.warning("game TVs: fleet snapshot failed: %s", e)
+        return []
+    out = []
+    for p in (snapshot or {}).get("players") or []:
+        if not p.get("ip") or not p.get("port"):
+            continue
+        if (p.get("platform") or "") not in _GAME_TV_KINDS:
+            continue
+        out.append((_tv_id(p), p))
+    return out
+
+
+@action_router.get("/tvs")
+def game_tvs(request: Request):
+    """The TVs a rented game can be sent to: {tvs: [{id, name, on}]}, the
+    ones that are on first. For whoever may rent games. The server's own
+    (a TV's Games page tunes that TV itself): none on a TV box."""
+    is_player, _ = _is_player_with_master()
+    if is_player:
+        return {"tvs": []}
+    from krevon.server.api.ppv import require_household_renter
+    require_household_renter(request, "premium.games.rent")
+    tvs = [{"id": tid, "name": p.get("name") or "A TV", "on": p.get("health") in ("green", "yellow")}
+           for tid, p in _game_tvs()]
+    tvs.sort(key=lambda t: (not t["on"], t["name"].lower()))
+    return {"tvs": tvs}
+
+
+@action_router.post("/{rental_id}/send")
+async def send_game_to_tv(rental_id: int, request: Request):
+    """Put a rented game on a TV: {"tv": "<id from /games/tvs>"}. The TV
+    takes the game's channel as it now is and tunes to it. For whoever may
+    rent games. 404: no such rental or TV; 409: the game was checked in;
+    502: the TV did not answer or would not tune (the reason is said)."""
+    try:
+        body = await request.json()
+    except Exception:  # noqa: BLE001
+        body = {}
+    body = body if isinstance(body, dict) else {}
+    is_player, _ = _is_player_with_master()
+    if is_player:
+        raise HTTPException(status_code=404, detail="Ask the server: a TV tunes itself from its own Games page.")
+    from krevon.server.api.ppv import require_household_renter
+    require_household_renter(request, "premium.games.rent")
+    _require_pool()
+    rental = game_rentals_io.GameRentalsIO().get(rental_id)
+    if rental is None:
+        raise HTTPException(status_code=404, detail=f"rental {rental_id} not found.")
+    if rental.get("state") != "active":
+        raise HTTPException(status_code=409, detail="That game was checked in.")
+    want = str(body.get("tv") or "")
+    match = next((p for tid, p in _game_tvs() if tid == want), None)
+    if match is None:
+        raise HTTPException(status_code=404, detail="That TV isn't one the server knows.")
+    name = match.get("name") or "the TV"
+    import asyncio
+    done = await asyncio.to_thread(_sync_and_tune, f"http://{match['ip']}:{match['port']}",
+                                   int(rental["slot_channel"]))
+    if not done.get("ok"):
+        why = str(done.get("error") or "")
+        _log.info("send game: rental %s to %s failed: %s", rental_id, name, why)
+        raise HTTPException(status_code=502, detail=(
+            f"{name} didn't answer. Is it on?" if "failed" in why or "unreachable" in why
+            else f"{name} couldn't be tuned just now."))
+    return {"ok": True, "tv": name, "slot_channel": int(rental["slot_channel"])}
+
+
 @action_router.post("/{rental_id}/return")
-def return_game_endpoint(rental_id: int):
+def return_game_endpoint(rental_id: int, request: Request):
     """User-initiated check-in. Same code path as admin force-return.
-    Player → master forwarding mirrors the rent path."""
+    Player → master forwarding mirrors the rent path.
+
+    For whoever may rent (2026-12-16): a paired TV, or a signed-in
+    person allowed to rent games. A check-in erases the saved game on
+    the TVs and may give a credit back, and it was open to any
+    signed-in account while renting was not."""
     is_player, _ = _is_player_with_master()
     if is_player:
         return _forward_to_master("POST", f"/games/{rental_id}/return")
+    from krevon.server.api.ppv import require_household_renter
+    require_household_renter(request, "premium.games.rent")
     return _do_return(rental_id)
 
 

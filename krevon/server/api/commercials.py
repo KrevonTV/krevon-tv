@@ -80,6 +80,14 @@ def enqueue_ingest(body: IngestBody) -> Dict[str, Any]:
             detail=f"source_type must be one of: {VALID_SOURCE_TYPES}")
     if not (body.source_ref or "").strip():
         raise HTTPException(status_code=400, detail="source_ref is required")
+    if body.source_type == "youtube":
+        # yt-dlp is not installed with the server: the owner sets it up
+        # from the Vault first (krevon/youtube_tools.py).
+        from krevon import youtube_tools
+        if not youtube_tools.enabled():
+            raise HTTPException(status_code=409, detail=youtube_tools.NOT_ON)
+        if not youtube_tools.ready():
+            raise HTTPException(status_code=409, detail=youtube_tools.NOT_SET_UP)
     dh = body.decade_hint
     if dh is not None and not (1930 <= int(dh) <= 2029):
         raise HTTPException(status_code=400, detail="decade_hint out of range")
@@ -460,3 +468,101 @@ def set_occasion_bulk(body: OccasionBulkBody) -> Dict[str, Any]:
             cio.set_occasion(rp, occ)
             done += 1
     return {"ok": True, "tagged": done, "occasion": occ}
+
+
+# ---------------------------------------------------------------------------
+# The YouTube downloader (krevon/youtube_tools.py): yt-dlp and Deno, updated
+# from the Vault without a new Krevon. Tell, don't install, unless the
+# admin switched automatic updates on.
+# ---------------------------------------------------------------------------
+
+class YouTubeToolBody(BaseModel):
+    tool: str
+
+
+class YouTubeToolsAutoBody(BaseModel):
+    on: bool
+
+
+@router.get(
+    "/admin/commercials/youtube-tools",
+    dependencies=[Depends(require_capability("system.features"))],
+)
+def youtube_tools_status() -> Dict[str, Any]:
+    from krevon import youtube_tools
+    return {"ok": True, "enabled": youtube_tools.enabled(),
+            "youtube_tools": youtube_tools.status()}
+
+
+@router.post(
+    "/admin/commercials/youtube-tools/check",
+    dependencies=[Depends(require_capability("system.features"))],
+)
+def youtube_tools_check() -> Dict[str, Any]:
+    from krevon import youtube_tools as _yt_switch
+    if not _yt_switch.enabled():
+        raise HTTPException(status_code=409, detail=_yt_switch.NOT_ON)
+    from krevon import youtube_tools
+    reason = youtube_tools.why_not()
+    started = False if reason else youtube_tools.check_in_background()
+    return {"ok": True, "started": started, "reason": reason,
+            "youtube_tools": youtube_tools.status()}
+
+
+@router.post(
+    "/admin/commercials/youtube-tools/update",
+    dependencies=[Depends(require_capability("system.features"))],
+)
+def youtube_tools_update(body: YouTubeToolBody) -> Dict[str, Any]:
+    from krevon import youtube_tools as _yt_switch
+    if not _yt_switch.enabled():
+        raise HTTPException(status_code=409, detail=_yt_switch.NOT_ON)
+    from krevon import youtube_tools
+    if body.tool not in youtube_tools.TOOLS:
+        raise HTTPException(status_code=400, detail="tool must be yt-dlp or deno")
+    try:
+        youtube_tools.install_in_background(body.tool)
+    except youtube_tools.ToolError as e:
+        raise HTTPException(status_code=409, detail=str(e))
+    return {"ok": True, "youtube_tools": youtube_tools.status()}
+
+
+@router.post(
+    "/admin/commercials/youtube-tools/setup",
+    dependencies=[Depends(require_capability("system.features"))],
+)
+def youtube_tools_setup() -> Dict[str, Any]:
+    """Set up the YouTube import: download yt-dlp and Deno (the first time
+    an admin wants it; neither ships with Krevon)."""
+    from krevon import youtube_tools as _yt_switch
+    if not _yt_switch.enabled():
+        raise HTTPException(status_code=409, detail=_yt_switch.NOT_ON)
+    from krevon import youtube_tools
+    try:
+        youtube_tools.setup_in_background()
+    except youtube_tools.ToolError as e:
+        raise HTTPException(status_code=409, detail=str(e))
+    return {"ok": True, "youtube_tools": youtube_tools.status()}
+
+
+@router.post(
+    "/admin/commercials/youtube-tools/back",
+    dependencies=[Depends(require_capability("system.features"))],
+)
+def youtube_tools_back(body: YouTubeToolBody) -> Dict[str, Any]:
+    from krevon import youtube_tools
+    if body.tool not in youtube_tools.TOOLS:
+        raise HTTPException(status_code=400, detail="tool must be yt-dlp or deno")
+    try:
+        return {"ok": True, "youtube_tools": youtube_tools.go_back(body.tool)}
+    except youtube_tools.ToolError as e:
+        raise HTTPException(status_code=409, detail=str(e))
+
+
+@router.post(
+    "/admin/commercials/youtube-tools/auto",
+    dependencies=[Depends(require_capability("system.features"))],
+)
+def youtube_tools_auto(body: YouTubeToolsAutoBody) -> Dict[str, Any]:
+    from krevon import youtube_tools
+    return {"ok": True, "youtube_tools": youtube_tools.set_auto_update(body.on)}

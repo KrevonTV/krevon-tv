@@ -50,9 +50,14 @@ def _set(conn, item_id: int, **cols) -> None:
 
 
 def plan_episode(conn, item: Dict[str, Any], season: int, episode: int,
-                 last_episode: Optional[int] = None) -> Dict[str, Any]:
+                 last_episode: Optional[int] = None,
+                 part: Optional[int] = None,
+                 title: Optional[str] = None) -> Dict[str, Any]:
     """The operator picked the episode (or, for a file holding several,
-    the first and last of a run in one season): where would it go?"""
+    the first and last of a run in one season; or, for a file that is
+    one part of an episode TMDB lists whole, the episode and which part
+    of it; or, for an episode TMDB does not list at all, its season,
+    number and title as the operator names them): where would it go?"""
     tag, sid = item.get("show_tag"), item.get("tmdb_show_id")
     if not tag or not sid:
         raise DecisionError("this file has no show yet")
@@ -66,6 +71,26 @@ def plan_episode(conn, item: Dict[str, Any], season: int, episode: int,
     by_slot = {(int(e["season"]), int(e["episode"])): e for e in pool}
     known = any(s["tag"] == tag for s in ctx.shows)
     rows = ctx.rows(tag) if known else []
+    show_title = next((s.get("title") for s in ctx.shows if s["tag"] == tag),
+                      None) or tag.replace("_", " ")
+    ext = os.path.splitext(item["realpath"])[1].lower()
+    # What an earlier look (or an earlier pick) said about parts goes
+    # with it: the pick made now is the whole of what is known.
+    sig = json.loads(item.get("signals_json") or "{}") or {}
+    had_part = sig.pop("part", None) is not None
+    had_part = (sig.pop("named", None) is not None) or had_part
+    if title is not None:
+        if len(slots) > 1 or part is not None:
+            raise DecisionError("an episode named by hand is one episode: "
+                                "no parts and no run of episodes with it")
+        return _plan_named(item, sig, (season, episode), title, by_slot,
+                           rows, tag, show_title, ext)
+    if part is not None:
+        if len(slots) > 1:
+            raise DecisionError("a file is one part of an episode, or it "
+                                "holds several episodes: not both")
+        return _plan_part(item, sig, (season, episode), int(part), by_slot,
+                          rows, tag, show_title, ext)
     for slot in slots:
         taken = [r for r in rows if tuple(r["slot"]) == slot]
         if taken:
@@ -73,23 +98,108 @@ def plan_episode(conn, item: Dict[str, Any], season: int, episode: int,
                 f"S{slot[0]:02d}E{slot[1]:02d} is already in the library "
                 f"({os.path.basename(taken[0]['realpath'])})")
     title = incoming.multi_title([by_slot.get(t) or {} for t in slots])
-    show_title = next((s.get("title") for s in ctx.shows if s["tag"] == tag),
-                      None) or tag.replace("_", " ")
     target = incoming.target_path(
         os.path.join(incoming._shows_root(), tag), rows, season, episode,
-        title, os.path.splitext(item["realpath"])[1].lower(), show_title,
+        title, ext, show_title,
         last_episode=last if len(slots) > 1 else None)
-    return {"action": "multi" if len(slots) > 1 else "add",
-            "target_season": season, "target_episode": episode,
-            "target_episodes_json": json.dumps([list(t) for t in slots]),
+    out = {"action": "multi" if len(slots) > 1 else "add",
+           "target_season": season, "target_episode": episode,
+           "target_episodes_json": json.dumps([list(t) for t in slots]),
+           "target_title": title, "target_realpath": target,
+           "replaces_realpath": None}
+    if had_part:
+        out["signals_json"] = json.dumps(sig, default=str)
+    return out
+
+
+def _plan_named(item, sig, slot, title, by_slot, rows, tag, show_title, ext
+                ) -> Dict[str, Any]:
+    """An episode TMDB does not list (a season its source has and TMDB
+    has not: 2026-12-20, four episodes TMDB knows only as a film): filed
+    under the season, number and title the operator gives, and kept as
+    named. What IS on the list is picked from the list."""
+    title = " ".join((title or "").split())[:200]
+    if not title:
+        raise DecisionError("give the episode a title")
+    if not (0 <= slot[0] <= 99 and 1 <= slot[1] <= 999):
+        raise DecisionError("season 0 to 99, episode 1 to 999")
+    if slot in by_slot:
+        raise DecisionError(
+            f"S{slot[0]:02d}E{slot[1]:02d} is on the list "
+            f"(\u201c{by_slot[slot].get('name')}\u201d): pick it there")
+    taken = [r for r in rows if tuple(r["slot"]) == slot
+             or (r["season_number"], r["episode_number"]) == slot]
+    if taken:
+        raise DecisionError(
+            f"S{slot[0]:02d}E{slot[1]:02d} is already in the library "
+            f"({os.path.basename(taken[0]['realpath'])})")
+    sig["named"] = {"title": title,
+                    "season_on_tmdb": any(k[0] == slot[0] for k in by_slot)}
+    target = incoming.target_path(
+        os.path.join(incoming._shows_root(), tag), rows, slot[0], slot[1],
+        title, ext, show_title)
+    return {"action": "add", "target_season": slot[0],
+            "target_episode": slot[1],
+            "target_episodes_json": json.dumps([list(slot)]),
             "target_title": title, "target_realpath": target,
-            "replaces_realpath": None}
+            "replaces_realpath": None,
+            "signals_json": json.dumps(sig, default=str)}
+
+
+def _plan_part(item, sig, slot, part, by_slot, rows, tag, show_title, ext
+               ) -> Dict[str, Any]:
+    """One part of an episode TMDB lists whole (a two-hour finale that
+    came as two files): the file keeps its own number, is called the
+    story and "(Part N)", and is tied to the whole episode, whose
+    details it carries. Its own number is the one in its name; a name
+    with none, or with some other TMDB episode's, counts on from the
+    episode picked (part 2 of S05E21 is S05E22)."""
+    if not 1 <= part <= 9:
+        raise DecisionError("which part? 1 to 9")
+    ep = by_slot.get(slot)
+    if not ep:
+        raise DecisionError(f"TMDB has no S{slot[0]:02d}E{slot[1]:02d}")
+    parsed = sig.get("parsed") or {}
+    own = ((int(parsed["season"]), int(parsed["episode"]))
+           if parsed.get("season") is not None
+           and parsed.get("episode") is not None else None)
+    if own and own[0] == slot[0] and (
+            own not in by_slot or (own == slot and part == 1)):
+        lib = own
+    else:
+        lib = (slot[0], slot[1] + part - 1)
+    other = by_slot.get(lib) if lib != slot else None
+    if other:
+        raise DecisionError(
+            f"part {part} would be filed as S{lib[0]:02d}E{lib[1]:02d}, "
+            f"which is another episode on TMDB (\u201c{other.get('name')}\u201d)")
+    taken = [r for r in rows
+             if (r["season_number"], r["episode_number"]) == lib]
+    if taken:
+        raise DecisionError(
+            f"S{lib[0]:02d}E{lib[1]:02d} is already in the library "
+            f"({os.path.basename(taken[0]['realpath'])})")
+    title = incoming.part_title(ep.get("name"), part)
+    sig["part"] = {"pin": list(slot), "title": title,
+                   "overview": ep.get("overview") or None,
+                   "air_date": ep.get("air_date") or None}
+    target = incoming.target_path(
+        os.path.join(incoming._shows_root(), tag), rows, lib[0], lib[1],
+        title, ext, show_title)
+    return {"action": "add", "target_season": lib[0],
+            "target_episode": lib[1],
+            "target_episodes_json": json.dumps([list(lib)]),
+            "target_title": title, "target_realpath": target,
+            "replaces_realpath": None,
+            "signals_json": json.dumps(sig, default=str)}
 
 
 def decide(item_id: int, choice: str, *, user: str,
            season: Optional[int] = None,
            episode: Optional[int] = None,
-           last_episode: Optional[int] = None) -> Dict[str, Any]:
+           last_episode: Optional[int] = None,
+           part: Optional[int] = None,
+           title: Optional[str] = None) -> Dict[str, Any]:
     """Record a decision. Returns the item's new state."""
     if choice not in CHOICES:
         raise DecisionError(f"unknown choice {choice!r}")
@@ -118,7 +228,7 @@ def decide(item_id: int, choice: str, *, user: str,
             if season is None or episode is None:
                 raise DecisionError("season and episode are required")
             upd.update(plan_episode(conn, it, int(season), int(episode),
-                                    last_episode))
+                                    last_episode, part, title))
         if (upd.get("action") or it["action"]) in ("add", "multi"):
             tgt = upd.get("target_realpath") or it["target_realpath"]
             if not tgt:
@@ -162,9 +272,11 @@ def _file_one(conn, it: Dict[str, Any]) -> Dict[str, Any]:
                 ((sig.get("show") or {}).get("new") or {}).get("title"))
         out = {"kind": "add", "moves": moves, "show_tag": it["show_tag"],
                "target": tgt, "new_show": new_show}
-        part = (json.loads(it.get("signals_json") or "{}") or {}).get("part")
-        if part:
-            out["part"] = part
+        sig = json.loads(it.get("signals_json") or "{}") or {}
+        if sig.get("part"):
+            out["part"] = sig["part"]
+        if sig.get("named"):
+            out["named"] = dict(sig["named"], season=it["target_season"])
         if action == "multi":
             out["segments"] = json.loads(it["target_episodes_json"] or "[]")
             out["tmdb_show_id"] = it.get("tmdb_show_id")
@@ -217,6 +329,8 @@ def _after_moves(added: List[Dict[str, Any]],
                 out.setdefault("segments", []).append(_apply_segments(a))
             if a.get("part"):
                 out.setdefault("parts", []).append(_apply_part(a))
+            if a.get("named"):
+                out.setdefault("named", []).append(_apply_named(a))
     return out
 
 
@@ -277,6 +391,62 @@ def _apply_part(a: Dict[str, Any]) -> Dict[str, Any]:
         return {"error": str(e)}
 
 
+NAMED_REASON = "episodes TMDB does not list, named by hand in Incoming"
+
+
+def _apply_named(a: Dict[str, Any]) -> Dict[str, Any]:
+    """An episode TMDB does not list, named by the operator: the title
+    is theirs and is kept by an .nfo. A season TMDB has none of is not
+    checked against TMDB's episodes, which are not these."""
+    from krevon import content_verify, episode_nfo
+    n = a["named"]
+    try:
+        conn = incoming._conn()
+        try:
+            conn.execute(
+                "UPDATE library_entries SET episode_title = ?, "
+                "metadata_source = 'manual' WHERE realpath = ?",
+                (n["title"], a["target"]))
+            conn.commit()
+        finally:
+            conn.close()
+        out = {"title": n["title"],
+               "nfo": episode_nfo.sync(realpath=a["target"])}
+        if not n.get("season_on_tmdb") and n.get("season") is not None:
+            content_verify.exempt_season(a["show_tag"], int(n["season"]),
+                                         NAMED_REASON)
+            out["season_not_checked"] = int(n["season"])
+        return out
+    except Exception as e:  # noqa: BLE001
+        _log.info("incoming: title for %s failed: %s", a["target"], e)
+        return {"error": str(e)}
+
+
+def _forget_named_season(show_tag: str, season: Optional[int]) -> None:
+    """Undoing the last hand-named episode of a season: the season is
+    checked against TMDB again, should TMDB ever list it. Only an
+    exemption made here is taken back."""
+    if season is None:
+        return
+    try:
+        conn = incoming._conn()
+        try:
+            left = conn.execute(
+                "SELECT COUNT(*) FROM library_entries WHERE category = "
+                "'shows' AND derived_tag = ? AND season_number = ?",
+                (show_tag, int(season))).fetchone()[0]
+            if not left:
+                conn.execute(
+                    "DELETE FROM content_verify_exempt WHERE derived_tag = ? "
+                    "AND season_number = ? AND reason = ?",
+                    (show_tag, int(season), NAMED_REASON))
+                conn.commit()
+        finally:
+            conn.close()
+    except Exception as e:  # noqa: BLE001
+        _log.info("incoming: season %s of %s: %s", season, show_tag, e)
+
+
 def _apply_segments(a: Dict[str, Any]) -> Dict[str, Any]:
     """A multi-episode file: record which TMDB episodes it holds, then
     title/overview/pin/.nfo follow from that (episode_segments)."""
@@ -297,20 +467,94 @@ def _apply_segments(a: Dict[str, Any]) -> Dict[str, Any]:
         return {"error": str(e)}
 
 
+def _library_ids(paths: List[str]) -> Dict[str, int]:
+    """The library row of each file, for the ones that have one."""
+    out: Dict[str, int] = {}
+    conn = incoming._conn()
+    try:
+        for p in paths:
+            row = conn.execute(
+                "SELECT id FROM library_entries WHERE realpath = ?",
+                (p,)).fetchone()
+            if row:
+                out[p] = int(row[0])
+    finally:
+        conn.close()
+    return out
+
+
+def _where_now(lib_id: int) -> Optional[str]:
+    """Where the library has that file now; None when its row is gone."""
+    conn = incoming._conn()
+    try:
+        row = conn.execute(
+            "SELECT realpath FROM library_entries WHERE id = ?",
+            (lib_id,)).fetchone()
+        return row[0] if row else None
+    finally:
+        conn.close()
+
+
+def _carry_chapters(old: str, new: str) -> bool:
+    """A file renamed while its break points were being looked for: they
+    were stored under the name it had when the look began, after the
+    rename had moved its records. They follow it here, in place of any
+    the new name holds (these are the ones just found). False when
+    nothing was stored under the old name: the look found no file."""
+    conn = incoming._conn()
+    try:
+        if not conn.execute("SELECT 1 FROM chapter_points WHERE path = ?",
+                            (old,)).fetchone():
+            return False
+        conn.execute("DELETE FROM chapter_points WHERE path = ?", (new,))
+        conn.execute("UPDATE chapter_points SET path = ? WHERE path = ?",
+                     (new, old))
+        conn.commit()
+        return True
+    finally:
+        conn.close()
+
+
 def _chapters_for(paths: List[str]) -> None:
     """Break points for exactly the files just filed, in the background.
     A library-wide pass missed them two ways (2026-10-01, Highlander
     S05E09's replacement): it only looks at rows ADDED since the scan —
     a replacement keeps its row — and it doesn't start at all while
-    another pass is running (one was busy with Beyond Belief)."""
+    another pass is running (one was busy with Beyond Belief).
+
+    Each file is held by its library row, not by its name: a season
+    renumbered minutes after it is filed has its files renamed while
+    this is still busy with the ones before them (a season of ten, a
+    two-part opener: seven files were asked for under names they no
+    longer had, each a warning and none with break points). A file
+    with no row at the start is asked for by its name, as before."""
     if not paths:
         return
+    ids = _library_ids(paths)
+
+    def _one(chapter_worker, p: str) -> None:
+        lib_id = ids.get(p)
+        if lib_id is None:
+            chapter_worker.derive_one(p)
+            return
+        # Twice at most: the second look is for a file renamed under
+        # the first one before anything was stored.
+        for _ in range(2):
+            now = _where_now(lib_id)
+            if now is None:
+                _log.info("incoming: %s left the library before its "
+                          "chapters were looked for", p)
+                return
+            chapter_worker.derive_one(now)
+            after = _where_now(lib_id)
+            if not after or after == now or _carry_chapters(now, after):
+                return
 
     def _go():
         from krevon import chapter_worker
         for p in paths:
             try:
-                chapter_worker.derive_one(p)
+                _one(chapter_worker, p)
             except Exception as e:  # noqa: BLE001
                 _log.info("incoming: chapters for %s failed: %s", p, e)
 
@@ -441,11 +685,15 @@ def undo(item_id: int, *, user: str) -> Dict[str, Any]:
             if problems:
                 raise RuntimeError("; ".join(problems))
         elif kind == "add":
+            _take_back_own_nfo(u["target"])
             res = lr.retire(u["target"], dest=it["realpath"],
                             reason="incoming filing undone")
             u["retire"] = res
+            _tidy_season_folder(u["target"], it["show_tag"])
             if u.get("new_show"):
                 _forget_new_show(it["show_tag"])
+            if (u.get("named") or {}).get("season_on_tmdb") is False:
+                _forget_named_season(it["show_tag"], u["named"].get("season"))
         elif kind == "replace":
             lr.undo_replace(u)
             rescan = True
@@ -474,6 +722,37 @@ def undo(item_id: int, *, user: str) -> Dict[str, Any]:
         LibraryScanner().scan(categories=["shows"],
                               progress_trigger="incoming")
     return {"undone": kind}
+
+
+def _take_back_own_nfo(target: str) -> None:
+    """The .nfo Krevon wrote beside a filed episode (a part's "(Part 2)"
+    title and the whole episode's details) says what that filing said.
+    A filing undone takes it back, to .Trash: left beside the file it
+    went back to the uploads folder with it, and on to whichever episode
+    the file was filed as next, where it is read as the last word on the
+    title (2026-12-20). An .nfo that is the operator's own stays with
+    the file."""
+    from krevon import episode_nfo
+    try:
+        n = episode_nfo.read_nfo(target)
+        if n and n["ours"]:
+            p = episode_nfo.nfo_path(target)
+            lr.move(p, lr.trash_path(p))
+    except Exception as e:  # noqa: BLE001
+        _log.info("incoming: .nfo of %s not taken back: %s", target, e)
+
+
+def _tidy_season_folder(target: str, show_tag: str) -> None:
+    """A season folder made for a filing that was then undone is left
+    empty: it goes too. Only when empty, and never the show's own
+    folder (a show's last file undone is _forget_new_show's)."""
+    folder = os.path.dirname(target)
+    show_dir = os.path.join(incoming._shows_root(), show_tag)
+    try:
+        if os.path.realpath(folder) != os.path.realpath(show_dir):
+            os.rmdir(folder)            # only succeeds when empty
+    except OSError:
+        pass
 
 
 def _forget_new_show(show_tag: str) -> None:
@@ -510,7 +789,12 @@ def auto_approve(cfg: Optional[Dict[str, Any]] = None) -> int:
 
 def episode_choices(item_id: int) -> Dict[str, Any]:
     """The show's TMDB episodes for the page's episode picker, each
-    marked with whether the library already has it."""
+    marked with whether the library already has it, and with the parts
+    of it the library has when it is there as parts (an episode TMDB
+    lists whole and the library holds in halves: its other half can
+    still be picked). file_part: the part this file's own name says it
+    is, for the picker to start on."""
+    from krevon import incoming_identify as ii
     conn = incoming._conn()
     try:
         it = _item(conn, item_id)
@@ -519,13 +803,30 @@ def episode_choices(item_id: int) -> Dict[str, Any]:
         ctx = incoming._Context(conn, incoming.config())
         pool = ctx.pool(int(it["tmdb_show_id"]))
         known = any(s["tag"] == it["show_tag"] for s in ctx.shows)
-        have = {tuple(r["slot"]) for r in ctx.rows(it["show_tag"])} \
-            if known else set()
+        rows = ctx.rows(it["show_tag"]) if known else []
+        have = {tuple(r["slot"]) for r in rows}
+        parts: Dict[Any, List[int]] = {}
+        for r in rows:
+            n = ii.part_number(r.get("episode_title"))
+            if n and r.get("tmdb_season") is not None:
+                parts.setdefault(tuple(r["slot"]), []).append(n)
         eps = [{"season": int(e["season"]), "episode": int(e["episode"]),
                 "name": e.get("name") or "",
-                "in_library": (int(e["season"]), int(e["episode"])) in have}
+                "in_library": (int(e["season"]), int(e["episode"])) in have,
+                "parts": sorted(parts.get(
+                    (int(e["season"]), int(e["episode"])), [])),
+                "whole": ii.whole_story(e.get("name")) is not None}
                for e in pool]
         eps.sort(key=lambda e: (e["season"] == 0, e["season"], e["episode"]))
-        return {"show_tag": it["show_tag"], "episodes": eps}
+        sig = json.loads(it.get("signals_json") or "{}") or {}
+        parsed = sig.get("parsed") or {}
+        return {"show_tag": it["show_tag"], "episodes": eps,
+                "file_part": ii.part_number(parsed.get("title")),
+                # What the file's own name says, for "not on the list"
+                # to start from.
+                "file_season": parsed.get("season"),
+                "file_episode": parsed.get("episode"),
+                "file_title": ii.title_as_named(it.get("relpath") or "",
+                                                parsed.get("title"))}
     finally:
         conn.close()

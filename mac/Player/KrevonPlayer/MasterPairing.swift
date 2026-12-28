@@ -29,10 +29,14 @@
 //
 
 import Foundation
+import Observation
 
 enum MasterPairing {
 
     static let tokenHeader = "X-Krevon-Player-Token"
+    /// The same proof as a cookie, for this Mac's web view: a page's own
+    /// requests (pictures, sound) take no header (WebChannelView).
+    static let tokenCookie = "krevon_player_token"
 
     /// On-disk shape — same keys as the Linux player's
     /// runtime/master_pairing.json so a token issued by hand on the
@@ -220,8 +224,25 @@ enum MasterPairing {
     /// with it; clears it in every other case, so a token can never
     /// ride along to another host (or be smuggled in by a caller whose
     /// request we are relaying).
+    /// The person the requests made inside `$actingFor.withValue` are
+    /// for, in place of this TV's own (2026-12-12): a queue a phone handed
+    /// to this TV ("Play on a TV") plays for the phone's person, so its
+    /// plays are theirs, whoever is signed in here. Set only by the TV's
+    /// own music code, never from a header of a request it relays.
+    @TaskLocal static var actingFor: String?
+
     static func stamp(_ request: inout URLRequest) {
-        request.setValue(token(for: request.url), forHTTPHeaderField: tokenHeader)
+        let tok = token(for: request.url)
+        request.setValue(tok, forHTTPHeaderField: tokenHeader)
+        // The person this TV's TV Shows, Music and Movies are for
+        // (profiles, 2026-12-10): only with the token (the server only
+        // takes it from a paired device). A phone's person is its sign-in,
+        // so a phone sends none.
+        #if os(iOS)
+        request.setValue(nil, forHTTPHeaderField: TVPerson.header)
+        #else
+        request.setValue(tok == nil ? nil : (actingFor ?? TVPerson.currentID), forHTTPHeaderField: TVPerson.header)
+        #endif
     }
 
     /// Follows a redirect only with the header re-decided for the new
@@ -329,5 +350,79 @@ extension URLSession {
             req.setValue(nil, forHTTPHeaderField: MasterPairing.tokenHeader)
         }
         return try await data(for: req, delegate: MasterPairing.relayRedirectGuard)
+    }
+}
+
+// MARK: - Who's watching (profiles, 2026-12-10)
+
+/// The person a TV's TV Shows, Music and Movies are for (docs/profiles-scope.md
+/// on the server): chosen the first time one of them opens, kept until
+/// switched (Settings → Who's Watching). Everything else on the TV is the
+/// household's. The server knows them from `X-Krevon-Profile` (stamp).
+@MainActor
+@Observable
+final class TVPerson {
+    static let shared = TVPerson()
+    nonisolated static let header = "X-Krevon-Profile"
+    nonisolated private static let key = "krevon.tvPerson"
+
+    struct Person: Codable, Equatable, Identifiable, Sendable {
+        let id: String
+        let name: String
+        let colour: String
+        /// Where the server keeps their photo ("" or nil for none): what
+        /// "Who's watching?" shows in place of their initial.
+        var photo: String? = nil
+    }
+
+    private(set) var person: Person? = TVPerson.stored()
+    /// The people a picker shows (the server's /auth/profiles).
+    private(set) var people: [Person] = []
+    private(set) var loaded = false
+
+    private init() {}
+
+    nonisolated private static func stored() -> Person? {
+        guard let d = UserDefaults.standard.data(forKey: key) else { return nil }
+        return try? JSONDecoder().decode(Person.self, from: d)
+    }
+
+    /// The chosen person's id, for every request (stamp).
+    nonisolated static var currentID: String? { stored()?.id }
+
+    /// Does the screen have to ask first? (More than one person, none
+    /// chosen; one person is chosen without asking.)
+    var needsAsk: Bool { loaded && person == nil && people.count > 1 }
+
+    /// The people, from the server. One person: chosen. The chosen one
+    /// gone from the server: forgotten (asked again).
+    func load() async {
+        guard let base = SettingsStore.shared.current.masterURL, !base.isEmpty,
+              let url = URL(string: base.trimmingCharacters(in: CharacterSet(charactersIn: "/")) + "/auth/profiles")
+        else { loaded = true; return }
+        var req = URLRequest(url: url)
+        req.timeoutInterval = 8
+        if let (data, resp) = try? await URLSession.shared.masterData(for: req),
+           (resp as? HTTPURLResponse)?.statusCode == 200,
+           let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+           let rows = json["profiles"] as? [[String: Any]] {
+            people = rows.compactMap { r in
+                guard let id = r["id"] as? String, !id.isEmpty else { return nil }
+                return Person(id: id, name: (r["name"] as? String) ?? "", colour: (r["colour"] as? String) ?? "",
+                              photo: r["photo"] as? String)
+            }
+            if let p = person, !people.contains(where: { $0.id == p.id }) { choose(nil) }
+            if person == nil, people.count == 1 { choose(people[0]) }
+        }
+        loaded = true
+    }
+
+    func choose(_ p: Person?) {
+        person = p
+        if let p, let d = try? JSONEncoder().encode(p) {
+            UserDefaults.standard.set(d, forKey: Self.key)
+        } else {
+            UserDefaults.standard.removeObject(forKey: Self.key)
+        }
     }
 }

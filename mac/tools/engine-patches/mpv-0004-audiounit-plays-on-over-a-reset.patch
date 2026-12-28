@@ -1,0 +1,164 @@
+mpv 0.42.0, AudioUnit output (iPhone, iPad): a reset no longer stops the
+unit at once. mpv resets its audio output at every seek and every change
+of file, and this output's reset is AudioOutputUnitStop; the start that
+follows comes a few hundredths of a second later, when the next audio is
+ready. On an iPhone a stopped unit ends "this app is playing" for the
+system and a started one begins it again, and on CarPlay each change is
+passed on to the car (airplayd: "Modes changed", a request to the head
+unit) with a break in the stream it plays: once for every song skipped.
+A phone's log of a drive (2026-12-15) shows a car's head unit stop taking
+the screen's frames half a second after the third skip in four seconds,
+answer nothing for twelve, the phone end the CarPlay session, and the car
+reset its USB port: Krevon gone from the car's screen, the music paused.
+
+The stop now waits five seconds and is called off by a start that comes
+first, so a skip or a seek is one unbroken stream (silence between) to
+the system and to the car. A pause, which is also a reset, still stops
+the unit, five seconds later. A stop may come due after the output is
+closed, so what it needs is kept apart from the output's own memory and
+freed by whoever lets go of it last. The iPhone and iPad only
+(TARGET_OS_IOS): on the Apple TV the hold is zero and the unit stops at
+once, as before.
+
+--- a/audio/out/ao_audiounit.m	2026-12-15 06:34:52
++++ b/audio/out/ao_audiounit.m	2026-12-15 06:35:15
+@@ -29,12 +29,52 @@
+ #import <AudioToolbox/AudioToolbox.h>
+ #import <AVFoundation/AVFoundation.h>
+ #import <mach/mach_time.h>
++#import <TargetConditionals.h>
++#include <pthread.h>
++#include <dispatch/dispatch.h>
+ 
++// How long the unit plays on (silence) after a reset before it is really
++// stopped. A reset comes with every seek and every change of file; the
++// start that follows comes as soon as the next audio is ready. On an
++// iPhone a stopped unit ends "this app is playing" for the system, which
++// tells a car on CarPlay that the sound's owner changed, and again when
++// the unit starts: twice for every song skipped. A car's head unit froze
++// half a second after the third such pair in four seconds and took the
++// CarPlay session down with it. With the unit left running across the
++// gap the system and the car see one unbroken stream. A pause (also a
++// reset) still stops the unit, this much later. The iPhone and iPad only.
++#if TARGET_OS_IOS
++#define RESET_HOLD_SECONDS 5.0
++#else
++#define RESET_HOLD_SECONDS 0.0
++#endif
++
++// What a stop that waits needs: it may come due after the output is
++// closed, so it is not kept in the output's own memory.
++struct late_stop {
++    pthread_mutex_t lock;
++    AudioUnit unit;     // NULL once the output is closed
++    uint64_t gen;       // moved on by every start, reset and close
++    int refs;           // the output, and each stop still waiting
++};
++
+ struct priv {
+     AudioUnit audio_unit;
+     double device_latency;
++    struct late_stop *late;
+ };
+ 
++static void late_stop_unref(struct late_stop *ls)
++{
++    pthread_mutex_lock(&ls->lock);
++    bool last = --ls->refs == 0;
++    pthread_mutex_unlock(&ls->lock);
++    if (last) {
++        pthread_mutex_destroy(&ls->lock);
++        free(ls);
++    }
++}
++
+ static OSStatus au_get_ary(AudioUnit unit, AudioUnitPropertyID inID, AudioUnitScope inScope, AudioUnitElement inElement, void **data, UInt32 *outDataSize)
+ {
+     OSStatus err;
+@@ -220,24 +260,64 @@
+ static void stop(struct ao *ao)
+ {
+     struct priv *p = ao->priv;
+-    OSStatus err = AudioOutputUnitStop(p->audio_unit);
+-    CHECK_CA_WARN("can't stop audio unit");
++    struct late_stop *ls = p->late;
++
++    if (!ls || RESET_HOLD_SECONDS <= 0) {
++        OSStatus err = AudioOutputUnitStop(p->audio_unit);
++        CHECK_CA_WARN("can't stop audio unit");
++        return;
++    }
++
++    // Not now: once the hold has passed, unless a start came meanwhile.
++    // Until then the unit keeps asking for audio and is given silence.
++    pthread_mutex_lock(&ls->lock);
++    uint64_t gen = ++ls->gen;
++    ls->refs++;
++    pthread_mutex_unlock(&ls->lock);
++
++    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(RESET_HOLD_SECONDS * NSEC_PER_SEC)),
++                   dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
++        pthread_mutex_lock(&ls->lock);
++        if (ls->gen == gen && ls->unit)
++            AudioOutputUnitStop(ls->unit);
++        pthread_mutex_unlock(&ls->lock);
++        late_stop_unref(ls);
++    });
+ }
+ 
+ static void start(struct ao *ao)
+ {
+     struct priv *p = ao->priv;
++    struct late_stop *ls = p->late;
+     AVAudioSession *instance = AVAudioSession.sharedInstance;
+ 
+     p->device_latency = [instance outputLatency];
+ 
++    // A stop still waiting is called off; one being made is waited for.
++    // (Starting a unit that is running does nothing.)
++    if (ls) {
++        pthread_mutex_lock(&ls->lock);
++        ls->gen++;
++    }
+     OSStatus err = AudioOutputUnitStart(p->audio_unit);
++    if (ls)
++        pthread_mutex_unlock(&ls->lock);
+     CHECK_CA_WARN("can't start audio unit");
+ }
+ 
+ static void uninit(struct ao *ao)
+ {
+     struct priv *p = ao->priv;
++    struct late_stop *ls = p->late;
++    if (ls) {
++        // Stops still waiting find nothing left to stop.
++        pthread_mutex_lock(&ls->lock);
++        ls->gen++;
++        ls->unit = NULL;
++        pthread_mutex_unlock(&ls->lock);
++        late_stop_unref(ls);
++        p->late = NULL;
++    }
+     AudioOutputUnitStop(p->audio_unit);
+     AudioUnitUninitialize(p->audio_unit);
+     AudioComponentInstanceDispose(p->audio_unit);
+@@ -250,9 +330,19 @@
+ 
+ static int init(struct ao *ao)
+ {
++    struct priv *p = ao->priv;
++
+     if (!init_audiounit(ao))
+         goto coreaudio_error;
+ 
++    struct late_stop *ls = calloc(1, sizeof(*ls));
++    if (ls) {
++        pthread_mutex_init(&ls->lock, NULL);
++        ls->unit = p->audio_unit;
++        ls->refs = 1;
++    }
++    p->late = ls;
++
+     return CONTROL_OK;
+ 
+ coreaudio_error:

@@ -133,6 +133,18 @@ def _generate_range(
     # Outer prep: hour-snap + extend-back. Only applied when
     # replace_existing=True (otherwise the caller is gap-filling
     # an explicit window and we shouldn't move start_dt).
+    # A back-to-back station is rebuilt in whole days (the generator
+    # widens the window). Widened here first, so the block on the air is
+    # found at the real start and the sequences are checked at the real
+    # end, the midnight: they were checked at the hour asked for, where
+    # both sides were new blocks (review 2026-12-09).
+    if network_type == "standard":
+        from krevon import commercials_mode as _cm
+        if _cm.is_back_to_back(station_conf):
+            from krevon.scheduler_v2.back_to_back import whole_days
+            start_dt, end_dt = whole_days(start_dt, end_dt,
+                                          replace_existing=replace_existing)
+
     if replace_existing:
         start_dt = start_dt.replace(minute=0, second=0, microsecond=0)
         start_dt = _extend_back_to_swallow_in_progress_block(
@@ -160,6 +172,16 @@ def _generate_range(
             _purge_coming_up(station_conf)
         return out
 
+    if network_type == "playlist" and (station_conf.get("playlist_mode") or "") == "radio":
+        # A radio channel (krevon/radio_config.py): songs by the time of
+        # day under radio rotation rules (2026-12-10).
+        from krevon.scheduler_v2.radio_generator import generate_radio_range
+        out = generate_radio_range(station_conf, start_dt, end_dt,
+                                   replace_existing=replace_existing)
+        if replace_existing:
+            _purge_coming_up(station_conf)
+        return out
+
     if network_type == "playlist":
         from krevon.scheduler_v2.playlist_generator import (
             generate_playlist_range,
@@ -167,9 +189,15 @@ def _generate_range(
         # Playlist generator wants the catalog passed explicitly
         # (for bump lookups). Lazy-construct so non-playlist paths
         # don't pay the cost.
+        # Its bumps come from the bumps library, like a scheduled
+        # channel's. A playlist channel is not marked uses_library, so
+        # the catalog read the per-station catalog, which a playlist
+        # channel never has: no bump was ever found, and a channel with
+        # bumps switched on played none (2026-12-11, found on the first
+        # server installed on a Raspberry Pi).
         from krevon.catalog import ShowCatalog
         try:
-            catalog = ShowCatalog(station_conf)
+            catalog = ShowCatalog({**station_conf, "uses_library": True})
         except Exception as e:
             _l.warning(
                 "playlist generate_range: ShowCatalog build failed "

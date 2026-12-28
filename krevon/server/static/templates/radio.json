@@ -1,0 +1,18 @@
+{
+  "station_conf": {
+    "network_name": "Krevon Radio",
+    "channel_number": 50,
+    "network_type": "playlist",
+    "playlist_mode": "radio",
+    "playlist_dir": "/app/media/music",
+    "guide_description": "Songs from your library by the time of day.",
+    "schedule_increment": 60,
+    "radio": {
+      "rotation": {"artist_separation": 8, "song_separation_hours": 6, "album_separation": 3},
+      "dayparts": [
+        {"id": "mornings", "label": "Krevon Mornings", "start": "06:00", "end": "10:00", "rules": {}},
+        {"id": "evenings", "label": "Krevon Evenings", "start": "18:00", "end": "22:00", "rules": {}}
+      ]
+    }
+  }
+}

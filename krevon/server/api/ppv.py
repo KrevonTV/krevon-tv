@@ -6,6 +6,7 @@ from krevon import tmdb_image_cache
 import logging
 import mimetypes
 import os
+import time
 import pathlib
 import sys
 from typing import Any, Dict, List, Optional
@@ -182,6 +183,9 @@ class PPVContent(BaseModel):
     # the spot as you watch (2026-10-10, Hellraiser 4).
     entry_uuid: str | None = None
     genres: List[str] = []  # TMDB genre names for the on-TV genre filter
+    # When the movie came into the library ("YYYY-MM-DD HH:MM:SS", UTC):
+    # the Movies hub's Recently added row (2026-12-12).
+    added_at: str | None = None
 
 
 class PPVContentListResponse(BaseModel):
@@ -504,6 +508,7 @@ def _scan_via_library(station: dict, channel_number: int,
             entry_id=row.get("id"),
             entry_uuid=row.get("uuid"),
             genres=_parse_genres(row.get("genres")),
+            added_at=(str(row.get("created_at")) if row.get("created_at") else None),
         ))
 
     # Rented first, then alphabetical within each group. Keeps the
@@ -708,18 +713,46 @@ async def get_ppv_content(request: Request, channel_number: int, variation: Opti
                     station.get("content_dir") or "", movies)
 
 
+# Where each library movie is, by its file's name without the ending. A
+# page of movies asks for a poster apiece, and each one read the whole
+# movie table to find its movie (2026-12-17: a hundred posters, a hundred
+# readings). Read once now, and again when the library has changed (its
+# file's time) or after five minutes.
+_movie_folders: dict = {"key": None, "at": 0.0, "by_stem": {}}
+_MOVIE_FOLDERS_FOR = 300.0
+
+
+def _movie_folder_by_stem() -> dict:
+    from krevon.library_io import LibraryIO
+    lib = LibraryIO()
+    try:
+        key = os.stat(lib.db_path).st_mtime_ns
+    except (AttributeError, OSError, TypeError):
+        key = None                 # no file to go by: read every time
+    now = time.monotonic()
+    kept = _movie_folders
+    if kept["key"] == key and key is not None and now - kept["at"] < _MOVIE_FOLDERS_FOR:
+        return kept["by_stem"]
+    by_stem: dict = {}
+    for row in lib.list_entries(category="movies"):
+        movie = row.get("realpath") or ""
+        if movie:
+            # The first movie with that name decides.
+            by_stem.setdefault(os.path.splitext(os.path.basename(movie))[0], os.path.dirname(movie))
+    _movie_folders.update(key=key, at=now, by_stem=by_stem)
+    return by_stem
+
+
 def _poster_beside_library_movie(filename: str) -> Optional[str]:
     """The picture `filename` next to the library movie of the same name
     (Alien.jpg belongs to Alien.mkv). The first movie with that name
     decides: no picture beside it means None, without looking further."""
     stem = os.path.splitext(filename)[0]
     try:
-        from krevon.library_io import LibraryIO
-        for row in LibraryIO().list_entries(category="movies"):
-            movie = row.get("realpath") or ""
-            if movie and os.path.splitext(os.path.basename(movie))[0] == stem:
-                picture = os.path.join(os.path.dirname(movie), filename)
-                return picture if os.path.isfile(picture) else None
+        folder = _movie_folder_by_stem().get(stem)
+        if folder:
+            picture = os.path.join(folder, filename)
+            return picture if os.path.isfile(picture) else None
     except Exception as e:
         _log.warning("library lookup for poster %s failed: %s", filename, e)
     return None
@@ -756,8 +789,11 @@ async def get_ppv_image(request: Request, channel_number: int, filename: str):
     if _escapes_folder(filename):
         raise HTTPException(status_code=400, detail="Invalid filename")
 
-    picture = (_poster_beside_library_movie(filename)
-               or _poster_in_content_dir(station, filename))
+    # The library and the disk are read off the event loop: a page asks
+    # for many posters at once.
+    from starlette.concurrency import run_in_threadpool
+    picture = await run_in_threadpool(
+        lambda: _poster_beside_library_movie(filename) or _poster_in_content_dir(station, filename))
     if picture is None:
         raise HTTPException(status_code=404, detail=f"Image '{filename}' not found")
     return FileResponse(
@@ -929,13 +965,27 @@ _PPV_PIN_LIMIT = _AttemptLimiter(
 )
 
 
-def _check_pin_rate_limit(ip: str) -> None:
-    """Raise 429 if this IP is currently locked out."""
+# Callers from outside share one address, so the limit above is one limit
+# for all of them (review 2026-10-03): they share an hourly budget too.
+from krevon.server.api._rate_limit import (  # noqa: E402
+    OUTSIDE as _OUTSIDE, from_outside as _from_outside, outside_pin_budget as _outside_pin_budget)
+
+_PPV_OUTSIDE_PIN_LIMIT = _outside_pin_budget("failed PPV PIN attempt")
+
+
+def _check_pin_rate_limit(ip: str, request=None) -> None:
+    """Raise 429 if this IP is currently locked out (or, for a caller
+    from outside, if the callers from outside have used their hour's
+    wrong tries)."""
     _PPV_PIN_LIMIT.check(ip)
+    if request is not None and _from_outside(request):
+        _PPV_OUTSIDE_PIN_LIMIT.check(_OUTSIDE)
 
 
-def _record_pin_failure(ip: str) -> None:
+def _record_pin_failure(ip: str, request=None) -> None:
     _PPV_PIN_LIMIT.record(ip, ok=False)
+    if request is not None and _from_outside(request):
+        _PPV_OUTSIDE_PIN_LIMIT.record(_OUTSIDE, ok=False)
 
 
 def _client_ip(request: Request) -> str:
@@ -987,7 +1037,17 @@ def ppv_credits_status():
     from krevon.secrets_store import has_ppv_pin
     status = PPVCreditIO().week_status()
     status["pin_configured"] = has_ppv_pin()
+    status["look"] = channel_look(status)
     return status
+
+
+def channel_look(status: dict) -> str:
+    """How channel 3 looks on the TVs and in the app (2026-12-12): "ppv",
+    the rental channel (a slideshow, the week's credits, Rent), while
+    rentals cost credits; "movies", a hub of rows as TV Shows has, when
+    they don't (Server > Features: Pay-Per-View off under Movies). The one
+    place that says which."""
+    return "ppv" if status.get("enabled", True) is not False else "movies"
 
 
 @router.get("/credits/history")
@@ -1110,10 +1170,10 @@ def ppv_credits_verify_pin(body: VerifyPinRequest, request: Request):
     """Does this PIN match the stored one? Rate-limited."""
     from krevon.secrets_store import verify_ppv_pin
     ip = _client_ip(request)
-    _check_pin_rate_limit(ip)
+    _check_pin_rate_limit(ip, request)
     ok = verify_ppv_pin(body.pin)
     if not ok:
-        _record_pin_failure(ip)
+        _record_pin_failure(ip, request)
     return {"valid": bool(ok)}
 
 
@@ -1131,9 +1191,9 @@ def ppv_credits_set_pin(body: SetPinRequest, request: Request):
         # settings, not by whoever reaches the page first.
         require_capability("system.ppv")(request)
     else:
-        _check_pin_rate_limit(ip)
+        _check_pin_rate_limit(ip, request)
         if body.current_pin != stored:
-            _record_pin_failure(ip)
+            _record_pin_failure(ip, request)
             # 403, not 401: a 401 makes the portal sign its user out.
             raise HTTPException(status_code=403, detail="Current PIN is incorrect")
     try:
@@ -1156,9 +1216,9 @@ def ppv_credits_bonus(body: BonusRequest, request: Request):
         raise HTTPException(status_code=400, detail="PIN is not configured. Set a PIN first.")
 
     ip = _client_ip(request)
-    _check_pin_rate_limit(ip)
+    _check_pin_rate_limit(ip, request)
     if not verify_ppv_pin(body.pin):
-        _record_pin_failure(ip)
+        _record_pin_failure(ip, request)
         # 403, not 401: a 401 makes the portal sign its user out.
         raise HTTPException(status_code=403, detail="Incorrect PIN")
 
@@ -1325,6 +1385,12 @@ class PPVMovieEntry(BaseModel):
     # TMDB genres (name strings) for the genre filter. Empty list when
     # not yet backfilled or the title has no TMDB genres.
     genres: List[str] = []
+    # What Movies in a browser lays its hub out from, as GET /ppv/{channel}
+    # gives the TVs (2026-12-16): the watch-progress and My List key, the
+    # wide picture, and when the movie came into the library.
+    entry_uuid: Optional[str] = None
+    backdrop_url: Optional[str] = None
+    added_at: Optional[str] = None
 
 
 class PPVAllMoviesResponse(BaseModel):
@@ -1487,6 +1553,9 @@ def _all_ppv_movies_here():
             rented=(filename in rented_set),
             duration=row.get("duration"),
             genres=_parse_genres(row.get("genres")),
+            entry_uuid=row.get("uuid"),
+            backdrop_url=tmdb_image_cache.local_url_for(row.get("movie_backdrop_path")) or None,
+            added_at=(str(row.get("created_at")) if row.get("created_at") else None),
         ))
 
     return PPVAllMoviesResponse(total=len(all_entries), movies=all_entries)
@@ -1977,6 +2046,7 @@ async def stream_start(body: _StreamStartBody) -> Dict[str, Any]:
     token = mint_token(filename)
     tid = _token_id(token)
     bc_cfg = _broadcaster_config()
+    pref_audio, pref_subs = _movie_languages(realpath)
     try:
         sess = web_hls.get_registry().start(
             token_id=tid,
@@ -1984,6 +2054,8 @@ async def stream_start(body: _StreamStartBody) -> Dict[str, Any]:
             source_realpath=realpath,
             duration_seconds=duration_seconds,
             broadcaster_config=bc_cfg,
+            preferred_audio_lang=pref_audio,
+            preferred_subtitle_lang=pref_subs,
         )
     except Exception as e:  # noqa: BLE001
         raise HTTPException(
@@ -2017,6 +2089,20 @@ async def stream_start(body: _StreamStartBody) -> Dict[str, Any]:
                             if sess.default_quality else None),
         "expires_at":  None,
     }
+
+
+def _movie_languages(realpath: str) -> tuple:
+    """The sound and subtitle language set for this movie in the library
+    (its edit window; (None, None) when none is set or it isn't found).
+    A rented movie's browser stream started on the file's first sound
+    track whatever was set; a show's episodes already followed theirs."""
+    try:
+        from krevon.library_io import LibraryIO
+        io = LibraryIO()
+        return (io.get_preferred_audio_lang(realpath),
+                io.get_preferred_subtitle_lang(realpath))
+    except Exception:  # noqa: BLE001 (never a reason not to play)
+        return (None, None)
 
 
 def _authorize_stream_token(token: str) -> tuple:

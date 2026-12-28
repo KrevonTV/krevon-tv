@@ -15,30 +15,37 @@
   <div class="backdrop" id="backdrop"></div>
 
   <section class="layout">
-    <nav class="rail">
-      <header class="rail-brand">
-        <span class="rail-mark">▶</span>
-        <span class="rail-title">PPV</span>
-      </header>
-
-      <div class="rail-position">
-        <span class="rail-count" id="railCount">1 / 1</span>
-        <span class="rail-genre" id="railGenre">All Genres</span>
+    <!-- One slim bar, as TV Shows and Music have (2026-12-12). Left: the
+         channel's name, where in the list and which genre, the week's
+         credits. Right: Search, who it is for, the time. (It was a column
+         down the left with the remote's keys spelled out; then, for a
+         morning, a bar with everything but the name at the right.) -->
+    <header class="topbar">
+      <span class="topbar-name">PPV</span>
+      <span class="topbar-where"><span id="railCount">1 / 1</span><i>·</i><span id="railGenre">All Genres</span></span>
+      <div class="wallet-pill" id="walletPill">
+        <i class="wallet-dot"></i>
+        <span class="wallet-count" id="walletCount">– / –</span>
+        <span class="wallet-label">Credits</span>
       </div>
+      <div class="wallet" id="wallet">
+        <!-- Search: Play/Pause opens it from any genre (or a click here). -->
+        <div class="search-pill" id="searchPill" role="button">
+          <b class="search-pill-key">▶❚❚</b>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"/><path d="M15.5 15.5 21 21"/></svg>
+          Search
+        </div>
+        <span class="topbar-clock" id="clock">--:--</span>
+      </div>
+    </header>
 
-      <ul class="rail-keys">
-        <li><b>◀</b> Previous</li>
-        <li><b>▶</b> Next</li>
-        <li><b>●</b> Select</li>
-        <li><b>▲▼</b> Genre</li>
-        <li><b>◀◀</b> Prev letter</li>
-        <li><b>▶▶</b> Next letter</li>
-      </ul>
-    </nav>
-
+    <!-- The movie's poster, with the one before and the one after beside
+         it: Left and Right explain themselves. -->
     <figure class="poster-well">
+      <img class="poster-side" id="posterPrev" alt="">
       <img class="poster" id="poster" alt="">
       <figcaption class="poster-missing" id="posterMissing">No preview available</figcaption>
+      <img class="poster-side" id="posterNext" alt="">
     </figure>
 
     <article class="banner">
@@ -47,21 +54,6 @@
       <p class="banner-plot" id="bannerPlot"></p>
     </article>
   </section>
-
-  <aside class="wallet" id="wallet">
-    <!-- Search: Play/Pause opens it from any genre (or a click here). -->
-    <div class="search-pill" id="searchPill" role="button">
-      <b class="search-pill-key">▶❚❚</b>
-      <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"/><path d="M15.5 15.5 21 21"/></svg>
-      Search
-    </div>
-    <div class="wallet-pill" id="walletPill">
-      <i class="wallet-dot"></i>
-      <span class="wallet-label">Credits</span>
-      <span class="wallet-count" id="walletCount">– / –</span>
-    </div>
-    <div class="wallet-reset" id="walletReset"></div>
-  </aside>
 
   <div class="owned-tag" id="ownedTag">Rented — free replay</div>
 
@@ -81,12 +73,13 @@
         <div class="sheet-actions">
           <div class="sheet-btn sheet-btn-main is-focus" id="btnPlay">▶ Rent — 1 credit</div>
           <div class="sheet-btn" id="btnRestart" hidden>↺ Start over</div>
+          <div class="sheet-btn" id="btnList" hidden>＋ My List</div>
           <div class="sheet-btn" id="btnCancel">Cancel</div>
         </div>
         <div class="sheet-keys">
           <span><b>◀ ▶</b> switch</span>
-          <span><b>●</b> confirm</span>
-          <span><b>⬅</b> close</span>
+          <span><b>OK</b> confirm</span>
+          <span><b>Back</b> close</span>
         </div>
       </div>
     </div>
@@ -114,6 +107,7 @@
 <script src="../krevon_client.js"></script>
 <script src="../common.js"></script>
 <script src="../krevon_keyboard.js"></script>
-<script src="ppv.js?v=20261207a"></script>
+<script src="../profile_picker.js"></script>
+<script src="ppv.js?v=lists1"></script>
 </body>
 </html>

@@ -2772,6 +2772,7 @@ def generate_range_v2(
                         end_dt=end_dt,
                         in_flight_picks=override_picks_in_flight,
                         prog_io=prog_io,
+                        head_is_authored=_cold_span_override is None,
                     )
                     decisions_written += _bf["decisions"]
                     slots_generated += _bf["slots"]
@@ -3191,6 +3192,7 @@ def _persist_span_with_boundary_fill(
     end_dt: datetime.datetime,
     in_flight_picks: dict,
     prog_io,
+    head_is_authored: bool = True,
 ) -> dict:
     """Fill an authored tag span with successive boundary-rounded
     SINGLE-FEATURE blocks (LOCKED 2026-05-18 — supersedes the
@@ -3234,7 +3236,12 @@ def _persist_span_with_boundary_fill(
         #     increment multiple), so this is always true here.
         #   * a feature/movie (block > one increment) may only start
         #     on the HOUR (minute 0).
-        if dt == span_start_dt:
+        #   * a span picked up part-way (the window opened inside it,
+        #     `head_is_authored` False): where it is picked up is not
+        #     where the user placed it, so the hour rule holds there
+        #     too. A movie began at :30 when a rebuild started in the
+        #     middle of a marathon (review 2026-10-03, S6).
+        if head_is_authored and dt == span_start_dt:
             return True
         if blk_seconds <= increment_seconds:
             return True
@@ -3372,27 +3379,41 @@ def _persist_span_with_boundary_fill(
             bridge_end = span_end_dt
             bridge_secs = remaining
 
+        # The fallback is asked again from where it stopped until the
+        # bridge is full: half the time it answers with ONE item (its
+        # single mode), and the rest of a long bridge went off the air
+        # with a pool full of things to play (review 2026-10-03, S8).
         resume = None
-        try:
-            resume = _phase6a_try_fill_gap_with_fallback(
-                cur=cur,
-                station_name=station_name,
-                station_conf=station_conf,
-                server_conf=server_conf,
-                slot_dt=fill,
-                end_dt_window=end_dt,
-                slot_seconds=increment_seconds,
-                catalog=catalog,
-                in_flight_picks=in_flight_picks,
-                prog_io=prog_io,
-                explicit_gap_end=bridge_end,
-            )
-        except Exception as exc:
-            import logging as _lm
-            _lm.getLogger("krevon.scheduler_v2").warning(
-                "span-fill fallback bridge failed at %s: %s", fill, exc,
-            )
-            resume = None
+        bridge_cursor = fill
+        for _ in range(_BRIDGE_FILL_MAX_ASKS):
+            if bridge_cursor >= bridge_end:
+                break
+            step = None
+            try:
+                step = _phase6a_try_fill_gap_with_fallback(
+                    cur=cur,
+                    station_name=station_name,
+                    station_conf=station_conf,
+                    server_conf=server_conf,
+                    slot_dt=bridge_cursor,
+                    end_dt_window=end_dt,
+                    slot_seconds=increment_seconds,
+                    catalog=catalog,
+                    in_flight_picks=in_flight_picks,
+                    prog_io=prog_io,
+                    explicit_gap_end=bridge_end,
+                )
+            except Exception as exc:
+                import logging as _lm
+                _lm.getLogger("krevon.scheduler_v2").warning(
+                    "span-fill fallback bridge failed at %s: %s",
+                    bridge_cursor, exc,
+                )
+                step = None
+            if step is None or step <= bridge_cursor:
+                break
+            bridge_cursor = min(step, bridge_end)
+            resume = bridge_cursor
 
         if resume is None or resume <= fill:
             _persist_offair_block(
@@ -4711,6 +4732,11 @@ def _phase6a_persist_fallback_block(
     )
 
 
+# How often a span's bridge asks the fallback again (each ask fills at
+# least one cell; a day of half hours is 48).
+_BRIDGE_FILL_MAX_ASKS = 96
+
+
 def _phase6a_try_fill_gap_with_fallback(
     *,
     cur,
@@ -5670,6 +5696,37 @@ def _folder_tail(*, station_name, rule, before_dt):
         return None
 
 
+# Shows' episode lists for the shuffle pickers, kept a minute: a run picks
+# dozens of episodes of the same shows in one pass, and each pick read
+# the whole show from the library again (review 2026-12-09).
+_SHOW_POOL_SECONDS = 60.0
+_show_pools: dict = {}
+
+
+def _show_pool(tags) -> list:
+    """(realpath, title, duration) of every episode of these shows."""
+    import time as _time
+    from krevon.db_util import connect_db as _cdb
+    from krevon.station_manager import StationManager as _SM
+    db = _SM().server_conf["db_path"]
+    tags = tuple(tags)
+    key = (db, tags)
+    now = _time.monotonic()
+    hit = _show_pools.get(key)
+    if hit and now - hit[0] < _SHOW_POOL_SECONDS:
+        return hit[1]
+    marks = ",".join("?" for _ in tags)
+    with _cdb(db) as con:
+        rows = con.execute(
+            f"SELECT realpath, title, duration FROM library_entries "
+            f"WHERE category = 'shows' AND derived_tag IN ({marks}) "
+            f"AND realpath IS NOT NULL AND realpath != ''", tags).fetchall()
+    if len(_show_pools) > 256:
+        _show_pools.clear()
+    _show_pools[key] = (now, rows)
+    return rows
+
+
 def _pick_folder_content(*, rule, station_name, recent, rule_seq_cursors,
                          slot_dt, tail_before_dt, station_conf,
                          authored_seconds, envelope_seconds):
@@ -5693,14 +5750,7 @@ def _pick_folder_content(*, rule, station_name, recent, rule_seq_cursors,
     cursors = rule_seq_cursors if rule_seq_cursors is not None else {}
 
     if mode not in ("rotate", "one_at_a_time"):
-        from krevon.db_util import connect_db as _cdb
-        from krevon.station_manager import StationManager as _SM
-        marks = ",".join("?" for _ in shows)
-        with _cdb(_SM().server_conf["db_path"]) as con:
-            pool = con.execute(
-                f"SELECT realpath, title, duration FROM library_entries "
-                f"WHERE category = 'shows' AND derived_tag IN ({marks}) "
-                f"AND realpath IS NOT NULL AND realpath != ''", shows).fetchall()
+        pool = _show_pool(shows)
         if not pool:
             return None, None
         if envelope_seconds:
@@ -5711,6 +5761,10 @@ def _pick_folder_content(*, rule, station_name, recent, rule_seq_cursors,
         stale = [r for r in pool if r[0] in (recent or {})]
         rng.shuffle(fresh)
         rng.shuffle(stale)
+        # Aired ones longest ago first (review 2026-12-09): shuffled at
+        # random, the one just aired could come straight back once every
+        # episode had aired inside the window (a back-to-back run's normal).
+        stale.sort(key=lambda r: str((recent or {}).get(r[0]) or ""))
         rp, title, dur = (fresh + stale)[0]
         return SimpleNamespace(path=rp, realpath=rp, title=title or rp,
                                duration=float(dur or 0)), None
@@ -5841,20 +5895,7 @@ def _pick_show_rule_content(
     # shuffle (or the owning rule vanished — degrade to shuffle so the
     # slot still airs the right SHOW rather than going off-air)
     import random as _random
-    from krevon.station_manager import StationManager
-    from krevon.db_util import connect_db as _connect_db
-    with _connect_db(StationManager().server_conf["db_path"]) as lconn:
-        lcur = lconn.cursor()
-        lcur.execute(
-            """
-            SELECT realpath, title, duration FROM library_entries
-             WHERE category = 'shows' AND derived_tag = ?
-               AND realpath IS NOT NULL AND realpath != ''
-            """,
-            (source_ref,),
-        )
-        pool = lcur.fetchall()
-        lcur.close()
+    pool = _show_pool([source_ref])
     if not pool:
         return None, None
     # Fit-first (2026-09-26): when an authored boundary caps this
@@ -5879,6 +5920,8 @@ def _pick_show_rule_content(
     stale = [r for r in pool if r[0] in recent]
     rng.shuffle(fresh)
     rng.shuffle(stale)
+    # Aired ones longest ago first (review 2026-12-09), as above.
+    stale.sort(key=lambda r: str(recent.get(r[0]) or ""))
     ordered = fresh + stale
     if station_conf is not None and authored_seconds:
         from krevon.scheduler_v2.sizing import decide_sizing, stack_cap_for

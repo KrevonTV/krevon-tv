@@ -39,7 +39,7 @@
         }
         .v2-protections {
             display: grid;
-            grid-template-columns: repeat(auto-fill, minmax(360px, 1fr));
+            grid-template-columns: repeat(auto-fill, minmax(min(360px, 100%), 1fr));
             gap: 0.7em;
         }
         .v2-protection-card {
@@ -111,7 +111,7 @@
     </style>
 </head>
 <body>
-    <script src="common.js?v=portal81"></script>
+    <script src="common.js?v=portal102"></script>
     <script src="krevon_client.js"></script>
     <script>
         async function pageBoot() {

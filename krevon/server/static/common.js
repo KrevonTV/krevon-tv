@@ -8,7 +8,7 @@
 // portal's design system), which this file appends once if the page did
 // not link it itself. PORTAL_ASSET_VERSION is the cache-buster on both;
 // bump it whenever theme CSS changes in a way users must see at once.
-const PORTAL_ASSET_VERSION = 'portal81';
+const PORTAL_ASSET_VERSION = 'portal102';
 window.PORTAL_ASSET_VERSION = PORTAL_ASSET_VERSION;
 
 function _themeSheetHref(name) {
@@ -33,6 +33,95 @@ function _ensurePortalThemeLoaded() {
 // paints with the portal styles in its first frame.
 _ensurePortalThemeLoaded();
 
+// The two sides of the server (2026-12-13): WATCH, what a person opens to
+// watch and listen; ADMIN, what looks after the server. Each has its own
+// menu. The server decides who opens what from krevon/sides.py; this list
+// only chooses which menu a page wears, and a test keeps the two in step.
+// A TV box's own small portal has one menu, as it always had ('box').
+const WATCH_PAGES = [
+    '/', '/livetv', '/remote',
+    '/static/index.html', '/static/about.html',
+    '/static/guide.html', '/static/guide_frame.html',
+    '/static/livetv.html', '/static/remote.html',
+    '/static/tv_shows.html', '/static/show.html',
+    '/static/movies.html', '/static/ppv_movies.html',
+    '/static/music.html', '/static/music_artist.html',
+    '/static/games.html', '/static/game_system_detail.html',
+    '/static/tv_shows_tv.html', '/static/show_tv.html', '/static/movies_tv.html',
+];
+// Pages that are both: movies, music and games are watched on Watch and
+// looked after on Admin, from the same page. Which one it is follows
+// where the person is: Admin's menu opens them with ?side=admin, Watch's
+// without, and the choice is remembered for the links inside the page
+// (an artist, a game system, the PPV and Movies tabs). On Watch nobody
+// sees the tools, whoever is signed in (2026-12-13: an admin on Watch
+// saw them, and Admin's menu had no way to them).
+const MIXED_PAGES = [
+    '/static/movies.html', '/static/ppv_movies.html',
+    '/static/music.html', '/static/music_artist.html',
+    '/static/games.html', '/static/game_system_detail.html',
+];
+function _rememberedSide() {
+    try { return sessionStorage.getItem('krevon-side') || ''; } catch (_) { return ''; }
+}
+function _rememberSide(side) {
+    try { sessionStorage.setItem('krevon-side', side); } catch (_) { /* private mode */ }
+}
+// Whether the person looks after any part of the server, known before
+// /auth/me has answered on this page (kept from the page before).
+function _managesKnown() {
+    const user = _krevonUserCache || window.krevonUser;
+    if (user) return userManages(user);
+    try { return sessionStorage.getItem('krevon-manages') === '1'; } catch (_) { return false; }
+}
+// Pages that are neither side's: they wear the menu of the side the
+// person came from, so opening one from Admin doesn't land them in Watch.
+const EITHER_SIDE_PAGES = ['/static/about.html'];
+function pageSide() {
+    let role = window.krevonRole || '';
+    if (!role) { try { role = sessionStorage.getItem('krevon-server-role') || ''; } catch (_) {} }
+    if (String(role).toLowerCase() === 'player') return 'box';
+    const path = location.pathname;
+    if (MIXED_PAGES.includes(path) || EITHER_SIDE_PAGES.includes(path)) {
+        let asked = '';
+        try { asked = new URLSearchParams(location.search).get('side') || ''; } catch (_) {}
+        if (asked === 'admin' || asked === 'watch') _rememberSide(asked);
+        // Admin's version is only for someone who looks after the server.
+        return (_rememberedSide() === 'admin' && _managesKnown()) ? 'admin' : 'watch';
+    }
+    const side = WATCH_PAGES.includes(path) ? 'watch' : 'admin';
+    _rememberSide(side);
+    return side;
+}
+// The page's side once what it follows is known: who is signed in (Admin's
+// version of a mixed page is only for someone who looks after the server)
+// and whether this is a TV box's own portal. pageSide() answers at once
+// from what the page before left behind, and is put right when the
+// answers come; a page that draws a different page for each side (Music,
+// 2026-12-16) waits for this instead. Opened straight from a link, Admin's
+// Music drew Watch's Music under Admin's menu.
+async function settleSide() {
+    try { await fetchCurrentUser(); } catch (_) { /* nobody signed in: pageSide says Watch */ }
+    let role = window.krevonRole || '';
+    if (!role) { try { role = sessionStorage.getItem('krevon-server-role') || ''; } catch (_) {} }
+    if (!role) {
+        try {
+            const info = await window.krevonApi.get('stations/server-info');
+            role = (info && info.role) || 'standalone';
+            window.krevonRole = role;
+            try { sessionStorage.setItem('krevon-server-role', role); } catch (_) { /* private mode */ }
+        } catch (_) { /* the server didn't say: as pageSide has it */ }
+    }
+    return pageSide();
+}
+// A person who looks after any part of the server (the server says the
+// same in /auth/me; this is for the menu before that answer is in).
+function userManages(user) {
+    if (!user) return false;
+    if (user.role === 'admin') return true;
+    return (user.capabilities || []).some(c => c.startsWith('library.') || c.startsWith('system.'));
+}
+
 // Layout components
 //
 // createMainMenu() now renders the v2 sidebar shell. Old horizontal
@@ -40,11 +129,30 @@ _ensurePortalThemeLoaded();
 // Sidebar groups: Media / Manage / System.
 // The Remote row only appears on a box that has a player attached; on
 // the server, or when the player does not answer, it is left out.
-async function _remoteNavRow() {
+//
+// Every page waited for that answer before it drew its menu, and so
+// before it drew anything (2026-12-17). The answer the page before had is
+// used at once, and asked for again behind the page for the next one; only
+// the first page of a visit waits.
+const REMOTE_KEPT = 'krevon-remote-attached';
+async function _askRemoteAttached() {
     let attached = false;
     try {
         attached = !!(await window.krevonApi.get('player/status/queue_connected')).queue_connected;
     } catch (_) { /* no player here */ }
+    try { sessionStorage.setItem(REMOTE_KEPT, attached ? '1' : '0'); } catch (_) { /* private mode */ }
+    return attached;
+}
+async function _remoteNavRow() {
+    let kept = null;
+    try { kept = sessionStorage.getItem(REMOTE_KEPT); } catch (_) { /* private mode */ }
+    let attached;
+    if (kept === '1' || kept === '0') {
+        attached = kept === '1';
+        _askRemoteAttached();
+    } else {
+        attached = await _askRemoteAttached();
+    }
     return attached
         ? `<a class="nav-link" href="/static/remote.html" data-nav="remote" data-cap="watch.remote"><span class="ico">⌘</span><span>Remote</span></a>`
         : '';
@@ -78,7 +186,24 @@ async function createMainMenu() {
                         title="Collapse sidebar">≡</button>
             </div>
 
-            <div class="nav-group">
+            <!-- Admin's own home. (The way between Watch and Admin is in
+                 the account menu at the foot of this menu.) -->
+            <div class="nav-group krevon-side-admin krevon-split-only">
+                <a class="nav-link" href="/admin" data-nav="admin-home"><span class="ico">⌂</span><span>Overview</span></a>
+            </div>
+
+            <!-- Admin's media: the same headings Watch has, leading to
+                 where each is looked after (editing, prices, credits,
+                 uploads). Watch's own rows show none of that. -->
+            <div class="nav-group krevon-master-only krevon-side-admin krevon-split-only">
+                <div class="nav-label">Media</div>
+                <a class="nav-link" href="/static/tv_shows_admin.html" data-nav="tv-shows" data-feature="tvshows" data-cap="library.browse"><span class="ico">▷</span><span>TV Shows</span></a>
+                <a class="nav-link" href="/static/ppv_movies.html?side=admin" data-nav="movies" data-cap="library.browse"><span class="ico">⚏</span><span>Movies</span></a>
+                <a class="nav-link" href="/static/music.html?side=admin" data-nav="music" data-feature="music" data-cap="library.browse"><span class="ico">♪</span><span>Music</span></a>
+                <a class="nav-link" href="/static/games.html?side=admin" data-nav="games" data-feature="games" data-cap="library.browse"><span class="ico">◉</span><span>Games</span></a>
+            </div>
+
+            <div class="nav-group krevon-side-watch">
                 <div class="nav-label">Watch</div>
                 <a class="nav-link" href="/" data-nav="home"><span class="ico">⌂</span><span>Home</span></a>
                 <a class="nav-link" href="/static/guide.html" data-nav="guide"><span class="ico">▤</span><span>Guide</span></a>
@@ -99,7 +224,7 @@ async function createMainMenu() {
                 ${remoteItem}
             </div>
 
-            <div class="nav-group krevon-master-only">
+            <div class="nav-group krevon-master-only krevon-side-admin">
                 <div class="nav-label">Manage</div>
                 <a class="nav-link krevon-master-only" href="/static/stations.html" data-nav="stations" data-cap="library.stations.view"><span class="ico">▦</span><span>Stations</span></a>
                 <!-- Schedule cluster — only the top-level Schedule
@@ -120,9 +245,12 @@ async function createMainMenu() {
                      carries a p-subnav tab strip and _NAV_PARENT_OF
                      maps their data-nav keys back here. -->
                 <a class="nav-link krevon-master-only" href="/static/genres.html" data-nav="curation" data-cap="library.genres"><span class="ico">⚐</span><span>Curation</span></a>
+                <!-- The printable guide was a button on Watch's Guide page;
+                     Watch shows no tools now, so it has a row here. -->
+                <a class="nav-link krevon-master-only krevon-split-only" href="/static/program_guide.html" data-nav="program-guide" data-cap="system.exports"><span class="ico">⎙</span><span>Program Guide</span></a>
             </div>
 
-            <div class="nav-group">
+            <div class="nav-group krevon-side-admin">
                 <div class="nav-label">System</div>
                 <!-- Library Admin cluster — Library / Convert / Commercials
                      share one sidebar row (Commercials folded in
@@ -142,7 +270,7 @@ async function createMainMenu() {
                      (consolidation 2026-06-11). The Users tab inside the
                      strip keeps its krevon-admin-only gating. The printable
                      guide is not in the sidebar: it is a master-only
-                     "Print guide" button on the Guide page. -->
+                     "Program Guide" button on the Guide page. -->
                 <a class="nav-link krevon-master-only" href="/static/clients.html" data-nav="server" data-cap="system.clients"><span class="ico">▥</span><span>Server</span></a>
                 <!-- Player-only: link to portal-styled controllers
                      page. Page is served from master like every other
@@ -156,9 +284,29 @@ async function createMainMenu() {
                         onclick="window.krevonCommon.openSyncModal(event); return false;"><span class="ico">⟲</span><span>Sync</span></button>
             </div>
 
-            <div class="nav-group">
-                <button class="nav-link" type="button" id="krevon-auth-row" style="display:none"
-                        onclick="window.krevonCommon.logout(); return false;"><span class="ico">⇥</span><span id="krevon-auth-label">Sign out</span></button>
+            <!-- Who is signed in (2026-12-13): their initial in their
+                 colour (a photo later), their name and tier. Pressing it
+                 opens what belongs to the person: the way between Watch
+                 and Admin, for whoever looks after some part of the
+                 server, and signing out. Filled by applyUserToNav. -->
+            <div class="nav-group p-account" id="krevon-account" style="display:none">
+                <div class="p-account-menu" id="krevon-account-menu" role="menu" hidden>
+                    <a class="nav-link krevon-split-only" role="menuitem" id="krevon-account-switch" href="/admin" style="display:none"><span class="ico">⚙</span><span id="krevon-account-switch-label">Admin</span></a>
+                    <button class="nav-link" type="button" role="menuitem" id="krevon-account-photo"
+                            onclick="window.krevonCommon.choosePhoto(event)"><span class="ico">◍</span><span id="krevon-account-photo-label">Add a photo</span></button>
+                    <button class="nav-link" type="button" role="menuitem" id="krevon-account-photo-remove" style="display:none"
+                            onclick="window.krevonCommon.removePhoto(event)"><span class="ico">✕</span><span>Remove photo</span></button>
+                    <input type="file" id="krevon-account-photo-file" accept="image/*" hidden>
+                    <a class="nav-link" role="menuitem" href="/static/about.html"><span class="ico">ⓘ</span><span>About Krevon</span></a>
+                    <button class="nav-link" type="button" role="menuitem" id="krevon-account-out"
+                            onclick="window.krevonCommon.logout(); return false;"><span class="ico">⇥</span><span>Sign out</span></button>
+                </div>
+                <button class="nav-link p-account-btn" type="button" id="krevon-account-btn"
+                        aria-haspopup="menu" aria-expanded="false"
+                        onclick="window.krevonCommon.toggleAccountMenu(event)">
+                    <span class="p-account-dot" id="krevon-account-dot" aria-hidden="true"></span>
+                    <span class="p-account-text"><span id="krevon-account-name"></span><span class="p-account-tier" id="krevon-account-tier"></span></span>
+                </button>
             </div>
 
             <div class="footer">
@@ -215,9 +363,9 @@ const _NAV_PARENT_OF = {
     'api-keys': 'server',
     'backups':  'server',
     'logs':     'server',
-    // The printable guide is reached from the Guide page's button, so
+    // The Program Guide is reached from the Guide page's button, so
     // it highlights Guide.
-    'tvguide': 'guide',
+    'program_guide': 'program-guide',
     // Music Videos management is a tab inside the Music section.
     'music-videos': 'music',
     // PPV is a tab on the Movies page (2026-06-11).
@@ -232,7 +380,8 @@ function highlightActiveNav() {
     let key = explicit;
     if (!key) {
         const path = location.pathname;
-        if (path === '/' || path.endsWith('/index.html')) key = 'home';
+        if (path === '/admin') key = 'admin-home';
+        else if (path === '/' || path.endsWith('/index.html')) key = 'home';
         else {
             const m = path.match(/\/static\/([^./?#]+)/);
             if (m) key = m[1].replace(/_/g, '-');
@@ -309,6 +458,10 @@ function _updateSidebarFooter(info) {
     const role = (info && info.role) || 'standalone';
     const name = (info && info.bonjour_name) || (role === 'master' ? 'Server' : role === 'player' ? 'Player' : 'Krevon');
     label.textContent = name;
+    // Signed in, the account block at the foot of the menu says which
+    // server this is; this block is then not shown (portal.css).
+    window.krevonServerName = name;
+    try { _drawAccountLine(); } catch (_) { /* no account block on this page */ }
     if (role === 'master')      sub.textContent = 'Server · serving';
     else if (role === 'player') sub.textContent = 'Player · synced';
     else                        sub.textContent = 'Standalone';
@@ -340,6 +493,12 @@ function _applyLegacyGridGate(attempt = 0) {
 }
 
 async function createPageLayout(title, content) {
+    // Which menu this page wears. Watch has no fleet strip, no library
+    // badge and no update notice: those are Admin's.
+    const side = pageSide();
+    const adminFrame = side !== 'watch';
+    // The body says the side too, for anything a page puts outside its frame.
+    try { document.body.setAttribute('data-krevon-side', side); } catch (_) {}
     setTimeout(() => _applyLegacyGridGate(), 0);
     const menu = await createMainMenu();
     // Every page that uses createPageLayout also gets the shared
@@ -381,7 +540,7 @@ async function createPageLayout(title, content) {
     // ambiguous renames for manual review. The reconcile UI itself
     // is an inline section on the Library page. Fail-soft: endpoint
     // may not exist on older deployments.
-    setTimeout(async () => {
+    if (adminFrame) setTimeout(async () => {
         try {
             const r = await fetch('/library/reconcile/pending');
             if (!r.ok) return;
@@ -396,7 +555,7 @@ async function createPageLayout(title, content) {
     // A newer Krevon for this server (2026-11-30): admins see a banner on
     // every page until the server runs it, or until they hide it for that
     // version. Servers never update themselves.
-    setTimeout(_showServerUpdateBanner, 0);
+    if (adminFrame) setTimeout(_showServerUpdateBanner, 0);
     // v2 sidebar shell. The page-title <h1> + breadcrumb live inside
     // the new layout so unconverted pages don't have to think about
     // it. Pages with their own custom shell can pass an empty title;
@@ -406,7 +565,7 @@ async function createPageLayout(title, content) {
         ? `<div class="p-breadcrumb"><span class="current">${escapeHtml(title)}</span></div>`
         : '';
     return `
-        <div class="app-shell">
+        <div class="app-shell" data-side="${side}">
             ${menu}
             <!-- Mobile drawer backdrop. Invisible by default; shown
                  (and made click-to-close) by portal.css's
@@ -433,13 +592,13 @@ async function createPageLayout(title, content) {
                     ${content}
                 </div>
             </main>
-            <footer class="p-pulse-strip" id="pulse-strip">
+            ${adminFrame ? `<footer class="p-pulse-strip" id="pulse-strip">
                 <span class="p-pulse-label">Fleet pulse</span>
                 <span class="p-pulse-spacer" id="pulse-hosts">
                     <span class="p-pulse-host" style="opacity:0.5;">…</span>
                 </span>
                 <a class="p-pulse-link" href="/static/clients.html">Health details →</a>
-            </footer>
+            </footer>` : ''}
         </div>
         ${sync}
         ${cleanBackups}
@@ -708,6 +867,13 @@ async function applyHeadlessNavTweaks() {
         // otherwise miss late-rendered content.
         const role = (info && info.role) || 'standalone';
         document.body.classList.add(`krevon-role-${role}`);
+        // The side was chosen before the role was known on a first visit:
+        // a TV box wears one menu.
+        const shell = document.querySelector('.app-shell');
+        if (shell && role === 'player') {
+            shell.setAttribute('data-side', 'box');
+            document.body.setAttribute('data-krevon-side', 'box');
+        }
         // Show items marked .krevon-player-only only when this box is
         // running as role=player. They're inline-styled display:none
         // by default so non-player boxes never see them.
@@ -775,6 +941,11 @@ function _applyFeatureNavHiding(features) {
     // p-subnav tabs gate the same way (e.g. the PPV tab on Movies).
     // Sections of a page tagged data-feature (the Home page's game rentals)
     // go the same way.
+    // Adult channels switched off: their page's links go (they are also
+    // hidden by permission, so they are only ever hidden here, never shown).
+    if (features && features.adult !== true) {
+        document.querySelectorAll('a[href="/static/adult.html"]').forEach(el => { el.style.display = 'none'; });
+    }
     document.querySelectorAll('.nav-link[data-feature], .p-subnav-link[data-feature], .p-rail-section[data-feature]').forEach(el => {
         const name = el.getAttribute('data-feature');
         if (features && features[name] === false) {
@@ -790,11 +961,32 @@ function _applyFeatureNavHiding(features) {
     // library Movies page) so the row stays visible (we always have Movies) but
     // never lands on a disabled tab. The PPV subnav tab itself is hidden by the
     // data-feature loop above, so the cluster stays coherent. (2026-06-29.)
-    const moviesLink = document.querySelector('.nav-link[data-nav="movies"]');
-    if (moviesLink && features) {
-        moviesLink.setAttribute('href',
-            features.ppv === false ? '/static/movies.html' : '/static/ppv_movies.html');
+    // (Both Movies rows: Watch's, and Admin's, which opens the page as
+    // Admin's with ?side=admin.)
+    // Watch's row is the Movies hub whichever way PPV is (movies.html,
+    // 2026-12-16: renting is in the hub). A TV box's own portal has no
+    // hub and keeps the two pages.
+    if (features) {
+        const box = pageSide() === 'box';
+        document.querySelectorAll('.nav-link[data-nav="movies"]').forEach(link => {
+            const page = features.ppv === false ? '/static/movies.html' : '/static/ppv_movies.html';
+            const admins = (link.getAttribute('href') || '').includes('side=admin');
+            link.setAttribute('href', admins ? page + '?side=admin' : (box ? page : '/static/movies.html'));
+        });
     }
+    window.krevonFeaturesSeen = features || null;
+    _oneMoviesPageOnWatch();
+}
+
+// On Watch, Movies is one place: the Movies hub (movies.html), which rents
+// where the household has PPV on and plays where it doesn't (2026-12-16;
+// it was the rental page with PPV on). The rental page and the tabs
+// between the two are Admin's; someone on Watch who lands on the rental
+// page (an old link) is taken to the hub. Runs when the switches are
+// known and again when the person is, whichever comes second.
+function _oneMoviesPageOnWatch() {
+    if (!window.krevonFeaturesSeen || pageSide() !== 'watch') return;
+    if (location.pathname === '/static/ppv_movies.html') location.replace('/static/movies.html');
 }
 
 // Wiring is idempotent: if the page has already been wired, we no-op.
@@ -1423,6 +1615,12 @@ window.krevonCommon = {
     initTheme,
     createMainMenu,
     createPageLayout,
+    pageSide,
+    settleSide,
+    userManages,
+    toggleAccountMenu,
+    choosePhoto,
+    removePhoto,
     highlightActiveNav,
     toggleSidebar,
     toggleMobileNav,
@@ -1468,7 +1666,10 @@ async function fetchCurrentUser() {
             if (!r.ok) return null;
             const j = await r.json();
             _krevonUserCache = j.user || null;
+            if (_krevonUserCache && j.colour) _krevonUserCache.colour = j.colour;
+            if (_krevonUserCache) _krevonUserCache.photo = j.photo || '';
             window.krevonUser = _krevonUserCache;
+            window.krevonPublic = !!j.public;
             return _krevonUserCache;
         } catch (_) { return null; }
         finally { _krevonUserPromise = null; }
@@ -1540,22 +1741,292 @@ function applyUserToNav(user) {
             el.style.display = 'none';
         }
     });
-    const row = document.getElementById('krevon-auth-row');
-    const lbl = document.getElementById('krevon-auth-label');
-    if (row && lbl) {
+    // A watcher only watches: on Watch's pages the tools for looking
+    // after things (edit buttons, price and credit settings, Manage tabs)
+    // are not shown to one. The server refuses them whatever a page
+    // shows (krevon/sides.py); this keeps the page honest about it.
+    document.body.classList.toggle('krevon-tier-watcher', !!user && user.role === 'watcher');
+    // Remembered for the next page, which chooses its side before it
+    // knows who is signed in; and this page's side put right if it was
+    // chosen before that was known.
+    try { sessionStorage.setItem('krevon-manages', userManages(user) ? '1' : '0'); } catch (_) {}
+    const shellNow = document.querySelector('.app-shell');
+    if (shellNow && shellNow.getAttribute('data-side') !== 'box') {
+        const want = pageSide();
+        if (shellNow.getAttribute('data-side') !== want) shellNow.setAttribute('data-side', want);
+        document.body.setAttribute('data-krevon-side', want);
+    }
+    try { _oneMoviesPageOnWatch(); } catch (_) { /* the switches aren't known yet */ }
+    // Who is signed in, at the foot of the menu: initial, name, tier.
+    // Its menu holds the way between Watch and Admin (for whoever looks
+    // after some part of the server) and signing out.
+    const account = document.getElementById('krevon-account');
+    if (account) {
+        const sidebar = account.closest('.p-sidebar');
+        if (sidebar) sidebar.classList.toggle('has-account', !!user);
         if (user) {
-            row.style.display = '';
-            lbl.textContent = `Sign out (${user.username})`;
+            account.style.display = '';
+            const name = user.username || '';
+            document.getElementById('krevon-account-name').textContent = name;
+            _drawAccountLine(user);
+            const dot = document.getElementById('krevon-account-dot');
+            _drawAccountDot(dot, user);
+            document.getElementById('krevon-account-btn').title = `Signed in as ${name}`;
+            const sw = document.getElementById('krevon-account-switch');
+            const side = pageSide();
+            if (side === 'admin' && window.krevonPublic) {
+                // The public address is Admin's door only: no way to Watch from it.
+                sw.style.display = 'none';
+            } else if (side === 'admin') {
+                sw.href = '/';
+                document.getElementById('krevon-account-switch-label').textContent = 'Watch';
+                sw.style.display = '';
+            } else if (side === 'watch' && userManages(user)) {
+                sw.href = '/admin';
+                document.getElementById('krevon-account-switch-label').textContent = 'Admin';
+                sw.style.display = '';
+            } else {
+                sw.style.display = 'none';
+            }
         } else {
-            row.style.display = 'none';
+            account.style.display = 'none';
         }
     }
 }
+
+// The line under the name: the person's tier and which server this is
+// ("Admin · Living Room"). The server's name used to have a block of its
+// own under the account; they are one block now.
+function _drawAccountLine(user) {
+    const line = document.getElementById('krevon-account-tier');
+    if (!line) return;
+    user = user || _krevonUserCache || window.krevonUser;
+    const tier = user ? (({admin: 'Admin', manager: 'Manager', watcher: 'Watcher'})[user.role] || '') : '';
+    const server = window.krevonServerName || '';
+    line.textContent = [tier, server].filter(Boolean).join(' · ');
+}
+
+// The circle beside the name: the person's photo, or their initial in
+// their own colour until they have given one.
+function _drawAccountDot(dot, user) {
+    if (!dot || !user) return;
+    const name = user.username || '';
+    dot.textContent = '';
+    if (user.photo) {
+        const img = document.createElement('img');
+        img.src = user.photo;
+        img.alt = '';
+        // A photo that fails to load falls back to the initial.
+        img.onerror = () => { user.photo = ''; _drawAccountDot(dot, user); };
+        dot.appendChild(img);
+        dot.style.background = 'transparent';
+    } else {
+        dot.textContent = (name.trim()[0] || '?').toUpperCase();
+        dot.style.background = user.colour || '';
+    }
+    const label = document.getElementById('krevon-account-photo-label');
+    if (label) label.textContent = user.photo ? 'Change photo' : 'Add a photo';
+    const remove = document.getElementById('krevon-account-photo-remove');
+    if (remove) remove.style.display = user.photo ? '' : 'none';
+}
+
+// A person's own photo (auth/me/photo): chosen from their files; the
+// server keeps a small square copy and nothing else of the picture.
+function choosePhoto(event) {
+    if (event) { event.preventDefault(); event.stopPropagation(); }
+    const input = document.getElementById('krevon-account-photo-file');
+    if (!input) return;
+    input.onchange = async () => {
+        const file = input.files && input.files[0];
+        input.value = '';
+        if (!file) return;
+        const body = new FormData();
+        body.append('file', file);
+        try {
+            const r = await fetch('/auth/me/photo', { method: 'POST', body });
+            const j = await r.json().catch(() => ({}));
+            if (!r.ok) throw new Error(j.detail || `the server said ${r.status}`);
+            const user = _krevonUserCache || window.krevonUser;
+            if (user) { user.photo = j.photo || ''; _drawAccountDot(document.getElementById('krevon-account-dot'), user); }
+            if (window.krevonToast) window.krevonToast('Photo saved.');
+        } catch (e) {
+            if (window.krevonToast) window.krevonToast(`Photo not saved: ${e.message || e}`, 'error');
+            else alert(`Photo not saved: ${e.message || e}`);
+        }
+    };
+    input.click();
+}
+
+async function removePhoto(event) {
+    if (event) { event.preventDefault(); event.stopPropagation(); }
+    if (!confirm('Remove your photo? Your initial shows in its place.')) return;
+    try {
+        const r = await fetch('/auth/me/photo', { method: 'DELETE' });
+        if (!r.ok) throw new Error(`the server said ${r.status}`);
+        const user = _krevonUserCache || window.krevonUser;
+        if (user) { user.photo = ''; _drawAccountDot(document.getElementById('krevon-account-dot'), user); }
+    } catch (e) {
+        if (window.krevonToast) window.krevonToast(`Not removed: ${e.message || e}`, 'error');
+    }
+}
+
+// The account menu: opened by the account button, closed by pressing
+// anywhere else or Escape.
+function toggleAccountMenu(event) {
+    if (event) { event.preventDefault(); event.stopPropagation(); }
+    const menu = document.getElementById('krevon-account-menu');
+    const btn = document.getElementById('krevon-account-btn');
+    if (!menu || !btn) return;
+    const open = menu.hidden;
+    menu.hidden = !open;
+    btn.setAttribute('aria-expanded', open ? 'true' : 'false');
+    if (open && !toggleAccountMenu._wired) {
+        toggleAccountMenu._wired = true;
+        const close = () => {
+            const m = document.getElementById('krevon-account-menu');
+            const b = document.getElementById('krevon-account-btn');
+            if (m) m.hidden = true;
+            if (b) b.setAttribute('aria-expanded', 'false');
+        };
+        document.addEventListener('click', e => {
+            const a = document.getElementById('krevon-account');
+            if (a && !a.contains(e.target)) close();
+        });
+        document.addEventListener('keydown', e => { if (e.key === 'Escape') close(); });
+    }
+}
+
+// ---------------------------------------------------------------------
+// Keeping the browser's password manager out of boxes that aren't a
+// sign-in (2026-12-13).
+//
+// A browser that has the portal's sign-in saved looks for somewhere to
+// put it on every page. It took search boxes for the username (the
+// Features page's "Find a setting", the weather search) and boxes for a
+// key or a PIN for the password: it once filled the portal's password
+// into the Tailscale token boxes. `autocomplete="off"` does not stop it;
+// browsers ignore that for what they take to be a sign-in.
+//
+// One guard for every page that loads this file (the sign-in and set-up
+// pages do not, and are the only real sign-ins). It covers every search
+// box, every box marked data-no-autofill, and every password-type box:
+//   * the box is read-only until the person goes to it (a browser does
+//     not fill a read-only box when a page opens); the first press,
+//     touch or focus makes it an ordinary box again;
+//   * it says it is not a sign-in in the ways browsers and the common
+//     password managers read;
+//   * and if something fills it anyway while the person is somewhere
+//     else, it is emptied again.
+// What a person types, pastes or has their password manager fill while
+// they are IN the box is theirs and is left alone.
+// ---------------------------------------------------------------------
+function _autofillGuarded(el) {
+    if (!el || el.tagName !== 'INPUT') return false;
+    if (el.hasAttribute('data-sign-in')) return false;
+    const type = (el.getAttribute('type') || 'text').toLowerCase();
+    if (type === 'password' || type === 'search') return true;
+    if (el.hasAttribute('data-no-autofill')) return true;
+    if (type !== 'text') return false;
+    return /^(search|find|filter)/i.test(el.getAttribute('placeholder') || '');
+}
+
+function _guardAgainstAutofill(el) {
+    if (!_autofillGuarded(el) || el.dataset.krevonGuarded) return;
+    el.dataset.krevonGuarded = '1';
+    const type = (el.getAttribute('type') || 'text').toLowerCase();
+    // A key or a PIN is "a new password" to a browser: one it must not
+    // fill from what it has saved. A search box is nothing it knows.
+    const want = type === 'password' ? 'new-password' : 'off';
+    const has = (el.getAttribute('autocomplete') || '').toLowerCase();
+    if (!has || has === 'off' || has === 'on') el.setAttribute('autocomplete', want);
+    el.setAttribute('data-1p-ignore', '');
+    el.setAttribute('data-lpignore', 'true');
+    el.setAttribute('data-bwignore', '');
+    el.setAttribute('data-form-type', 'other');
+    if (document.activeElement !== el && !el.readOnly && !el.disabled) {
+        el.readOnly = true;
+        el.dataset.krevonHeld = '1';
+    }
+}
+
+function _releaseFromAutofillGuard(el) {
+    if (el && el.dataset && el.dataset.krevonHeld) {
+        delete el.dataset.krevonHeld;
+        el.readOnly = false;
+    }
+}
+
+function _emptyIfAutofilled(el) {
+    if (!_autofillGuarded(el) || document.activeElement === el) return;
+    let filled = false;
+    try { filled = el.matches(':autofill'); } catch (_) {
+        try { filled = el.matches(':-webkit-autofill'); } catch (_) { /* neither known */ }
+    }
+    if (!filled) return;
+    el.value = '';
+    el.dispatchEvent(new Event('input', { bubbles: true }));
+}
+
+(function _installAutofillGuard() {
+    const sweep = (root) => {
+        if (!root || !root.querySelectorAll) return;
+        if (root.tagName === 'INPUT') _guardAgainstAutofill(root);
+        root.querySelectorAll('input').forEach(el => {
+            _guardAgainstAutofill(el);
+            _emptyIfAutofilled(el);
+        });
+    };
+    // Pages build themselves after they load: guard boxes as they appear.
+    try {
+        new MutationObserver(changes => {
+            for (const c of changes) c.addedNodes.forEach(n => { if (n.nodeType === 1) sweep(n); });
+        }).observe(document.documentElement, { childList: true, subtree: true });
+    } catch (_) { /* no observer: the sweeps below still run */ }
+    document.addEventListener('DOMContentLoaded', () => sweep(document));
+    // Going to a box makes it an ordinary box, before the press lands.
+    ['pointerdown', 'touchstart', 'focusin'].forEach(kind =>
+        document.addEventListener(kind, e => _releaseFromAutofillGuard(e.target), true));
+    // Filled from outside while the person is elsewhere: emptied again.
+    ['input', 'change'].forEach(kind =>
+        document.addEventListener(kind, e => _emptyIfAutofilled(e.target), true));
+    // Some browsers only show what they filled after the first press or
+    // key anywhere on the page, and say nothing when they do: look then,
+    // and a few times while the page settles.
+    let looks = 0;
+    const look = () => { sweep(document); if (++looks < 6) setTimeout(look, 700); };
+    window.addEventListener('load', look);
+    ['pointerdown', 'keydown'].forEach(kind =>
+        document.addEventListener(kind, () => setTimeout(() => sweep(document), 0), { capture: true, once: true }));
+})();
+
+// Music started in Watch's Music goes on while the other Watch pages are
+// looked at (2026-12-17). The player (static/music_player.js: the bar,
+// Now playing, the queue kept for the tab) was loaded by music.html alone,
+// so the music stopped on the way to Movies, TV Shows or Games and was
+// only picked up on the way back. A Watch page with music kept for this
+// tab now loads the player too; it picks the song up where the last page
+// left it. A page with no music kept loads nothing.
+(function carryMusic() {
+    function go() {
+        try {
+            if (window.krevonMusic || !sessionStorage.getItem('krevon-music')) return;
+            if (document.querySelector('script[src*="/static/music_player.js"]')) return;
+            if (pageSide() !== 'watch') return;
+        } catch (_) { return; }
+        const s = document.createElement('script');
+        s.src = '/static/music_player.js?v=' + PORTAL_ASSET_VERSION;
+        document.head.appendChild(s);
+    }
+    if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', go); else go();
+})();
 
 // Auto-bootstrap: every portal page that includes common.js gets a
 // best-effort login probe + nav refresh once the DOM is up. Errors
 // (no auth, no endpoint, etc.) are swallowed — pre-Phase-1 pages
 // keep working as-is.
+// Who is signed in is asked for now, while the rest of the page's files
+// come down, not once they all have (2026-12-17): every page waits on it.
+try { fetchCurrentUser(); } catch (_) { /* ignore */ }
 document.addEventListener('DOMContentLoaded', async () => {
     try {
         const u = await fetchCurrentUser();

@@ -1,5 +1,9 @@
 <!DOCTYPE html>
 <!--
+  Movies. On Watch (a watcher's browser) this page is the Movies hub the
+  TVs have: movies_app.js (2026-12-16), whichever way the household has
+  PPV. What follows is Admin's page, and a TV box's own portal's.
+
   Movies browse page — card grid for every movie in the universal
   library. Each card has a per-movie "Available on PPV" checkbox
   (master-only) that toggles library_entries.ppv_available live.
@@ -24,6 +28,7 @@
     <link rel="stylesheet" href="/static/vendor/grids-responsive-min.css">
     <link rel="stylesheet" id="theme-css" href="/static/themes/default.css?v=portal7">
     <link rel="stylesheet" href="/static/krevon-web-player.css?v=portal67">
+    <link rel="stylesheet" href="/static/movies_app.css?v=portal102">
     <style>
         .mov-toolbar {
             display: flex; flex-wrap: wrap; align-items: center;
@@ -253,9 +258,9 @@
 </head>
 <body>
     <script src="/static/krevon_client.js"></script>
-    <script src="/static/common.js?v=portal81"></script>
-    <script src="/static/library_edit_modal.js"></script>
-    <script src="/static/krevon-web-player.js?v=portal77"></script>
+    <script src="/static/common.js?v=portal102"></script>
+    <script src="/static/krevon-web-player.js?v=portal102"></script>
+    <script src="/static/movies_app.js?v=portal102"></script>
     <script>
         let pageOffset = 0;
         const PAGE_SIZE = 25;
@@ -266,8 +271,26 @@
         let totalMovies = 0;
 
         document.addEventListener('DOMContentLoaded', async () => {
+            // Watch: Movies itself, the hub. (Admin and a TV box's portal:
+            // the page below.) The side is asked once it is certain.
+            if (window.krevonCommon && window.krevonCommon.createPageLayout
+                    && (await window.krevonCommon.settleSide()) === 'watch') {
+                document.body.innerHTML = await window.krevonCommon.createPageLayout('Movies', '<div id="mvx-root"></div>');
+                window.krevonMoviesApp.mount(document.getElementById('mvx-root'));
+                return;
+            }
+            // Admin's page only: its help and its editor (175 KB) were
+            // sent to everyone who opened Movies to watch one.
+            for (const name of ['help_panel.js', 'help_topics.js', 'library_edit_modal.js']) {
+                await new Promise((done) => {
+                    const s = document.createElement('script');
+                    s.src = '/static/' + name + '?v=portal102';
+                    s.onload = s.onerror = done;
+                    document.head.appendChild(s);
+                });
+            }
             const content = `
-                <nav class="p-subnav" aria-label="Movies sections">
+                <nav class="p-subnav krevon-not-for-watchers" aria-label="Movies sections">
                     <a href="/static/ppv_movies.html" data-feature="ppv" class="p-subnav-link">PPV</a>
                     <a href="/static/movies.html" class="p-subnav-link active">Movies</a>
                 </nav>
@@ -324,7 +347,7 @@
                         </div>
                         <div class="mov-view-actions">
                             <button type="button" class="p-btn p-btn-outline" onclick="closeMovieView()">Close</button>
-                            <button type="button" class="p-btn p-btn-primary" id="mov-view-watch" onclick="watchCurrentMovie()">▶ Watch</button>
+                            <button type="button" class="p-btn p-btn-primary krevon-watch-only" id="mov-view-watch" onclick="watchCurrentMovie()">▶ Watch</button>
                             <button type="button" class="p-btn p-btn-primary krevon-master-only" id="mov-view-edit" onclick="openMovieEdit()">Edit</button>
                         </div>
                     </div>
@@ -576,7 +599,7 @@
             `;
             return `
                 <div class="mov-card" data-id="${escapeHtml(m.id)}" data-realpath="${escapeHtml(m.realpath || '')}" title="${escapeHtml(title)}">
-                    <div class="mov-poster${m.image_url ? '' : ' empty'}">${poster || escapeHtml(initial)}<button type="button" class="mov-watch-btn" data-watch-uuid="${escapeHtml(m.uuid || '')}" title="Watch in browser" aria-label="Watch in browser">▶ Watch</button></div>
+                    <div class="mov-poster${m.image_url ? '' : ' empty'}">${poster || escapeHtml(initial)}<button type="button" class="mov-watch-btn krevon-watch-only" data-watch-uuid="${escapeHtml(m.uuid || '')}" title="Watch in browser" aria-label="Watch in browser">▶ Watch</button></div>
                     <div class="mov-meta">
                         <div class="mov-title">${escapeHtml(title)}</div>
                         <div class="mov-sub">${escapeHtml(sub)}</div>

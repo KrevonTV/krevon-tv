@@ -206,8 +206,21 @@ import re as _re
 _LANG_TAG_RE = _re.compile(r'^[a-zA-Z0-9_-]{1,16}$')
 
 
+@router.get("/plain-subs/{name}")
+def plain_subtitle_copy(name: str,
+                        x_krevon_media_auth: str = Header(None, alias="X-Krevon-Media-Auth")):
+    """A plain copy of a file's own SRT track (krevon/subtitle_cleanup.py
+    PlainCopies), by the name /media/subs?plain=1 gave."""
+    _verify_stream_auth(x_krevon_media_auth)
+    from krevon import subtitle_cleanup
+    p = subtitle_cleanup.get_plain().path_of(name)
+    if not p:
+        raise HTTPException(status_code=404, detail="No such subtitle copy.")
+    return FileResponse(p, media_type="application/x-subrip")
+
+
 @router.get("/subs/{path:path}")
-def stream_sidecar_subs(path: str,
+def stream_sidecar_subs(path: str, plain: int = 0,
                               x_krevon_media_auth: str = Header(None, alias="X-Krevon-Media-Auth")):
     """List subtitle sidecar files matching a video path.
 
@@ -228,6 +241,12 @@ def stream_sidecar_subs(path: str,
     Empty `subs` list means no sidecars present (or video not found —
     we don't 404 on the latter to keep the player's optional-ness
     simple; player always treats this as "best effort").
+
+    plain=1 (the Linux and Windows players, 2026-12-08): also a plain
+    copy of each of the file's own SRT tracks that keeps characters as
+    web code ("&gt;&gt;"), with "replaces": the track's subtitle ordinal,
+    for the player to show in its place; "plain_pending": true while the
+    server is still looking (ask again shortly).
     """
     _verify_stream_auth(x_krevon_media_auth)
     try:
@@ -316,7 +335,14 @@ def stream_sidecar_subs(path: str,
     # in a deterministic order — otherwise toggleSubtitles' "first
     # track" pick varies run-to-run (os.listdir is unordered).
     subs.sort(key=lambda s: s.get("url", ""))
-    return {"subs": subs}
+    if not plain:
+        return {"subs": subs}
+    from krevon import subtitle_cleanup
+    copies, pending = subtitle_cleanup.get_plain().offer(os.path.realpath(local))
+    for c in copies:
+        subs.append({"url": "/media/plain-subs/" + c["file"], "lang": c["lang"] or None,
+                     "ext": ".srt", "replaces": c["ordinal"]})
+    return {"subs": subs, "plain_pending": pending}
 
 
 @router.head("/stream/{path:path}")

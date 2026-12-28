@@ -16,7 +16,7 @@ struct MusicVideoStrapView: View {
     let url: URL
 
     var body: some View {
-        AsyncImage(url: url) { phase in
+        ProvenImage(url: url) { phase in
             switch phase {
             case .success(let image):
                 image

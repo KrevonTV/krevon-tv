@@ -39,7 +39,7 @@ final class MusicVideoStrapMonitor {
         var headers: [AnyHashable: Any] = [:]
         if !host.isEmpty { headers["X-Krevon-Player-Host"] = host }
         let ver = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "?"
-        headers["User-Agent"] = "KrevonPlayer/\(ver) (macOS; \(host))"
+        headers["User-Agent"] = "KrevonPlayer/\(ver) (\(MasterClient.osName); \(host))"
         cfg.httpAdditionalHeaders = headers
         return URLSession(configuration: cfg)
     }()

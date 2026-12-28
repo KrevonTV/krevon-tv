@@ -63,6 +63,15 @@
 #       KREVON_ENGINE_PLATFORM=$p tools/build-engine.sh build; done
 #   KREVON_ENGINE_PLATFORM=tvos tools/build-engine.sh stage
 #   KREVON_ENGINE_PLATFORM=tvos tools/build-engine.sh check
+# The Vision Pro (the same app): KREVON_ENGINE_PLATFORM=xros or
+# xros-simulator (arm64, minimum visionOS 2.0), the same way. visionOS has
+# no OpenGL ES, so libplacebo and mpv are built without OpenGL there and
+# the app takes the picture from mpv's software render API (KVLayerView);
+# 'stage' joins these in with the others.
+# After a new patch to one package, KREVON_ENGINE_ONLY="mpv" (a list of
+# package names) builds only that again into the prefix a full build
+# left, for the Mac or for a platform; what comes out is what a full
+# build makes.
 #
 # What is in the engine, and why: see the option lists below. In short,
 # the codecs, containers and subtitle formats the Krevon library uses
@@ -84,12 +93,20 @@ ARCHS="${KREVON_ENGINE_ARCHS:-arm64 x86_64}"
 # and 'stage' makes .xcframeworks from every one of them that was built.
 PLATFORM="${KREVON_ENGINE_PLATFORM:-macos}"
 MIN_APPLE=18.0          # tvOS / iOS minimum
-APPLE_PLATFORMS="tvos tvos-simulator ios ios-simulator"
+MIN_XROS=2.0            # visionOS minimum (the release of the same year)
+APPLE_PLATFORMS="tvos tvos-simulator ios ios-simulator xros xros-simulator"
 case "$PLATFORM" in
     macos) ;;
-    tvos|tvos-simulator|ios|ios-simulator) ARCHS="${KREVON_ENGINE_ARCHS:-arm64}" ;;
-    *) echo "ERROR: KREVON_ENGINE_PLATFORM must be macos, tvos, tvos-simulator, ios or ios-simulator" >&2; exit 2 ;;
+    tvos|tvos-simulator|ios|ios-simulator|xros|xros-simulator) ARCHS="${KREVON_ENGINE_ARCHS:-arm64}" ;;
+    *) echo "ERROR: KREVON_ENGINE_PLATFORM must be macos, tvos, tvos-simulator, ios, ios-simulator, xros or xros-simulator" >&2; exit 2 ;;
 esac
+# The oldest system a platform's build runs on.
+min_of() {   # <platform>
+    case "$1" in xros|xros-simulator) echo "$MIN_XROS" ;; *) echo "$MIN_APPLE" ;; esac
+}
+# visionOS has no OpenGL ES: the engine there draws with no graphics API
+# of its own (mpv's software render API, into the app's pixel buffers).
+no_gl() { case "$PLATFORM" in xros|xros-simulator) return 0 ;; *) return 1 ;; esac; }
 
 SET="$(awk '$1 == "set" { print $2; exit }' "$VERSIONS")"
 [ -n "$SET" ] || { echo "ERROR: no 'set' line in $VERSIONS" >&2; exit 2; }
@@ -260,9 +277,11 @@ setup_env_apple() {
         tvos-simulator) os=tvos sdkname=appletvsimulator env=-simulator ;;
         ios) os=ios sdkname=iphoneos ;;
         ios-simulator) os=ios sdkname=iphonesimulator env=-simulator ;;
+        xros) os=xros sdkname=xros ;;
+        xros-simulator) os=xros sdkname=xrsimulator env=-simulator ;;
     esac
     sub="$os$env"
-    TARGET="$ARCH-apple-$os$MIN_APPLE$env"
+    TARGET="$ARCH-apple-$os$(min_of "$PLATFORM")$env"
     SDK="$(xcrun --sdk "$sdkname" --show-sdk-path)"
     unset SDKROOT MACOSX_DEPLOYMENT_TARGET || true
     export CC="$(xcrun -f clang)" CXX="$(xcrun -f clang++)" OBJC="$(xcrun -f clang)"
@@ -437,6 +456,9 @@ FF_FILTERS=(
     # mpv inserts vflip for bottom-up images
     vflip
 )
+# The phone's equalizer for music (MusicEQ, 2026-12-14): the iPhone and
+# iPad only, so the Apple TV's and the Mac's engines stay as they were.
+case "$PLATFORM" in ios*) FF_FILTERS+=(equalizer) ;; esac
 
 join() { local IFS=,; printf '%s' "$*"; }
 
@@ -492,8 +514,10 @@ build_libplacebo() {
     # OpenGL only (mpv's render API on the Mac), no Vulkan or shader
     # compilers; Dolby Vision metadata handling is its own code (dovi),
     # the external libdovi stays out.
+    local gl=enabled
+    no_gl && gl=disabled
     meson_build libplacebo \
-        -Dopengl=enabled -Dvulkan=disabled -Dglslang=disabled -Dshaderc=disabled \
+        -Dopengl=$gl -Dvulkan=disabled -Dglslang=disabled -Dshaderc=disabled \
         -Dlcms=disabled -Ddovi=enabled -Dlibdovi=disabled -Dunwind=disabled \
         -Dxxhash=disabled -Ddemos=false -Dtests=false -Dbench=false -Dfuzz=false
 }
@@ -556,11 +580,15 @@ build_mpv_apple() {
     # mpv's AVFoundation output uses the Mac's CoreAudio device types and
     # doesn't build for tvOS). No Cocoa and no Swift layer: those are the
     # Mac's.
+    # visionOS: no OpenGL at all (see no_gl); the picture comes out of
+    # the software render API, which is always built.
+    local gl=enabled
+    no_gl && gl=disabled
     meson_build mpv \
         -Dlibmpv=true -Dcplayer=false -Dgpl=false -Dbuild-date=false \
         -Dtests=false -Dfuzzers=false \
-        -Dcocoa=disabled -Dgl=enabled -Dgl-cocoa=disabled -Dplain-gl=enabled \
-        -Dios-gl=enabled -Dvideotoolbox-gl=disabled -Dvideotoolbox-pl=disabled \
+        -Dcocoa=disabled -Dgl=$gl -Dgl-cocoa=disabled -Dplain-gl=$gl \
+        -Dios-gl=$gl -Dvideotoolbox-gl=disabled -Dvideotoolbox-pl=disabled \
         -Dcoreaudio=disabled -Daudiounit=enabled -Davfoundation=disabled \
         -Dzlib=enabled -Diconv=enabled \
         -Dswift-build=disabled -Dmacos-cocoa-cb=disabled \
@@ -573,6 +601,20 @@ build_all() {
     local a
     for a in $ARCHS; do
         setup_env "$a"
+        if [ -n "${KREVON_ENGINE_ONLY:-}" ]; then
+            # One package again (a new patch to it) into the prefix a full
+            # build left: the others stay as they were built.
+            [ -f "$PREFIX/lib/pkgconfig/libavcodec.pc" ] || die "KREVON_ENGINE_ONLY needs a full build in $PREFIX first"
+            local only
+            for only in $KREVON_ENGINE_ONLY; do
+                case "$only" in
+                    dav1d|freetype|fribidi|harfbuzz|libass|ffmpeg|libplacebo|mpv) "build_$only" ;;
+                    *) die "KREVON_ENGINE_ONLY: no package '$only'" ;;
+                esac
+            done
+            say "Engine for $ARCH: $KREVON_ENGINE_ONLY built again in $PREFIX"
+            continue
+        fi
         rm -rf "$PREFIX"; mkdir -p "$PREFIX/lib/pkgconfig"
         build_dav1d
         build_freetype
@@ -696,6 +738,7 @@ plist_platform() {
     case "$1" in
         tvos) echo AppleTVOS ;; tvos-simulator) echo AppleTVSimulator ;;
         ios) echo iPhoneOS ;; ios-simulator) echo iPhoneSimulator ;;
+        xros) echo XROS ;; xros-simulator) echo XRSimulator ;;
     esac
 }
 
@@ -731,7 +774,7 @@ make_framework() {   # <dylib> <prefix> <platform> <out dir>
 	<key>CFBundleShortVersionString</key><string>1.0</string>
 	<key>CFBundleVersion</key><string>1</string>
 	<key>CFBundleSupportedPlatforms</key><array><string>$(plist_platform "$pl")</string></array>
-	<key>MinimumOSVersion</key><string>$MIN_APPLE</string>
+	<key>MinimumOSVersion</key><string>$(min_of "$pl")</string>
 </dict>
 </plist>
 PLIST
@@ -766,14 +809,16 @@ stage_apple() {
 }
 
 check_apple() {
-    local x f bin bad=0 dep pl minos
+    local x f bin bad=0 dep pl minos want
     ls "$VENDOR"/*.xcframework >/dev/null 2>&1 || die "nothing staged in $VENDOR"
     for x in "$VENDOR"/*.xcframework; do
         for f in "$x"/*/*.framework; do
             bin="$f/$(basename "$f" .framework)"
             [ -f "$bin" ] || { echo "  $f: no binary"; bad=1; continue; }
             minos="$(otool -l "$bin" | awk '/cmd LC_BUILD_VERSION/ { b = 1 } b && $1 == "minos" { print $2; exit }')"
-            [ "$minos" = "$MIN_APPLE" ] || { echo "  $bin: minos '$minos', want $MIN_APPLE"; bad=1; }
+            want="$MIN_APPLE"
+            case "$f" in */xros-*/*) want="$MIN_XROS" ;; esac
+            [ "$minos" = "$want" ] || { echo "  $bin: minos '$minos', want $want"; bad=1; }
             for dep in $(otool -L "$bin" | awk 'NR > 2 { print $1 }'); do
                 case "$dep" in
                     @rpath/*.framework/*)
@@ -786,7 +831,7 @@ check_apple() {
         done
     done
     [ "$bad" = 0 ] || die "the staged engine failed the checks above"
-    say "Check passed: $(ls -d "$VENDOR"/*.xcframework | wc -l | tr -d ' ') xcframeworks ($(ls -d "$VENDOR"/*.xcframework/*/ | sed 's|.*/\([^/]*\)/$|\1|' | sort -u | tr '\n' ' ')), minimum OS $MIN_APPLE, only framework and system dependencies"
+    say "Check passed: $(ls -d "$VENDOR"/*.xcframework | wc -l | tr -d ' ') xcframeworks ($(ls -d "$VENDOR"/*.xcframework/*/ | sed 's|.*/\([^/]*\)/$|\1|' | sort -u | tr '\n' ' ')), minimum OS $MIN_APPLE (visionOS $MIN_XROS), only framework and system dependencies"
 }
 
 # --- check ------------------------------------------------------------

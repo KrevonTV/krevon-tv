@@ -89,6 +89,33 @@ def _require_user(request: Request) -> str:
     return user.id
 
 
+def _entry_category(entry_uuid: str):
+    """(category,) of the library entry, or None when there is none."""
+    with db_util.connect_db(_db_path()) as conn:
+        return conn.execute("SELECT category FROM library_entries WHERE uuid = ?",
+                            (entry_uuid,)).fetchone()
+
+
+def _require_entry_access(request: Request, entry_uuid: str, row=None) -> None:
+    """An adult title only for a caller who may see adult titles (the PIN
+    unlock, or the capability): the same 404 as no title at all. These
+    routes served one to any signed-in user who had its id, and a phone
+    copy outlived the PIN (review 2026-12-09)."""
+    if row is None:
+        row = _entry_category(entry_uuid)
+    category = None
+    if row is not None:
+        try:
+            category = row["category"]
+        except (IndexError, KeyError, TypeError):
+            category = row[0]
+    if category == "adult":
+        from krevon.server.api._adult_tag_filter import caller_has_adult_access
+        if not caller_has_adult_access(request):
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND,
+                                detail=f"No library entry with uuid {entry_uuid!r}.")
+
+
 def _is_browser_compatible_path(path: Optional[str]) -> bool:
     if not path:
         return False
@@ -265,6 +292,14 @@ _MIME_BY_EXT = {
     ".webm": "video/webm",
     ".ts": "video/mp2t",
     ".avi": "video/x-msvideo",
+    # Songs (music in a browser, static/music_player.js): the library's
+    # own file, which a browser plays as it is.
+    ".mp3": "audio/mpeg",
+    ".m4a": "audio/mp4",
+    ".aac": "audio/aac",
+    ".flac": "audio/flac",
+    ".ogg": "audio/ogg",
+    ".wav": "audio/wav",
 }
 
 
@@ -371,6 +406,7 @@ def stream_entry(entry_uuid: str,
     Auth: signed-in portal user only (same as /playable). variant=
     'auto' (default) prefers a ready web copy over the original."""
     _require_user(request)
+    _require_entry_access(request, entry_uuid)
 
     with db_util.connect_db(_db_path()) as conn:
         path, _size = _resolve_variant_file(conn, entry_uuid, variant)
@@ -1002,6 +1038,7 @@ def get_playable(entry_uuid: str, request: Request):
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail=f"No library entry with uuid {entry_uuid!r}.",
             )
+        _require_entry_access(request, entry_uuid, entry)
 
         nxt = _next_episode_for(conn, entry)
         variants = _variants_for(
@@ -1096,7 +1133,9 @@ def _verify_hls_token(token: str, entry_uuid: str) -> Tuple[Any, str]:
 
 
 @router.post("/entries/{entry_uuid}/hls/start")
-def hls_start(entry_uuid: str, request: Request) -> Dict[str, Any]:
+def hls_start(entry_uuid: str, request: Request,
+              audio: Optional[int] = None,
+              audio_lang: Optional[str] = None) -> Dict[str, Any]:
     """Provision an on-demand HLS session for `entry_uuid`. Returns a
     signed token + playlist URL. The playlist covers the whole file
     (static, generated from library_entries.duration); each segment
@@ -1106,6 +1145,12 @@ def hls_start(entry_uuid: str, request: Request) -> Dict[str, Any]:
     Auth: requires a signed-in portal user. Subsequent playlist +
     segment fetches use the token in the URL — HMAC-verified +
     cross-checked against the entry uuid each time.
+
+    A stream carries one sound track. The answer lists the file's
+    (`audio_tracks`) and says which this stream has (`audio_idx`); a
+    viewer's menu asks for another with `audio` (the track's `idx`) on
+    a new start, or keeps a language through the next episodes with
+    `audio_lang`. Either wins over the show's or movie's own language.
     """
     _require_user(request)
 
@@ -1117,6 +1162,7 @@ def hls_start(entry_uuid: str, request: Request) -> Dict[str, Any]:
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"No library entry with uuid {entry_uuid!r}.",
         )
+    _require_entry_access(request, entry_uuid, entry)
     realpath = entry["realpath"] or entry["path"]
     if not realpath or not os.path.isfile(realpath):
         raise HTTPException(
@@ -1155,8 +1201,9 @@ def hls_start(entry_uuid: str, request: Request) -> Dict[str, Any]:
             source_realpath=realpath,
             duration_seconds=float(duration),
             broadcaster_config=bc_cfg,
-            preferred_audio_lang=_pref_lang,
+            preferred_audio_lang=(audio_lang or "").strip()[:16] or _pref_lang,
             preferred_subtitle_lang=_pref_sub,
+            audio_index=audio if audio is not None and 0 <= audio < 64 else None,
         )
     except Exception as e:  # noqa: BLE001
         raise HTTPException(
@@ -1185,6 +1232,8 @@ def hls_start(entry_uuid: str, request: Request) -> Dict[str, Any]:
         ],
         "default_quality": (sess.default_quality.name
                             if sess.default_quality else None),
+        "audio_tracks": list(sess.audio_tracks),
+        "audio_idx": sess.audio_idx,
     }
 
 
@@ -1341,3 +1390,94 @@ def hls_stop(entry_uuid: str, token: str) -> Dict[str, Any]:
     except Exception:
         pass
     return {"ok": True}
+
+
+# ----------------------------------------------------------------------
+# Phone copies: a library file made smaller to download to a phone
+# (krevon/phone_copies.py). The phone asks for one at a height, asks how
+# it is coming along, then downloads it (Range requests, so a broken
+# download picks up where it stopped). Same callers as the stream above:
+# a signed-in user or a paired player (the media secret).
+# ----------------------------------------------------------------------
+
+
+def _phone_copy_source(entry_uuid: str) -> Tuple[str, Optional[str]]:
+    with db_util.connect_db(_db_path()) as conn:
+        conn.row_factory = sqlite3.Row
+        entry = _entry_row(conn, entry_uuid)
+    if entry is None:
+        raise HTTPException(status_code=404, detail="No such library entry.")
+    realpath = entry["realpath"] or entry["path"]
+    if not realpath or not os.path.isfile(realpath):
+        raise HTTPException(status_code=404, detail="Source file not found on disk.")
+    return realpath, entry["preferred_audio_lang"]
+
+
+def _phone_copy(entry_uuid: str, height: int):
+    from krevon import phone_copies
+    c = phone_copies.get_registry().status(entry_uuid, int(height))
+    if c is None:
+        raise HTTPException(status_code=404, detail="No copy asked for at that height.")
+    return c
+
+
+@router.post("/entries/{entry_uuid}/phone-copy")
+def phone_copy_request(entry_uuid: str, request: Request,
+                       height: int = Query(720, ge=144, le=2160)) -> Dict[str, Any]:
+    """Make (or find) the phone copy at `height` (the nearest offered
+    height at or below it, never above the file's own). Returns its
+    state: queued, making (with progress 0..1), ready (with size) or
+    failed; the height in the answer is the one to ask about after."""
+    _require_user(request)
+    _require_entry_access(request, entry_uuid)
+    from krevon import phone_copies, web_hls
+    source, lang = _phone_copy_source(entry_uuid)
+    chosen = phone_copies.pick_height(height, web_hls.probe_video_height(source))
+    return phone_copies.get_registry().request(entry_uuid, chosen, source, lang).as_dict()
+
+
+@router.get("/entries/{entry_uuid}/phone-copy")
+def phone_copy_status(entry_uuid: str, request: Request,
+                      height: int = Query(..., ge=2, le=2160)) -> Dict[str, Any]:
+    _require_user(request)
+    _require_entry_access(request, entry_uuid)
+    return _phone_copy(entry_uuid, height).as_dict()
+
+
+@router.delete("/entries/{entry_uuid}/phone-copy")
+def phone_copy_cancel(entry_uuid: str, request: Request,
+                      height: int = Query(..., ge=2, le=2160)) -> Dict[str, Any]:
+    """The phone no longer wants the copy (its download was removed):
+    out of the queue, or stopped while it is made."""
+    _require_user(request)
+    _require_entry_access(request, entry_uuid)
+    from krevon import phone_copies
+    return {"called_off": phone_copies.get_registry().cancel(entry_uuid, int(height))}
+
+
+@router.get("/phone-copies")
+def phone_copies_info(request: Request) -> Dict[str, Any]:
+    """Whether copies can be made here (an older server has no such
+    page), the heights offered with the most a second of each takes,
+    and how many copies are waiting to be made."""
+    _require_user(request)
+    from krevon import phone_copies
+    return phone_copies.get_registry().info()
+
+
+@router.get("/entries/{entry_uuid}/phone-copy/file")
+def phone_copy_file(entry_uuid: str, request: Request,
+                    height: int = Query(..., ge=2, le=2160)):
+    """The finished copy (byte ranges honoured): only of a title the
+    caller may still see now, and still in the library."""
+    _require_user(request)
+    row = _entry_category(entry_uuid)
+    if row is None:
+        raise HTTPException(status_code=404, detail="No such library entry.")
+    _require_entry_access(request, entry_uuid, row)
+    from krevon import phone_copies
+    c = _phone_copy(entry_uuid, height)
+    if c.state != "ready" or not os.path.isfile(c.path):
+        raise HTTPException(status_code=409, detail=f"The copy is {c.state}, not ready.")
+    phone_copies.get_registry().fetched(c)
+    return FileResponse(c.path, media_type="video/mp4")

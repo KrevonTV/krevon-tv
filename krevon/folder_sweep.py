@@ -20,8 +20,8 @@ after the health pass:
     temp-named video is never touched (it can be the only copy);
   * retired commercials 30 days after they were quarantined.
 
-Everything goes to media/.Trash (same relative path), never deleted —
-the admin empties the trash. Never touched: .Trash, Synology's @eaDir /
+Everything goes to media/.Trash (same relative path), never deleted
+here; the server empties .Trash 30 days later (trash_sweep). Never touched: .Trash, Synology's @eaDir /
 #recycle / #snapshot, media/incoming (uploads in progress) and the
 transcode quarantine (it has its own 30-day sweep). Each run is
 logged to runtime/folder_sweep_<date>.json.

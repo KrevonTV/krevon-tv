@@ -12,6 +12,9 @@
 ;   - lets the TVs reach the server: one firewall rule for the server's
 ;     Python, for addresses on the same network only (LocalSubnet), on every
 ;     network type (Windows marks most home networks "Public");
+;   - lets the Away from home program be reached: its own network's
+;     traffic (UDP), and browsers at the Direct address (TCP), when its
+;     owner switches those on;
 ;   - starts the tray app when it finishes, as the signed-in user (not the
 ;     administrator who approved the install): the server runs as that user,
 ;     with its data in that user's %LOCALAPPDATA%\Krevon Server, and the tray
@@ -24,6 +27,16 @@
 #endif
 #define AppName "Krevon Server"
 #define RuleName "Krevon Server"
+; Away from home: the program that joins the owner's Tailscale network
+; (krevon/away_net.py). Devices there reach each other directly when this
+; rule lets their packets in.
+#define AwayRuleName "Krevon Server (away from home)"
+; The Direct address (2026-12-13): the same program, run a second way,
+; answers browsers that the owner's router sends to its port (TCP, a port
+; the owner may change). Without this rule Windows turns them away and the
+; address never gets its certificate. Nothing listens there until the
+; Direct address is switched on.
+#define DirectRuleName "Krevon Server (direct address)"
 
 [Setup]
 ; The AppId identifies this app to Windows across versions. Never change it.
@@ -78,10 +91,16 @@ Name: "{autoprograms}\{#AppName}"; Filename: "{app}\python\pythonw.exe"; Paramet
 ; The firewall rule: removed first, so a reinstall or update never doubles it.
 Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall delete rule name=""{#RuleName}"""; Flags: runhidden; StatusMsg: "Letting Krevon Server reach your network..."
 Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall add rule name=""{#RuleName}"" dir=in action=allow program=""{app}\python\python.exe"" enable=yes profile=any remoteip=localsubnet"; Flags: runhidden
+Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall delete rule name=""{#AwayRuleName}"""; Flags: runhidden
+Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall add rule name=""{#AwayRuleName}"" dir=in action=allow program=""{app}\tools\krevon-away.exe"" enable=yes profile=any protocol=UDP"; Flags: runhidden
+Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall delete rule name=""{#DirectRuleName}"""; Flags: runhidden
+Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall add rule name=""{#DirectRuleName}"" dir=in action=allow program=""{app}\tools\krevon-away.exe"" enable=yes profile=any protocol=TCP"; Flags: runhidden
 Filename: "{app}\python\pythonw.exe"; Parameters: """{app}\krevon_server_app.py"""; WorkingDir: "{app}"; Description: "Start Krevon Server"; Flags: nowait postinstall skipifsilent runasoriginaluser
 
 [UninstallRun]
 Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall delete rule name=""{#RuleName}"""; Flags: runhidden; RunOnceId: "RemoveFirewallRule"
+Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall delete rule name=""{#AwayRuleName}"""; Flags: runhidden; RunOnceId: "RemoveAwayFirewallRule"
+Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall delete rule name=""{#DirectRuleName}"""; Flags: runhidden; RunOnceId: "RemoveDirectFirewallRule"
 
 [Registry]
 ; The tray app's own sign-in entry (it writes it on first start).

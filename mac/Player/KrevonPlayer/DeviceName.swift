@@ -15,6 +15,8 @@ enum DeviceName {
         return Host.current().localizedName ?? ""
         #elseif os(tvOS)
         return "Apple TV"
+        #elseif os(visionOS)
+        return "Apple Vision Pro"
         #else
         return isPad ? "iPad" : "iPhone"
         #endif

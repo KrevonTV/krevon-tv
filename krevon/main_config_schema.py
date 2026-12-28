@@ -140,7 +140,9 @@ RETIRED_KEYS = frozenset({"time_zone", "kiosk_mode"})
 CORE_FEATURE_DEFAULTS = {
     "ppv": True, "games": True, "music": True, "tvshows": True,
     "loudness": True, "commercial_era_match": True, "legacy_grid": True,
-    "studio": True,
+    "studio": True, "address_switching": True, "youtube_import": False,
+    "weather": True, "adult": False, "lyrics_lookup": False,
+    "away_net": False, "theme_music": True, "artist_bios": True,
 }
 
 _unknown_feature_keys_noted: set = set()
@@ -225,6 +227,25 @@ class MainConfig(BaseModel):
     subtitles: Optional[Dict[str, Any]] = None
     video_seek_timeout: int = 10
     bonjour_name: Optional[str] = None
+    # Away from home (krevon/away_net.py): the server's name on its owner's
+    # Tailscale network ("krevon" when unset), and another control server
+    # in Tailscale's place (Headscale, the owner's own; unset: Tailscale).
+    away_hostname: Optional[str] = None
+    away_control_url: Optional[str] = None
+    # On a TV (krevon/away_player.py): does it join its owner's Tailscale
+    # network through its server, to reach it away from home? true, false,
+    # or unset (its owner has not been asked yet).
+    away_join: Optional[bool] = None
+    # Portal from anywhere (krevon/away_net.py): the server also answers on
+    # the public internet at its Tailscale name, the portal only. Off unless
+    # its owner turns it on (Features, Away from home).
+    away_public: Optional[bool] = None
+    # The Direct address (krevon/direct_door.py): watching in a browser
+    # from anywhere at a name of the owner's own, with its own certificate.
+    # {"enabled": bool, "name": "tv.example.com", "port": 7443 (where on
+    # this machine it listens; the router sends the internet's 443 here)}.
+    # Off as installed.
+    direct_address: Optional[Dict[str, Any]] = None
     # Hardware video decoding on a Linux player (libmpv's `hwdec`).
     # "no" = software (the default, as always); "auto-safe" lets mpv use
     # the GPU (VA-API on the Intel boxes — under Qt's render path that
@@ -247,6 +268,10 @@ class MainConfig(BaseModel):
     # only — e.g. a TV with no remote yet, so the user can't dismiss
     # it. Read by player.py `_wx_alerts_enabled()`. Reversible.
     weather_alert_enabled: bool = True
+    # A TV's own switch for a show's theme music on its page (the
+    # server's is features.theme_music; krevon/show_themes.py). Changed on
+    # the TV's Settings or from the server's TVs page (tv_settings.py).
+    theme_music_enabled: bool = True
     # Krevon Weather (Channel 2) config block — location, units, ticker,
     # provider settings. Read + written by krevon/server/api/weather.py
     # (cfg["weather"]). Permissive dict; that API owns its validation.
@@ -258,6 +283,11 @@ class MainConfig(BaseModel):
     # addressed to any other name are refused (krevon/request_trust.py).
     # Signing in at a name, or a paired TV using it, adds it automatically.
     trusted_hosts: List[str] = []
+    # What the apps are told about where this server answers (Features,
+    # Server addresses): {"home": {"tell", "url"}, "tailscale": {...},
+    # "public_off": [names], "public_extra": [urls]}. Read and checked by
+    # krevon/server_identity.py (address_settings); "" url = the one found.
+    server_addresses: Optional[Dict[str, Any]] = None
     # Master: TVs must be paired (approved on the Clients page) before
     # they may download the database, the configs or the library key.
     # Leave on. Off exists for upgrading a running household: turn it
@@ -266,6 +296,11 @@ class MainConfig(BaseModel):
     # Upgrade aid: log what the page-origin / host-name checks WOULD
     # refuse instead of refusing it (krevon/request_trust.py). Off = enforce.
     request_guard_report_only: bool = False
+    # Retired 2026-12-14 and no longer read: it switched "Known devices
+    # only" off (krevon/sides.py), which has no switch now. Listed so a
+    # config that still carries it loads without a word about a key
+    # nobody knows.
+    known_callers_report_only: bool = False
     # Adult Channels feature.
     # Empty string = feature OFF (no admin can access /static/adult.html
     # without first setting a PIN via the page's first-visit setup
@@ -329,6 +364,9 @@ class MainConfig(BaseModel):
     tmdb_refresh: Optional[Dict[str, Any]] = None
     # music_video_enrich_agent (music-video details lookup).
     music_video_enrich: Optional[Dict[str, Any]] = None
+    # music_genre_online (genres from MusicBrainz for songs whose tags
+    # have none): {"enabled": true}.
+    music_genre_lookup: Optional[Dict[str, Any]] = None
     # Chapter detection after a library scan (library_agent). Today one
     # key: {"overnight_only": true} runs it only from 01:00 to 07:00
     # (krevon/overnight.py). KREVON_CHAPTER_AUTO_DETECT=0 still turns the
@@ -336,7 +374,8 @@ class MainConfig(BaseModel):
     chapter_detection: Optional[Dict[str, Any]] = None
     # The host profile applied when this server was first set up
     # (krevon/host_profile.py): {"name": "light", "reasons": [...],
-    # "settings": [...], "applied": "YYYY-MM-DD"}. Written once by the
+    # "settings": [...], "applied": "YYYY-MM-DD"}, and "board" on a
+    # Raspberry Pi 5 (its Live TV values differ). Written once by the
     # setup wizard on a small server; a record, not a switch.
     profile: Optional[Dict[str, Any]] = None
 
@@ -353,6 +392,11 @@ class MainConfig(BaseModel):
     # own: "16_9" or "4_3". The broadcaster has always read this, but it
     # was not declared, so it never reached server_conf.
     livetv_default_aspect: str = "16_9"
+
+    # Krevon as a tuner for Plex, Jellyfin and other TV apps
+    # (krevon/tuner.py): {"enabled": false, "key": "<made when switched
+    # on>"}. Edited on Server > Plex & Jellyfin.
+    tuner: Optional[Dict[str, Any]] = None
 
     # Game Rentals credit ledger — separate pool from PPV (design
     # decision 2026-04-25). Same weekly-allowance + grace-window semantics;
@@ -512,6 +556,32 @@ class MainConfig(BaseModel):
         "commercial_era_match": True,
         "legacy_grid": True,
         "studio": True,
+        # The apps switch between the server's addresses by themselves
+        # (home / Tailscale / public); off: none are given out.
+        "address_switching": True,
+        # Away from home (2026-12-12; krevon/away_net.py): the server joins
+        # its owner's Tailscale network as one device. Off as installed.
+        "away_net": False,
+        # The Commercial Vault's YouTube import (2026-12-09): off unless
+        # turned on (a server that had used it is switched on once:
+        # youtube_tools.switch_on_if_used).
+        "youtube_import": False,
+        # The Weather channel (2) and the TVs' severe-weather popups; off,
+        # nothing is asked of the weather services (2026-12-09).
+        "weather": True,
+        # Adult channels, behind their PIN: off unless switched on (a
+        # server that had a PIN is switched on once: adult_feature).
+        "adult": False,
+        # Lyrics looked up on LRCLIB and saved beside the songs
+        # (krevon/music_lyrics_lookup.py): off unless switched on.
+        "lyrics_lookup": False,
+        # An artist with no description gets a short bio from Wikipedia,
+        # found through MusicBrainz (krevon/music_bio.py, 2026-12-17).
+        "artist_bios": True,
+        # A show's theme (a theme.mp3 in its folder) plays quietly on the
+        # show's page on the TVs (krevon/show_themes.py, 2026-12-13); each
+        # TV has its own switch too.
+        "theme_music": True,
         # Checked like a value from the file, so a config with no
         # "features" block also gets the switches of installed add-ons.
     }, validate_default=True)

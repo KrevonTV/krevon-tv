@@ -49,7 +49,8 @@ def _adult_content_dir_guard(config, expected_loop: bool = True) -> None:
     """
     import os as _os
     sc = config.station_conf if hasattr(config, "station_conf") else (config.get("station_conf") or {})
-    content_dir = (sc.get("content_dir") or "").strip()
+    # The folder it plays: a playlist's, or its content folder.
+    content_dir = (sc.get("playlist_dir") or sc.get("content_dir") or "").strip()
     if not content_dir:
         return
     try:
@@ -69,15 +70,39 @@ def _adult_content_dir_guard(config, expected_loop: bool = True) -> None:
         return
 
     net_type = (sc.get("network_type") or "").strip().lower()
-    if expected_loop and net_type != "loop":
+    # Adult channels are playlists now (loop stations were converted,
+    # krevon/loop_stations.py); a loop is accepted, it loads as one.
+    if expected_loop and net_type not in ("loop", "playlist"):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=(
                 "Stations pointing at the adult content tree must be "
-                "type=loop and created via the dedicated admin page. "
+                "playlist channels created via the dedicated admin page. "
                 f"Got network_type={net_type!r}, content_dir={content_dir!r}."
             ),
         )
+
+def _radio_warnings(sc: dict, rows: list) -> list:
+    """What a radio channel's settings and library mean for it
+    (krevon/radio_config.py)."""
+    from krevon import radio_config, radio_pool
+    cfg, problems = radio_config.parse_with_problems(sc)
+    out = [f"Radio: {p}." for p in problems]
+    songs = radio_pool.songs_from(rows, cfg.prefer_formats)
+    if not songs:
+        out.append("Radio: no music under the music folder yet (a Library scan finds it).")
+        return out
+    hours = sum(s.duration for s in songs) / 3600
+    need = cfg.rotation.song_separation_hours
+    if need and hours < need:
+        out.append(f"Radio: the library has {hours:.1f} hours of songs, less than the "
+                   f"{need:g} hours before a song may play again; songs will come round sooner.")
+    artists = len({s.artist_key for s in songs})
+    if cfg.rotation.artist_separation and artists <= cfg.rotation.artist_separation:
+        out.append(f"Radio: {artists} artist(s) in the library; an artist will come round "
+                   f"sooner than every {cfg.rotation.artist_separation + 1} songs.")
+    return out
+
 
 def _playlist_warnings(config) -> list:
     """Return human-readable warnings for a playlist station config.
@@ -141,6 +166,8 @@ def _playlist_warnings(config) -> list:
                 f"No playable files indexed under {playlist_dir!r} yet. "
                 f"Run a Library scan, then generate the schedule."
             )
+        if (sc.get("playlist_mode") or "") == "radio":
+            warnings.extend(_radio_warnings(sc, rows))
     except Exception:
         # Don't block save on a library_io failure — best-effort hint only.
         pass
@@ -299,9 +326,9 @@ def list_stations():
                 # leaked into the regular Stations admin list. Fixed
                 # 2026-05-01 to drill into station_conf properly.
                 conf = s.get("station_conf") or s
-                if (str(conf.get("network_type") or "")).lower() != "loop":
+                if (str(conf.get("network_type") or "")).lower() not in ("loop", "playlist"):
                     return False
-                cd = (conf.get("content_dir") or "").strip().rstrip("/")
+                cd = (conf.get("playlist_dir") or conf.get("content_dir") or "").strip().rstrip("/")
                 if not cd:
                     return False
                 return cd == adult_root or cd.startswith(adult_root + "/")
@@ -309,7 +336,7 @@ def list_stations():
 
     # Apply features-disabled filter: stations bound to a disabled
     # feature should be hidden from the admin Stations list (parallel
-    # to how they're hidden in the on-TV guide).
+    # to how they're hidden in the Guide).
     features = (conf.get("features") or {}) if isinstance(conf, dict) else {}
     if isinstance(features, dict):
         ppv_off = features.get("ppv") is False
@@ -420,7 +447,7 @@ def get_server_info():
         "server_port": server_port,
         "tmdb_configured": tmdb_configured,
         "day_parts": day_parts,
-        "network_types": ["standard", "guide", "streaming", "web", "loop"],
+        "network_types": ["standard", "playlist", "guide", "web"],
         "break_strategies": ["standard", "end", "center"],
         "media_filters": ["video", "audio", "mixed"],
         "role": role,
@@ -459,7 +486,7 @@ def get_station_template(template_name: str):
     import os as _os
 
     ALLOWED = {
-        "loop", "music", "playlist", "standard", "streaming", "web",
+        "loop", "music", "playlist", "radio", "standard", "streaming", "web",
     }
     if template_name not in ALLOWED:
         raise HTTPException(status_code=404, detail=f"Unknown template '{template_name}'.")
@@ -490,6 +517,9 @@ def get_station_template(template_name: str):
         "/app/media/music":       ("content_dir",     "music"),
     }
     sc = template.get("station_conf", {})
+    # A radio channel's songs are the music folder (2026-12-10).
+    if sc.get("playlist_dir") == "/app/media/music" and library_roots.get("music"):
+        sc["playlist_dir"] = library_roots["music"]
     for legacy_path, (field, root_key) in legacy_to_root_key.items():
         if sc.get(field) == legacy_path:
             override = library_roots.get(root_key)
@@ -551,6 +581,23 @@ def _create_station_locked(config: StationConfigRequest):
                 "system. Add or remove rental slots by editing the "
                 "`games_rentals` block in main_config.json — you can't make "
                 "a one-off emulator station by hand."
+            ),
+        )
+
+    # Web and Streaming are no longer made by hand (2026-12-08). Web is
+    # the kind Krevon's own channels are (Weather, PPV, TV Shows, Music,
+    # Studio: made by their bootstraps); a page of the user's own shows
+    # on the Linux, Windows and Mac TVs but not on an Apple TV (no web
+    # view there). Streaming is retired: existing ones are left as they
+    # are, no new ones. Editing an existing station of either kind still
+    # works.
+    if new_type in ("web", "streaming"):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=(
+                "Web and Streaming channels can't be created any more: web is "
+                "the kind Krevon's own channels are, and streaming channels are "
+                "retired. A channel of your own: Standard or Playlist."
             ),
         )
 

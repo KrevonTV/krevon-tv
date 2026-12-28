@@ -79,6 +79,10 @@ def _standby_for(station: dict) -> str:
 
 # Tuner outcome codes — internal to the tuner thread, used to
 # signal what kind of state transition occurred.
+class _AlreadyPlaying(Exception):
+    """The song due was queued ahead and is playing: nothing to load."""
+
+
 class TunerCommand:
     EXIT = "exit"
     CHANNEL_CHANGE = "channel_change"
@@ -148,6 +152,8 @@ class Tuner:
         # JS injection. May be None if QML scene didn't expose the
         # webView object.
         self._web_bridge = web_bridge
+        # The channel whose radio On air page is on screen (None: none).
+        self._radio_page_for = None
         # LibretroItem — Phase 5 game-channel renderer. May be None
         # if QML scene didn't expose libretroItem.
         self._libretro_item = libretro_item
@@ -344,7 +350,10 @@ class Tuner:
                 _notice = ServerNotice.shared()
                 if _notice.visible:
                     if key in ("Enter", "Escape"):
-                        _notice.dismiss()
+                        # OK and Back both dismiss the update notice; on
+                        # the one question it asks (away from home), OK
+                        # is yes and Back is not now.
+                        _notice.answer(key == "Enter")
                     return None
             except Exception as e:  # noqa: BLE001
                 _log.debug("server notice key check failed: %s", e)
@@ -880,6 +889,14 @@ class Tuner:
 
             # Phase 3 dispatches by channel type. Web / emulator /
             # PPV / guide channels arrive in later phases.
+            # A radio channel (playlist_mode radio, 2026-12-10): its On air
+            # page over the schedule playing underneath, kept up from song
+            # to song; gone when the channel is another.
+            radio_here = net_type == "playlist" and (station.get("playlist_mode") or "") == "radio"
+            if radio_here:
+                self._radio_page_show(station)
+            elif self._radio_page_for is not None:
+                self._radio_page_hide()
             if net_type == "standard" or net_type == "playlist":
                 # Playlist routes through the standard tuner: both consume
                 # liquid_blocks via get_play_point. The block-plan shape
@@ -1228,8 +1245,21 @@ class Tuner:
         _log.info("play[%s ch%s]: %s (file_skip=%.1f wait=%.1fs)",
                   station.get("network_name"), station.get("channel_number"),
                   url, total_skip, wait_secs)
+        radio = (station.get("network_type") == "playlist"
+                 and (station.get("playlist_mode") or "") == "radio")
+        taken = False
+        if radio and hasattr(self._mpv, "take_queued"):
+            try:
+                taken = bool(self._mpv.take_queued(url, total_skip))
+            except Exception as e:  # noqa: BLE001
+                _log.debug("take_queued raised: %s", e)
+        if taken:
+            _log.info("play[%s ch%s]: %s (queued ahead, no gap)",
+                      station.get("network_name"), station.get("channel_number"), url)
         try:
             t0 = time.monotonic()
+            if taken:
+                raise _AlreadyPlaying
             # Pass start= as a loadfile option so mpv begins at the
             # right offset from the FIRST byte. The previous "play()
             # then post-load seek after 200ms" pattern raced HTTP+AVI:
@@ -1238,10 +1268,16 @@ class Tuner:
             # after cutover — every tune-back to Crime TV restarted
             # the same episode at the same spot despite the cursor
             # advancing correctly. start= avoids the race entirely.
-            self._mpv.play(url, start_seconds=total_skip, audio_lang=audio_lang)
+            gain = getattr(entry, "gain_db", None)
+            if gain is not None:
+                self._mpv.play(url, start_seconds=total_skip, audio_lang=audio_lang, gain_db=gain)
+            else:
+                self._mpv.play(url, start_seconds=total_skip, audio_lang=audio_lang)
             play_ms = (time.monotonic() - t0) * 1000
             if play_ms > 50:
                 _log.info("mpv.play took %.0fms for %s", play_ms, url)
+        except _AlreadyPlaying:
+            pass
         except Exception as e:
             _log.warning("mpv.play raised for %s: %s", url, e)
             return
@@ -1278,6 +1314,8 @@ class Tuner:
         # true between loadfiles).
         deadline = time.monotonic() + max(0.5, wait_secs or 60.0)
         grace_until = time.monotonic() + 3.0
+        # A radio channel: the next song queued this long before the change.
+        queue_at = deadline - self._RADIO_QUEUE_AHEAD_S if radio else None
         # Squeezed end credits (per-station squeeze_credits, 2026-10-06):
         # credits_at is the FILE second the credits roll (master plan,
         # after the last spoken line); this entry started at total_skip.
@@ -1306,6 +1344,9 @@ class Tuner:
                     step = max(0.05, min(step, squeeze_at - time.monotonic()))
                 if self._interruptible_sleep(step):
                     return   # channel change / stop
+                if queue_at is not None and time.monotonic() >= queue_at:
+                    queue_at = None
+                    self._queue_next_song(station, deadline - time.monotonic())
                 if time.monotonic() >= grace_until and self._mpv.playback_ended():
                     left = deadline - time.monotonic()
                     if left > 5.0:
@@ -2121,6 +2162,55 @@ class Tuner:
             return
         if row and row[0]:
             self._show_return = (int(ch), row[0], time.monotonic())
+
+    _RADIO_QUEUE_AHEAD_S = 8.0
+
+    def _queue_next_song(self, station: dict, seconds_left: float) -> None:
+        """The song after this one (the next block's), queued in mpv now so
+        it plays on with no gap (mpv_item.queue_next)."""
+        if not hasattr(self._mpv, "queue_next"):
+            return
+        try:
+            when = datetime.datetime.now() + datetime.timedelta(seconds=max(0.0, seconds_left) + 0.5)
+            pp = LiquidManager().get_play_point(station.get("network_name"), when)
+            entry = pp.plan[pp.index] if pp and getattr(pp, "plan", None) else None
+            path = getattr(entry, "path", None)
+            if not path or float(getattr(pp, "offset", 0) or 0) > 3.0 \
+                    or float(getattr(entry, "skip", 0) or 0) > 0:
+                return
+            from krevon.media_path import resolve_library_path
+            gain = getattr(entry, "gain_db", None)
+            if gain is not None:
+                self._mpv.queue_next(resolve_library_path(path), gain)
+            else:
+                self._mpv.queue_next(resolve_library_path(path))
+        except Exception as e:  # noqa: BLE001
+            _log.debug("next song not queued: %s", e)
+
+    def _radio_page_show(self, station: dict) -> None:
+        ch_num = station.get("channel_number")
+        if self._web_bridge is None or self._radio_page_for == ch_num:
+            return
+        try:
+            conf = StationManager().server_conf or {}
+        except Exception:
+            conf = {}
+        from urllib.parse import quote
+        from PySide6.QtCore import QUrl
+        url = (f"http://localhost:{listen_port.port(conf)}/static/music/radio.html"
+               f"?channel={quote(str(ch_num if ch_num is not None else ''))}")
+        _log.info("radio station %s (ch %s) → On air page", station.get("network_name"), ch_num)
+        self._web_bridge.request_load_url.emit(QUrl(url))
+        self._web_bridge.request_set_visible.emit(True)
+        self._radio_page_for = ch_num
+
+    def _radio_page_hide(self) -> None:
+        self._radio_page_for = None
+        if self._web_bridge is None:
+            return
+        from PySide6.QtCore import QUrl
+        self._web_bridge.request_set_visible.emit(False)
+        self._web_bridge.request_load_url.emit(QUrl("about:blank"))
 
     def _show_page_url(self, web_url: str, ch_num) -> str:
         """The show page in place of the TV Shows start page, when an

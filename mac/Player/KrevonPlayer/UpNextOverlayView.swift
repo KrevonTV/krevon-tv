@@ -40,7 +40,7 @@ struct UpNextOverlayView: View {
         HStack(spacing: 22 * s) {
             // Next episode's still (16:9), left.
             if let url = upNext.stillURL {
-                AsyncImage(url: url) { phase in
+                ProvenImage(url: url) { phase in
                     switch phase {
                     case .success(let image):
                         image.resizable().aspectRatio(contentMode: .fill)
@@ -82,11 +82,15 @@ struct UpNextOverlayView: View {
                     .truncationMode(.tail)
                     .padding(.top, 4 * s)
 
+                // A remote's keys: the phone and iPad have Cancel and
+                // Play next buttons by the card instead.
+                #if !os(iOS)
                 Text("OK to play now · Back to cancel")
                     .font(.system(size: fontBase * 0.095))
                     .foregroundStyle(Color(red: 0.49, green: 0.58, blue: 0.71))
                     .lineLimit(1)
                     .truncationMode(.tail)
+                #endif
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         }

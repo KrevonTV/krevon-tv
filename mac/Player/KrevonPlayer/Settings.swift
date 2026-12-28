@@ -148,6 +148,23 @@ struct Settings: Equatable {
     /// version; ServerUpdateNotice.swift, 2026-11-30). Off: never shown.
     var serverUpdateNotices: Bool = true
 
+    /// A popup over whatever plays when the server reports a severe
+    /// weather alert for its place (WeatherAlertMonitor). On by default;
+    /// off on this TV only. Set on the TV or from the server's TVs page
+    /// (2026-12-09, as the Linux TVs' weather_alert_enabled).
+    var weatherAlerts: Bool = true
+
+    /// A show's theme music on its page (a theme.mp3 in the show's
+    /// folder, played quietly on a loop while the page is open). On by
+    /// default; off on this TV only. Set on the TV or from the server's
+    /// TVs page (2026-12-13, as the Linux TVs' theme_music_enabled; the
+    /// server has its own switch for the house).
+    var themeMusic: Bool = true
+
+    /// Start on the channel last watched. Off: start on the first
+    /// channel (2026-12-09, as the Linux TVs' recall_last_channel).
+    var recallLastChannel: Bool = true
+
     /// Cached shared secret pulled from master's
     /// /system/credentials/media. Sent in X-Krevon-Media-Auth on every
     /// HTTP media request (and as an mpv http-header-fields option so
@@ -188,7 +205,7 @@ struct Settings: Equatable {
 
 extension Settings: Codable {
     private enum CodingKeys: String, CodingKey {
-        case serverPort, bonjourName, bonjourEnabled, masterURL, launchAtLogin, kioskMode, cachedMediaSecret, cachedMediaSecretBoundMasterURL, setupComplete, setupClaimToken, systemSetupCompleted, disabledChannels, subtitlesDefaultOn, channelLockPin, migrationVersion, installUpdatesAtNight, serverUpdateNotices
+        case serverPort, bonjourName, bonjourEnabled, masterURL, launchAtLogin, kioskMode, cachedMediaSecret, cachedMediaSecretBoundMasterURL, setupComplete, setupClaimToken, systemSetupCompleted, disabledChannels, subtitlesDefaultOn, channelLockPin, migrationVersion, installUpdatesAtNight, serverUpdateNotices, weatherAlerts, themeMusic, recallLastChannel
     }
 
     /// Custom encode so `masterURL: nil` shows as `"masterURL": null`
@@ -223,6 +240,9 @@ extension Settings: Codable {
         try c.encode(subtitlesDefaultOn, forKey: .subtitlesDefaultOn)
         try c.encode(installUpdatesAtNight, forKey: .installUpdatesAtNight)
         try c.encode(serverUpdateNotices, forKey: .serverUpdateNotices)
+        try c.encode(weatherAlerts, forKey: .weatherAlerts)
+        try c.encode(themeMusic, forKey: .themeMusic)
+        try c.encode(recallLastChannel, forKey: .recallLastChannel)
         try c.encode(channelLockPin, forKey: .channelLockPin)
         try c.encode(migrationVersion, forKey: .migrationVersion)
     }
@@ -265,6 +285,9 @@ extension Settings: Codable {
         self.subtitlesDefaultOn = try c.decodeIfPresent(Bool.self, forKey: .subtitlesDefaultOn) ?? false
         self.installUpdatesAtNight = try c.decodeIfPresent(Bool.self, forKey: .installUpdatesAtNight) ?? true
         self.serverUpdateNotices = try c.decodeIfPresent(Bool.self, forKey: .serverUpdateNotices) ?? true
+        self.weatherAlerts = try c.decodeIfPresent(Bool.self, forKey: .weatherAlerts) ?? true
+        self.themeMusic = try c.decodeIfPresent(Bool.self, forKey: .themeMusic) ?? true
+        self.recallLastChannel = try c.decodeIfPresent(Bool.self, forKey: .recallLastChannel) ?? true
         self.channelLockPin = try c.decodeIfPresent(String.self, forKey: .channelLockPin) ?? ""
         // Absent = a file from before migrations existed: run them all.
         self.migrationVersion = try c.decodeIfPresent(Int.self, forKey: .migrationVersion) ?? 0

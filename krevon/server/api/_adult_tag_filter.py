@@ -48,6 +48,10 @@ def caller_has_adult_access(request: Request) -> bool:
 
     Returns False otherwise — callers use this to decide whether to
     filter results, not to short-circuit with a 401."""
+    # The Adult channels switch off: nobody (2026-12-09).
+    from krevon import adult_feature
+    if not adult_feature.adult_on():
+        return False
     # Lazy imports to avoid a circular at package load time.
     try:
         from krevon.server.api.adult import _validate_token

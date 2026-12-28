@@ -33,6 +33,48 @@ _POST = "postbump"
 # Index keys that are not programmes.
 _NOT_PROGRAMMES = ("sign_off", "off_air")
 
+# A break's bump on a station with no bumps to play: the Station ID
+# (2026-12-08). Under 5 s, so the TVs draw no "Coming up next" corner
+# over it (they do from 5 s: PlaybackController.comingUpMinSeconds,
+# qt/tuner._COMING_UP_MIN_S); mid-break the next thing is the same show.
+STATION_ID_BUMP_SECONDS = 4.0
+
+
+def bump_source(rows, network_name, bump_dir=None, bumps_root=None) -> Dict[str, Any]:
+    """What a library station's breaks open and close with, by the rule
+    ShowCatalog._load_from_library follows (2026-12-08):
+
+    - "own": the bumps in its own folder (the one its Bump folder names,
+      else the one named after the station; either capitalisation);
+    - "shared": none of its own, so the bumps loose in the bumps library
+      (in no folder);
+    - "station_id": no bumps at all, so its Station ID (station_id_bump).
+
+    A folder that belongs to no station is played by none. `rows` are
+    library rows ({content_type, derived_tag, bump_theme}). Returns
+    {"source", "folder", "count"}."""
+    bumps = [r for r in rows if (r.get("content_type") or "") == "bump"]
+    wanted = [w for w in (ShowCatalog.bump_folder_named(bump_dir, bumps_root), network_name) if w]
+    for w in wanted:
+        own = [r for r in bumps
+               if (r.get("derived_tag") or "").casefold() == w.casefold()]
+        if own:
+            return {"source": "own", "folder": own[0]["derived_tag"], "count": len(own)}
+    loose = [r for r in bumps if not r.get("derived_tag") and not r.get("bump_theme")]
+    if loose:
+        return {"source": "shared", "folder": None, "count": len(loose)}
+    return {"source": "station_id", "folder": None, "count": 0}
+
+
+def station_id_bump() -> CatalogEntry:
+    """The stand-in bump: the shipped black filler, which every TV and
+    Live TV plays as the channel's own Station ID (screens.is_gap_filler;
+    black until the master has rendered the ID). Before, a station with
+    no bumps had no breaks at all: every commercial in one long run."""
+    from krevon import screens
+    return CatalogEntry(screens.FILLER_PATHS[0], STATION_ID_BUMP_SECONDS, "station_id",
+                        content_type="bump", media_type="image")
+
 
 def _clip_seconds(path):
     """Length of a sign-off / off-air video: the container's length to the
@@ -449,7 +491,8 @@ class ShowCatalog:
                 # regular bucket; themed children land in the
                 # bump_theme_index for find_bump to consult against
                 # active Pool Calendar bump rules.
-                if tag == own_bump_folder:
+                if tag and own_bump_folder \
+                        and tag.casefold() == own_bump_folder.casefold():
                     self.has_per_station_bumps = True
                     if bump_theme:
                         self.bump_theme_index.setdefault(bump_theme, []).append(ce)
@@ -493,45 +536,21 @@ class ShowCatalog:
 
             self.clip_index.setdefault(bucket, []).append(ce)
 
-        # Bump legacy fallback: if we found NO bumps under
-        # bumps/{station_name}/, treat all library bumps as the
-        # candidate pool (existing behavior). Means installs that
-        # haven't reorganized into per-station folders keep working.
-        #
-        # CROSS-STATION GUARD (2026-05-10 prod bug fix): exclude
-        # bumps whose derived_tag matches ANY other station's
-        # network_name. Without this, a station that has no
-        # per-station folder of its own would pull in direct
-        # children of OTHER stations' folders (e.g. bumps/CrimeTV/
-        # regular.mp4 has derived_tag="CrimeTV" and bump_theme=NULL,
-        # so the old logic accepted it for two household channels'
-        # fallback pools). The original assumption — "first-level
-        # subfolders are non-station-named" — breaks the moment any
-        # subfolder IS named after a station.
+        # A station with no bump folder of its own plays the bumps loose
+        # in the bumps library (no folder): the shared house bumps. A bump
+        # in a folder plays only on the station that folder belongs to
+        # (its name, or the station's "Bump folder"); a folder that
+        # belongs to no station is played by none (2026-12-08). Before,
+        # such a station took every folder not named after another
+        # station, so a station's bumps kept under another folder name
+        # (or another capitalisation) aired on every channel without its
+        # own. No bumps at all: the breaks use the Station ID
+        # (station_id_bump).
         if not self.has_per_station_bumps:
-            try:
-                _other_station_names = {
-                    s.get("network_name")
-                    for s in StationManager().stations
-                    if s.get("network_name")
-                       and s.get("network_name") != station_name
-                }
-            except Exception:  # noqa: BLE001
-                _other_station_names = set()
             for entry_dict in ShowCatalog._library_rows_cached(io):
                 if (entry_dict.get("content_type") or "feature") != "bump":
                     continue
-                # Skip themed bumps in legacy mode — they belong to
-                # other stations' per-station folders. Only direct
-                # children of bumps root + first-level subfolders
-                # (which are non-station-named) qualify.
-                if entry_dict.get("bump_theme"):
-                    continue
-                # Skip bumps whose top-level subfolder is another
-                # station's name — that's their per-station folder,
-                # not a generic theme bucket.
-                tag = entry_dict.get("derived_tag")
-                if tag and tag in _other_station_names:
+                if entry_dict.get("derived_tag") or entry_dict.get("bump_theme"):
                     continue
                 ce = self._library_row_to_catalog_entry(entry_dict, rotation)
                 self.clip_index.setdefault(bump_bucket, []).append(ce)
@@ -600,6 +619,7 @@ class ShowCatalog:
         from krevon.station_manager import StationManager
         from krevon.db_util import connect_db
         t0 = time.monotonic()
+        cpu0 = time.thread_time()
         try:
             db_path = StationManager().server_conf["db_path"]
         except Exception as e:  # noqa: BLE001
@@ -752,14 +772,22 @@ class ShowCatalog:
                 self.tag_index[tid] = ce_list
 
         elapsed_ms = (time.monotonic() - t0) * 1000.0
+        # The 500 ms bar is on the work this build does, so it is held
+        # against the time this thread spent on it, not the clock on
+        # the wall. At a start that falls on the weekly auto-extend,
+        # a dozen stations load at once and each build waits its turn:
+        # the same 115 ms of work read 560 to 620 ms on the clock for
+        # three stations and warned, with nothing to look into
+        # (2026-12-26).
+        work_ms = (time.thread_time() - cpu0) * 1000.0
         self._l.info(
-            "Phase 3b tag_index: built %d tag(s) in %.0fms",
-            len(self.tag_index), elapsed_ms,
+            "Phase 3b tag_index: built %d tag(s) in %.0fms (%.0fms of work)",
+            len(self.tag_index), elapsed_ms, work_ms,
         )
-        if elapsed_ms > 500:
+        if work_ms > 500:
             self._l.warning(
-                "Phase 3b tag_index build exceeded 500ms threshold "
-                "(per locked Q7) — investigate.",
+                "Phase 3b tag_index build took %.0fms of work, over the "
+                "500ms threshold (per locked Q7) — investigate.", work_ms,
             )
 
     # Process-level cache shared across all station catalog loads.
@@ -886,7 +914,7 @@ class ShowCatalog:
         """The folder of the bumps library this library station plays
         its bumps from: the one bump_dir names when the library has
         it, else the one named after the station. (No bumps in either:
-        _load_from_library falls back to every bump, as it always has.)"""
+        _load_from_library uses the loose bumps, those in no folder.)"""
         station_name = self.config["network_name"]
         bump_dir = self.config.get("bump_dir")
         if not (isinstance(bump_dir, str) and bump_dir.strip()):
@@ -920,7 +948,7 @@ class ShowCatalog:
             self._l.warning(
                 "%s: its bump folder %r is not a folder of the bumps library "
                 "(or has no bumps yet); using the folder named after the "
-                "station, else every bump", station_name, bump_dir)
+                "station, else the bumps in no folder", station_name, bump_dir)
         return station_name
 
     @staticmethod
@@ -1612,10 +1640,17 @@ class ShowCatalog:
     # Breaks
 
     def _break_bumps(self, when, target_duration, bump_dir, lookahead):
-        """The opening and closing bump of one break. (An "autobump" block
-        a station file may still carry is retired: nothing reads it.)"""
+        """The opening and closing bump of one break; the Station ID when
+        the station has no bumps to play. (An "autobump" block a station
+        file may still carry is retired: nothing reads it.)"""
         def regular(position):
-            return self.find_bump(target_duration, when, position, bump_tag=bump_dir, lookahead=lookahead)
+            try:
+                return self.find_bump(target_duration, when, position, bump_tag=bump_dir,
+                                      lookahead=lookahead)
+            except (NoFillerContentFound, MatchingContentNotFound):
+                if target_duration < 3 * STATION_ID_BUMP_SECONDS:
+                    raise   # no room for it: no break here, as before
+                return station_id_bump()
 
         return regular(_PRE), regular(_POST)
 
@@ -1640,25 +1675,27 @@ class ShowCatalog:
                 reel = self.find_commercial(target_duration, when, commercial_dir, content_decade=content_decade)
             left -= reel.duration
             reels.append(reel)
+        if not reels:
+            # no room for a commercial: the opening bump alone, never two
+            # bumps in a row (2026-12-08)
+            closer = None
         return ReelBlock(opener, reels, closer)
 
     def _commercial_free_fill(self, when, length, bump_dir=None):
         """The time a show leaves free on a commercial-free station
-        (2026-12-07): a few bumps, up to the station's break length
-        (each once, least played first), then the Station ID for the
-        rest: the be-right-back filler, which the TVs play as the
+        (2026-12-07): one bump (least played first; 2026-12-08, it was a
+        few in a row), then the Station ID for the rest: the be-right-back filler, which the TVs play as the
         station's Station ID loop. The Coming Up card is not here: it is
         the block's last clip (LiquidBlock.make_plan), right before the
         next show. One pod, so the show before it plays straight through."""
         allowance = min(float(length), float(self.config.get("break_duration") or 120))
         bumps, used = [], 0.0
-        while allowance - used >= 1:
-            try:
-                bump = self.find_bump(allowance - used, when, "fill", bump_tag=bump_dir)
-            except (MatchingContentNotFound, NoFillerContentFound):
-                break
-            if bump is None or bump in bumps:
-                break
+        # One bump, then the Station ID: never two bumps in a row (2026-12-08).
+        try:
+            bump = self.find_bump(allowance, when, "fill", bump_tag=bump_dir)
+        except (MatchingContentNotFound, NoFillerContentFound):
+            bump = None
+        if bump is not None:
             bump.count += 1
             bumps.append(bump)
             used += bump.duration

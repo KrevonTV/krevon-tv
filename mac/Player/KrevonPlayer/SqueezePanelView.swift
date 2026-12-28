@@ -90,7 +90,7 @@ struct SqueezePanelView: View {
 
             HStack(alignment: .center, spacing: w * 0.02) {
                 if let url = squeeze.stillURL {
-                    AsyncImage(url: url) { phase in
+                    ProvenImage(url: url) { phase in
                         if let img = phase.image {
                             img.resizable().aspectRatio(contentMode: .fill)
                         } else {
@@ -160,7 +160,7 @@ struct SqueezePanelView: View {
             .font(.system(size: screenHeight * 0.055, weight: .bold))
             .foregroundStyle(.white)
         if let url = squeeze.channelLogoURL {
-            AsyncImage(url: url) { phase in
+            ProvenImage(url: url) { phase in
                 if let img = phase.image {
                     img.resizable().aspectRatio(contentMode: .fit)
                 } else {

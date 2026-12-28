@@ -31,7 +31,7 @@ The routes are grouped by the first part of the path:
 | `/incoming/…`, `/housekeeping/…`, `/library-health/…` | New files waiting to be filed, clean-up, and the library's health checks | `incoming.py`, `housekeeping.py`, `library_health.py` |
 | `/ppv/…`, `/games/…`, `/studio/…` | The PPV channel, game rentals and the Studio channel | `ppv.py`, `game_rentals.py`, `studio.py` |
 | `/media/…`, `/livetv/…` | Video files for the players, and channels streamed to a browser | `media.py`, `livetv.py` |
-| `/watch-progress/…`, `/export/…`, `/weather/…` | Resume positions, the printable guide, the weather channel's data | `watch_progress.py`, `exports.py`, `weather.py` |
+| `/watch-progress/…`, `/export/…`, `/weather/…` | Resume positions, the Program Guide, the weather channel's data | `watch_progress.py`, `exports.py`, `weather.py` |
 | `/auth/…` | Sign-in, sign-out, users and their capabilities | `auth.py` |
 | `/version` | Product version, API version and build | `version.py` |
 

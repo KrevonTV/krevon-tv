@@ -36,12 +36,28 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 import sqlite3
 import uuid
+from itertools import zip_longest
 from datetime import datetime
-from typing import Any, Dict, Iterable, List, Optional
+from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 from krevon.db_util import connect_db
+
+
+def _fold(text) -> str:
+    """Lowercase with accents taken off (Frédéric -> frederic, Beyoncé ->
+    beyonce), for music search: what is typed matches either way."""
+    import unicodedata
+    t = unicodedata.normalize("NFKD", str(text or ""))
+    return "".join(c for c in t if not unicodedata.combining(c)).casefold()
+
+
+def _with_fold(connection):
+    """The connection with kfold() for SQL (accent-free, lowercase)."""
+    connection.create_function("kfold", 1, _fold, deterministic=True)
+    return connection
 from krevon.station_manager import StationManager
 
 
@@ -92,7 +108,7 @@ def _parse_mv_manual(raw) -> Dict[str, Any]:
 
 # Library category for the Adult Channels feature. Walled off behind
 # a PIN-gated admin page. All tag-based scheduling, regular library
-# admin, on-TV guide, and standard-station pickers MUST default to
+# admin, Guide, and standard-station pickers MUST default to
 # excluding rows with this category. The PIN-gated endpoints pass
 # ``include_adult=True`` (or explicit ``category=ADULT_CATEGORY``)
 # to opt in. See docs/Krevon-Adult-Channels-Kickoff.md.
@@ -301,6 +317,78 @@ def _relink_episode_still(cursor, old_realpath: str, new_realpath: str) -> int:
     return changed
 
 
+def _gain(lufs) -> Optional[float]:
+    """A song's level for the players (krevon/music_loudness.gain_db)."""
+    from krevon.music_loudness import gain_db
+    return gain_db(lufs)
+
+
+RELEASE_KINDS = ("album", "single", "ep")
+
+_SINGLE_NAME = re.compile(r"(?i)[\s\-\u2013\u2014(\[]+single[)\]]?\s*$")
+_EP_NAME = re.compile(r"(?i)[\s\-\u2013\u2014(\[]+e\.?p\.?[)\]]?\s*$")
+
+
+def _whole(numbers) -> bool:
+    """The songs are numbered 1, 2, ... with none missing: the whole of a
+    release, not a few songs of a longer album."""
+    got = []
+    for n in numbers or []:
+        m = re.match(r"\s*(\d+)", str(n if n is not None else ""))
+        if not m:
+            return False
+        got.append(int(m.group(1)))
+    return bool(got) and sorted(got) == list(range(1, len(got) + 1))
+
+
+_MORE = re.compile(r"\s*[(\[\-/:\u2013\u2014]|\s+(feat|ft|featuring)\b")
+
+
+def _named_after(name: str, title: str) -> bool:
+    """The release is named after the song: the same, or one is the other
+    with more after it in brackets or after a dash, slash or "feat."
+    ("Angeles (Live)" and "Angeles"; not "Love" and "Love Me Do")."""
+    a, b = sorted((_fold(name).strip(), _fold(title).strip()), key=len)
+    if len(a) < 2 or not b.startswith(a):
+        return False
+    return a == b or bool(_MORE.match(b[len(a):]))
+
+
+def release_kind(name: Optional[str], titles: List[str], numbers=None, seconds: float = 0) -> str:
+    """"album", "single" or "ep" for a release, from its name and its songs
+    (2026-12-11: a single bought from a store is tagged as an album named
+    after its song, so every single was a one-song album among the real
+    ones). A single: one to three songs and the release is named after one
+    of them (not when they are numbered as songs from further into an
+    album: a lone track 7), or it is named "... - Single". An EP: named
+    "... EP" (up to
+    eight songs), or four to six songs under half an hour that are the
+    whole release (numbered 1 to n: five songs of a twelve-song album stay
+    an album). Songs with no album at all are singles. Anything else is an
+    album; no outside lookup, so it is the same on every server."""
+    name = (name or "").strip()
+    n = len(titles)
+    if not name:
+        return "single"
+    if _SINGLE_NAME.search(name) and n <= 4:
+        return "single"
+    if _EP_NAME.search(name) and n <= 8:
+        return "ep"
+    numbered = [x for x in (numbers or []) if str(x if x is not None else "").strip()]
+    if n <= 3 and (not numbered or _whole(numbers)):
+        if any(_named_after(name, t or "") for t in titles):
+            return "single"
+    if 4 <= n <= 6 and 0 < (seconds or 0) < 1800 and _whole(numbers):
+        return "ep"
+    return "album"
+
+
+def _artist_key_of(row: Dict[str, Any]) -> Optional[str]:
+    """A music row's artist key, as ARTIST_KEY in SQL."""
+    return (row.get("artist_override") or row.get("album_artist") or row.get("artist")
+            or row.get("derived_tag"))
+
+
 def apply_episode_still_moves(db_path: str, still_dir: Optional[str] = None) -> int:
     """Move the cached images of committed moves, in the order they were
     made (a renumber goes A → pending → B), with the TMDB note that marks
@@ -321,8 +409,8 @@ def apply_episode_still_moves(db_path: str, still_dir: Optional[str] = None) -> 
     dropped_names = []
     done_ids = []
     for row_id, old, new in rows:
-        done_ids.append(row_id)
         if not os.path.isdir(still_dir):
+            done_ids.append(row_id)        # no stills kept here: nothing to move
             continue
         if any(os.path.exists(os.path.join(still_dir, name(new) + e)) for e in _STILL_EXTS):
             # The new file has its own still already: the old one is left
@@ -333,7 +421,9 @@ def apply_episode_still_moves(db_path: str, still_dir: Optional[str] = None) -> 
                     dropped_names.append(name(old))
                 except OSError:
                     pass
+            done_ids.append(row_id)
             continue
+        failed = False
         for ext in _STILL_EXTS:
             src = os.path.join(still_dir, name(old) + ext)
             if os.path.exists(src):
@@ -341,8 +431,15 @@ def apply_episode_still_moves(db_path: str, still_dir: Optional[str] = None) -> 
                     os.replace(src, os.path.join(still_dir, name(new) + ext))
                     moved_names.append((name(old), name(new)))
                 except OSError as e:
-                    _log.warning("episode still not moved (%s): %s", src, e)
+                    _log.warning("episode still not moved (%s): %s; tried again later", src, e)
+                    failed = True
                 break
+        if failed:
+            # Kept, and the moves after it wait too (a renumber's moves
+            # come in order: A → pending → B). It was dropped from the
+            # list though the image never moved (review 2026-12-09).
+            break
+        done_ids.append(row_id)
     if moved_names or dropped_names:
         try:
             from krevon import tmdb_refresh
@@ -633,6 +730,18 @@ _TMDB_FIELDS = (
 )
 
 
+# The Krevon mixes made last (list_mixes, _mix_genres): (signature, value).
+_MIX_CACHE: Dict[str, Tuple[Any, Any]] = {}
+
+
+def mix_day() -> str:
+    """The Krevon mixes' day: it turns at 03:00, not midnight (2026-12-10:
+    the mixes are made then for everyone, and don't change under someone
+    listening late)."""
+    import datetime as _dt
+    return (_dt.datetime.now() - _dt.timedelta(hours=3)).date().isoformat()
+
+
 class LibraryIO:
     """DB I/O for library_entries + station_rotation.
 
@@ -695,6 +804,10 @@ class LibraryIO:
                 )
             """)
             cursor.execute("CREATE INDEX IF NOT EXISTS idx_library_realpath ON library_entries(realpath)")
+            # Schedules name files by `path`; the guide (Plex/Jellyfin's
+            # and the printed one) looks each programme up by it, a full
+            # scan per file without this (review 2026-12-09).
+            cursor.execute("CREATE INDEX IF NOT EXISTS idx_library_path ON library_entries(path)")
             cursor.execute("CREATE INDEX IF NOT EXISTS idx_library_derived_tag ON library_entries(derived_tag)")
             cursor.execute("CREATE INDEX IF NOT EXISTS idx_library_content_type ON library_entries(content_type)")
 
@@ -773,13 +886,13 @@ class LibraryIO:
                 cursor.execute("ALTER TABLE library_entries ADD COLUMN show_poster_url TEXT")
 
             # Movie backdrop (TMDB /movie/{id}.backdrop_path). 16:9
-            # landscape art for the on-TV guide top panel and
+            # landscape art for the Guide top panel and
             # anywhere else that wants a hero image rather than a
             # portrait poster. image_url stays the portrait poster
             # for movies (used in browse-by-movie grids); this is the
             # complementary landscape art. NULL on TV episodes and
             # any movie TMDB didn't return a backdrop for.
-            # 2026-05-09: introduced after the on-TV guide top panel
+            # 2026-05-09: introduced after the Guide top panel
             # was cropping movie posters when an override was active.
             if "movie_backdrop_path" not in existing_cols:
                 cursor.execute(
@@ -814,6 +927,12 @@ class LibraryIO:
                 cursor.execute("ALTER TABLE library_entries ADD COLUMN file_size INTEGER")
             if "mtime" not in existing_cols:
                 cursor.execute("ALTER TABLE library_entries ADD COLUMN mtime REAL")
+
+            # What a release is, set by hand (2026-12-11, schema 14):
+            # "album", "single" or "ep" on an album's songs, for the ones
+            # release_kind() reads wrong from the tags. NULL: by the tags.
+            if "release_kind" not in existing_cols:
+                cursor.execute("ALTER TABLE library_entries ADD COLUMN release_kind TEXT")
 
             # Content fingerprint (2026-05-07): partial sha1 of (head 64KB
             # || tail 64KB || file_size) used as a tiebreaker when
@@ -1135,6 +1254,20 @@ class LibraryIO:
                     "CREATE INDEX IF NOT EXISTS idx_library_folder_id "
                     "ON library_entries(folder_id)"
                 )
+            # The album's artist (krevon/music_album_artist.py, 2026-12-09):
+            # the file's album-artist tag ("" when none, NULL until read)
+            # and the album's artist worked out from its songs, which
+            # artists and albums group by. Last, after every column an
+            # older player knows (columns are only ever added at the end).
+            if "album_artist_tag" not in existing_cols:
+                cursor.execute("ALTER TABLE library_entries ADD COLUMN album_artist_tag TEXT")
+            if "album_artist" not in existing_cols:
+                cursor.execute("ALTER TABLE library_entries ADD COLUMN album_artist TEXT")
+            # A song's integrated loudness (LUFS; krevon/music_loudness.py,
+            # 2026-12-10): NULL until measured, -999 when it can't be. At
+            # the end too.
+            if "loudness_lufs" not in existing_cols:
+                cursor.execute("ALTER TABLE library_entries ADD COLUMN loudness_lufs REAL")
 
             # Phase 1 of KREVON_GLOBAL_TAGS rollout: library_folders
             # and library_shows identity tables.
@@ -1260,6 +1393,148 @@ class LibraryIO:
                     art        TEXT,
                     played_at  TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
                     PRIMARY KEY (kind, ref)
+                )
+            """)
+            # Profiles (2026-12-10, docs/profiles-scope.md): recently played
+            # per person. music_recent above stays as it was: what was played
+            # before profiles, the household's.
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS music_recent_by_user (
+                    user_id    TEXT NOT NULL,
+                    kind       TEXT NOT NULL,
+                    ref        TEXT NOT NULL,
+                    title      TEXT NOT NULL,
+                    art        TEXT,
+                    played_at  TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                    PRIMARY KEY (user_id, kind, ref)
+                )
+            """)
+            # A playlist is its owner's (music_playlists.owner_id; none: the
+            # household's, as every playlist was before profiles) and seen
+            # by the people it is shared with.
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS music_playlist_shares (
+                    playlist_id INTEGER NOT NULL,
+                    user_id     TEXT NOT NULL,
+                    PRIMARY KEY (playlist_id, user_id)
+                )
+            """)
+            if "owner_id" not in {r[1] for r in cursor.execute("PRAGMA table_info(music_playlists)")}:
+                cursor.execute("ALTER TABLE music_playlists ADD COLUMN owner_id TEXT")
+
+            # TV Shows, phase 1 (2026-12-10): a show's backdrop, logo and
+            # years (krevon/show_art.py fills them from TMDB), and each
+            # person's My List.
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS show_art (
+                    tmdb_show_id   INTEGER PRIMARY KEY,
+                    backdrop_path  TEXT,
+                    logo_path      TEXT,
+                    first_year     TEXT,
+                    last_year      TEXT,
+                    fetched_at     TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                )
+            """)
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS tv_my_list (
+                    user_id      TEXT NOT NULL,
+                    derived_tag  TEXT NOT NULL,
+                    added_at     TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                    PRIMARY KEY (user_id, derived_tag)
+                )
+            """)
+            # Which songs each person plays (schema 13, 2026-12-11;
+            # krevon/music_plays.py): a row per play, for Krevon radio and
+            # "Your most played".
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS music_plays (
+                    user_id    TEXT NOT NULL,
+                    entry_id   INTEGER NOT NULL,
+                    played_at  TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+                )
+            """)
+            cursor.execute("CREATE INDEX IF NOT EXISTS idx_music_plays_user_time "
+                           "ON music_plays (user_id, played_at)")
+            # What a person likes (schema 16, 2026-12-17; krevon/
+            # music_liked.py): songs today, with room for artists, albums
+            # and playlists. `ref`: what the thing is known by; `title`: as
+            # it was said. The newest first is the last row in.
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS music_liked (
+                    user_id   TEXT NOT NULL,
+                    kind      TEXT NOT NULL,
+                    ref       TEXT NOT NULL,
+                    title     TEXT NOT NULL DEFAULT '',
+                    added_at  TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                    PRIMARY KEY (user_id, kind, ref)
+                )
+            """)
+            # Podcasts (schema 17, 2026-12-17; krevon/podcasts.py): a show
+            # once however many follow it, its episodes as its feed lists
+            # them, who follows which show, and where a person is in an
+            # episode.
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS podcast_shows (
+                    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+                    feed_url    TEXT NOT NULL UNIQUE,
+                    title       TEXT NOT NULL DEFAULT '',
+                    author      TEXT NOT NULL DEFAULT '',
+                    description TEXT NOT NULL DEFAULT '',
+                    image_url   TEXT NOT NULL DEFAULT '',
+                    apple_id    TEXT NOT NULL DEFAULT '',
+                    genres      TEXT NOT NULL DEFAULT '[]',
+                    etag        TEXT NOT NULL DEFAULT '',
+                    modified    TEXT NOT NULL DEFAULT '',
+                    checked_at  TIMESTAMP,
+                    problem     TEXT NOT NULL DEFAULT '',
+                    added_at    TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+                )
+            """)
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS podcast_episodes (
+                    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+                    show_id      INTEGER NOT NULL,
+                    guid         TEXT NOT NULL,
+                    title        TEXT NOT NULL DEFAULT '',
+                    description  TEXT NOT NULL DEFAULT '',
+                    published_at TIMESTAMP,
+                    duration     REAL,
+                    audio_url    TEXT NOT NULL,
+                    audio_type   TEXT NOT NULL DEFAULT '',
+                    size         INTEGER,
+                    UNIQUE (show_id, guid)
+                )
+            """)
+            cursor.execute("CREATE INDEX IF NOT EXISTS idx_podcast_episodes_show "
+                           "ON podcast_episodes (show_id, published_at)")
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS podcast_follows (
+                    user_id     TEXT NOT NULL,
+                    show_id     INTEGER NOT NULL,
+                    followed_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                    PRIMARY KEY (user_id, show_id)
+                )
+            """)
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS podcast_places (
+                    user_id    TEXT NOT NULL,
+                    episode_id INTEGER NOT NULL,
+                    position   REAL NOT NULL DEFAULT 0,
+                    played     INTEGER NOT NULL DEFAULT 0,
+                    updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                    PRIMARY KEY (user_id, episode_id)
+                )
+            """)
+            # Artists a person never wants picked for them (schema 15,
+            # 2026-12-14; krevon/music_never.py): `fold` is the name without
+            # case or accents, `artist` as it was said.
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS music_never (
+                    user_id   TEXT NOT NULL,
+                    fold      TEXT NOT NULL,
+                    artist    TEXT NOT NULL,
+                    added_at  TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                    PRIMARY KEY (user_id, fold)
                 )
             """)
 
@@ -1923,6 +2198,17 @@ class LibraryIO:
             cursor.execute("SELECT * FROM library_entries WHERE id = ?", (int(entry_id),))
             row = cursor.fetchone()
             cursor.close()
+            return dict(row) if row else None
+
+    def music_entry_by_path(self, path: str) -> Optional[Dict[str, Any]]:
+        """The music library row a song's path names (its path as the
+        library gives it, or its realpath); None for anything that is not a
+        song in the music library."""
+        with connect_db(self.db_path) as connection:
+            connection.row_factory = sqlite3.Row
+            row = connection.execute(
+                "SELECT * FROM library_entries WHERE category = 'music' "
+                "AND (path = ? OR realpath = ?) LIMIT 1", (path, path)).fetchone()
             return dict(row) if row else None
 
     def get_entry_by_realpath(self, realpath: str) -> Optional[Dict[str, Any]]:
@@ -2621,6 +2907,32 @@ class LibraryIO:
             connection.commit()
             return n
 
+    def season_posters_for_show(self, derived_tag: str) -> List[Dict[str, Any]]:
+        """Each season of a show: its number, episode count, the show's
+        TMDB id (None for a show not matched to TMDB) and its poster (None
+        when it has none), for the show page's poster controls."""
+        with connect_db(self.db_path) as connection:
+            rows = connection.execute(
+                "SELECT season_number, count(*), max(tmdb_show_id), max(season_poster_url) "
+                "FROM library_entries WHERE derived_tag = ? AND season_number IS NOT NULL "
+                "GROUP BY season_number ORDER BY season_number", (derived_tag,)).fetchall()
+        return [{"season": r[0], "episodes": r[1], "tmdb_show_id": r[2], "poster_url": r[3]}
+                for r in rows]
+
+    def set_season_poster_for_show(self, derived_tag: str, season_number: int,
+                                   poster_url: Optional[str]) -> int:
+        """season_poster_url on every episode of one season of a show (by
+        its tag, so a show not matched to TMDB has season posters too)."""
+        with connect_db(self.db_path) as connection:
+            cursor = connection.cursor()
+            cursor.execute(
+                "UPDATE library_entries SET season_poster_url = ?, updated_at = CURRENT_TIMESTAMP "
+                "WHERE derived_tag = ? AND season_number = ?",
+                (poster_url, derived_tag, int(season_number)))
+            n = cursor.rowcount
+            connection.commit()
+            return n
+
     def update_season_poster_for_show_season(self, *, tmdb_show_id: int,
                                               season_number: int,
                                               poster_url: Optional[str]) -> int:
@@ -2646,7 +2958,7 @@ class LibraryIO:
             connection.commit()
             return n
 
-    def list_missing_season_posters(self) -> List[Dict[str, Any]]:
+    def list_missing_season_posters(self, derived_tag: Optional[str] = None) -> List[Dict[str, Any]]:
         """Library rows that have show + season identified but no
         season_poster_url yet. Used by the library_enrich season-
         poster backfill pass so already-enriched episodes get the
@@ -2664,10 +2976,14 @@ class LibraryIO:
             "AND tmdb_show_id IS NOT NULL "
             "AND season_number IS NOT NULL"
         )
+        args: tuple = ()
+        if derived_tag:
+            sql += " AND derived_tag = ?"
+            args = (derived_tag,)
         with connect_db(self.db_path) as connection:
             connection.row_factory = sqlite3.Row
             cursor = connection.cursor()
-            cursor.execute(sql)
+            cursor.execute(sql, args)
             rows = cursor.fetchall()
             cursor.close()
             return [dict(r) for r in rows]
@@ -2771,7 +3087,11 @@ class LibraryIO:
         pagination) is left exactly as-is to avoid any regression.
         """
         offset = max(0, int(offset))
-        limit = max(1, min(200, int(limit)))
+        # Up to 2000 at once: Watch's TV Shows in a browser asks for the
+        # whole list in one go (limit=2000) and was given the first 200,
+        # so a bigger library showed only shows A to somewhere
+        # (2026-12-17). The pages that go 200 at a time still do.
+        limit = max(1, min(2000, int(limit)))
         params: List[Any] = []
         where = ["category = 'shows'"]
         if search:
@@ -3057,12 +3377,81 @@ class LibraryIO:
                 for s in shows:
                     s["eps_content_mismatch"] = cm.get(s["derived_tag"], 0)
 
+            # A show's backdrop, logo and years (TV Shows, 2026-12-10).
+            art = self.show_art(connection, [s.get("tmdb_show_id") for s in shows])
+            for s in shows:
+                s.update(art.get(s.get("tmdb_show_id"), {}))
+
         return {
             "total": total,
             "offset": offset,
             "limit": limit,
             "shows": shows,
         }
+
+    # TMDB's image sizes for a show's backdrop (16:9) and logo (a title
+    # drawn on clear: the hero's name).
+    SHOW_BACKDROP = "https://image.tmdb.org/t/p/w1280"
+    SHOW_LOGO = "https://image.tmdb.org/t/p/w500"
+
+    def show_art(self, connection, tmdb_ids) -> Dict[Any, Dict[str, Any]]:
+        """tmdb_show_id -> {backdrop_url, logo_url, years} for the shows
+        krevon/show_art.py has filled (none yet: left out)."""
+        ids = sorted({int(i) for i in tmdb_ids if i})
+        if not ids:
+            return {}
+        out: Dict[Any, Dict[str, Any]] = {}
+        try:
+            for i in range(0, len(ids), 500):
+                chunk = ids[i:i + 500]
+                for tid, bd, logo, y1, y2 in connection.execute(
+                        "SELECT tmdb_show_id, backdrop_path, logo_path, first_year, last_year FROM show_art "
+                        f"WHERE tmdb_show_id IN ({','.join('?' * len(chunk))})", chunk):
+                    years = (y1 or "") + ("–" + y2 if y2 and y2 != y1 else "")
+                    out[tid] = {"backdrop_url": self.SHOW_BACKDROP + bd if bd else None,
+                                "logo_url": self.SHOW_LOGO + logo if logo else None,
+                                "years": years or None}
+        except sqlite3.OperationalError:
+            return {}
+        return out
+
+    # ---- My List (TV Shows, per person; 2026-12-10) ----------------------
+
+    def my_list(self, user_id: str) -> List[str]:
+        """The shows on a person's My List, newest first."""
+        with connect_db(self.db_path) as cx:
+            return [r[0] for r in cx.execute(
+                "SELECT derived_tag FROM tv_my_list WHERE user_id = ? AND derived_tag NOT LIKE ? "
+                "ORDER BY added_at DESC, rowid DESC", (user_id or "", self.MOVIE_LIST_PREFIX + "%"))]
+
+    # A person's My List holds movies too (2026-12-12): in the same table,
+    # a movie as "movie:<its uuid>" where a show is its tag.
+    MOVIE_LIST_PREFIX = "movie:"
+
+    def movie_my_list(self, user_id: str) -> List[str]:
+        """The movies on a person's My List (entry uuids), newest first."""
+        n = len(self.MOVIE_LIST_PREFIX)
+        with connect_db(self.db_path) as cx:
+            return [r[0][n:] for r in cx.execute(
+                "SELECT derived_tag FROM tv_my_list WHERE user_id = ? AND derived_tag LIKE ? "
+                "ORDER BY added_at DESC, rowid DESC", (user_id or "", self.MOVIE_LIST_PREFIX + "%"))]
+
+    def set_movie_my_list(self, user_id: str, entry_uuid: str, on: bool) -> None:
+        uuid = (entry_uuid or "").strip()
+        if uuid:
+            self.set_my_list(user_id, self.MOVIE_LIST_PREFIX + uuid, on)
+
+    def set_my_list(self, user_id: str, derived_tag: str, on: bool) -> None:
+        tag = (derived_tag or "").strip()
+        if not tag:
+            return
+        with connect_db(self.db_path) as cx:
+            if on:
+                cx.execute("INSERT OR IGNORE INTO tv_my_list (user_id, derived_tag) VALUES (?, ?)",
+                           (user_id or "", tag))
+            else:
+                cx.execute("DELETE FROM tv_my_list WHERE user_id = ? AND derived_tag = ?", (user_id or "", tag))
+            cx.commit()
 
     def distinct_movie_genres(self) -> List[str]:
         """Sorted list of distinct genre name strings present across all
@@ -3185,13 +3574,14 @@ class LibraryIO:
         params: List[Any] = []
         where = ["category = 'music'"]
         if search:
-            where.append("(LOWER(COALESCE(artist,'')) LIKE ? "
-                         "OR LOWER(COALESCE(derived_tag,'')) LIKE ?)")
-            like = f"%{search.lower()}%"
+            where.append("(kfold(COALESCE(COALESCE(artist_override, album_artist, artist, derived_tag),'')) LIKE ? "
+                         "OR kfold(COALESCE(derived_tag,'')) LIKE ?)")
+            like = f"%{_fold(search)}%"
             params.extend([like, like])
         where_sql = " AND ".join(where)
 
         with connect_db(self.db_path) as connection:
+            _with_fold(connection)
             connection.row_factory = sqlite3.Row
             cursor = connection.cursor()
             # Total distinct artists — group key is COALESCE(artist, tag)
@@ -3199,7 +3589,7 @@ class LibraryIO:
             # at scan time) still count.
             cursor.execute(
                 f"SELECT COUNT(*) AS n FROM ("
-                f"  SELECT COALESCE(artist_override, artist, derived_tag) AS k "
+                f"  SELECT COALESCE(artist_override, album_artist, artist, derived_tag) AS k "
                 f"  FROM library_entries WHERE {where_sql} "
                 f"  GROUP BY k"
                 f")",
@@ -3208,8 +3598,8 @@ class LibraryIO:
             total = int(cursor.fetchone()["n"])
             cursor.execute(
                 f"""SELECT
-                       COALESCE(artist_override, artist, derived_tag) AS artist_key,
-                       COALESCE(MAX(artist_override), MAX(artist), MAX(derived_tag)) AS artist,
+                       COALESCE(artist_override, album_artist, artist, derived_tag) AS artist_key,
+                       MAX(COALESCE(artist_override, album_artist, artist, derived_tag)) AS artist,
                        COUNT(*) AS track_count,
                        COUNT(DISTINCT COALESCE(album,'')) AS album_count,
                        COALESCE(MAX(poster_override_url), MAX(image_url)) AS poster_url,
@@ -3220,7 +3610,7 @@ class LibraryIO:
                    FROM library_entries
                    WHERE {where_sql}
                    GROUP BY artist_key
-                   ORDER BY LOWER(COALESCE(MAX(artist_override), MAX(artist), MAX(derived_tag))) ASC
+                   ORDER BY LOWER(MAX(COALESCE(artist_override, album_artist, artist, derived_tag))) ASC
                    LIMIT ? OFFSET ?""",
                 params + [limit, offset],
             )
@@ -3235,7 +3625,8 @@ class LibraryIO:
         }
 
     def list_albums(self, *, offset: int = 0, limit: int = 25,
-                    search: Optional[str] = None) -> Dict[str, Any]:
+                    search: Optional[str] = None, sort: str = "name",
+                    singles: Optional[bool] = None) -> Dict[str, Any]:
         """Distinct (artist, album) pairs under category='music' for
         the standalone Albums browse grid. Album browse currently only
         exists via artist detail; this powers the top-level "Albums"
@@ -3243,50 +3634,73 @@ class LibraryIO:
         so a rename doesn't split an album; the effective (override)
         name is surfaced for display. Null-album rows are skipped
         (they're orphan singles, shown under the artist instead).
+
+        Each has "kind" (release_kind: album, single, ep). Singles are left
+        out of the grid (they are on their artist's page, under Singles &
+        EPs) unless `singles`, or a search (a single is found by its name).
         """
+        if singles is None:
+            singles = bool(search)
         offset = max(0, int(offset))
         limit = max(1, min(500, int(limit)))
         params: List[Any] = []
         where = ["category = 'music'", "album IS NOT NULL", "album <> ''"]
         if search:
-            where.append("(LOWER(COALESCE(album,'')) LIKE ? "
-                         "OR LOWER(COALESCE(artist,derived_tag,'')) LIKE ?)")
-            like = f"%{search.lower()}%"
+            where.append("(kfold(COALESCE(album,'')) LIKE ? "
+                         "OR kfold(COALESCE(COALESCE(artist_override, album_artist, artist, derived_tag),'')) LIKE ?)")
+            like = f"%{_fold(search)}%"
             params.extend([like, like])
         where_sql = " AND ".join(where)
+        by_name = ("LOWER(MAX(COALESCE(artist_override, album_artist, artist, derived_tag))) ASC, "
+                   "LOWER(album) ASC")
+        # sort=newest: by the album's year, newest first (no year last).
+        order_sql = (("MIN(NULLIF(SUBSTR(release_year, 1, 4), '')) IS NULL, "
+                      "MIN(NULLIF(SUBSTR(release_year, 1, 4), '')) DESC, " + by_name)
+                     if sort == "newest" else by_name)
 
         with connect_db(self.db_path) as connection:
+            _with_fold(connection)
             connection.row_factory = sqlite3.Row
             cursor = connection.cursor()
             cursor.execute(
                 f"SELECT COUNT(*) AS n FROM ("
                 f"  SELECT 1 FROM library_entries WHERE {where_sql} "
-                f"  GROUP BY COALESCE(artist_override,artist,derived_tag), album"
+                f"  GROUP BY COALESCE(artist_override, album_artist, artist, derived_tag), album"
                 f")",
                 params,
             )
             total = int(cursor.fetchone()["n"])
             cursor.execute(
                 f"""SELECT
-                       COALESCE(artist_override, artist, derived_tag) AS artist_key,
-                       COALESCE(MAX(artist_override), MAX(artist), MAX(derived_tag)) AS artist,
+                       COALESCE(artist_override, album_artist, artist, derived_tag) AS artist_key,
+                       MAX(COALESCE(artist_override, album_artist, artist, derived_tag)) AS artist,
                        album AS album_raw,
                        COALESCE(MAX(album_override), album) AS album,
                        COUNT(*) AS track_count,
-                       MAX(image_url) AS poster_url
+                       MAX(image_url) AS poster_url,
+                       MIN(NULLIF(SUBSTR(release_year, 1, 4), '')) AS year,
+                       GROUP_CONCAT(COALESCE(track_title_override, track_title, title, ''), CHAR(31)) AS titles,
+                       GROUP_CONCAT(COALESCE(track_number, ''), CHAR(31)) AS numbers,
+                       SUM(COALESCE(duration, 0)) AS seconds,
+                       MAX(release_kind) AS kind_set
                    FROM library_entries
                    WHERE {where_sql}
-                   GROUP BY COALESCE(artist_override, artist, derived_tag), album
-                   ORDER BY LOWER(COALESCE(MAX(artist_override),MAX(artist),MAX(derived_tag))) ASC,
-                            LOWER(album) ASC
-                   LIMIT ? OFFSET ?""",
-                params + [limit, offset],
+                   GROUP BY COALESCE(artist_override, album_artist, artist, derived_tag), album
+                   ORDER BY {order_sql}""",
+                params,
             )
             albums = [dict(r) for r in cursor.fetchall()]
             cursor.close()
-
+        for a in albums:
+            by_tags = release_kind(a["album"], (a.pop("titles") or "").split("\x1f"),
+                                   (a.pop("numbers") or "").split("\x1f"), a.pop("seconds") or 0)
+            # Set by hand (the portal's album editor), else by the tags.
+            a["kind"] = a["kind_set"] if a["kind_set"] in RELEASE_KINDS else by_tags
+        if not singles:
+            albums = [a for a in albums if a["kind"] != "single"]
+            total = len(albums)
         return {"total": total, "offset": offset,
-                "limit": limit, "albums": albums}
+                "limit": limit, "albums": albums[offset:offset + limit]}
 
     def search_music(self, query: str, *, limit: int = 30) -> Dict[str, Any]:
         """Combined search for the music channel's Search screen.
@@ -3301,13 +3715,20 @@ class LibraryIO:
             return {"artists": [], "albums": [], "tracks": []}
         artists = self.list_artists(limit=limit, search=q).get("artists", [])
         albums = self.list_albums(limit=limit, search=q).get("albums", [])
-        like = f"%{q.lower()}%"
+        # Songs (2026-12-10, the music polish round): accents ignored, every
+        # word typed must be in the title, artist or album; the title first:
+        # exact, then starting with it, then as a whole word, then anywhere,
+        # the shorter title first; the same song by the same artist once.
+        words = [w for w in _fold(q).split() if w]
+        lead = max(words, key=len)
         with connect_db(self.db_path) as connection:
+            _with_fold(connection)
             connection.row_factory = sqlite3.Row
             cursor = connection.cursor()
             cursor.execute(
                 """SELECT
                        id,
+                       uuid,
                        realpath,
                        path,
                        track_number,
@@ -3317,42 +3738,159 @@ class LibraryIO:
                        COALESCE(artist_override, artist, derived_tag)
                            AS artist,
                        COALESCE(album_override, album) AS album,
-                       image_url AS album_art_url
+                       image_url AS album_art_url,
+                       loudness_lufs
                    FROM library_entries
                    WHERE category = 'music'
                      AND (
-                       LOWER(COALESCE(track_title_override, track_title,
-                                      title, '')) LIKE ?
-                       OR LOWER(COALESCE(artist_override, artist,
-                                         derived_tag, '')) LIKE ?
-                       OR LOWER(COALESCE(album_override, album, '')) LIKE ?
+                       kfold(COALESCE(track_title_override, track_title, title, '')) LIKE ?
+                       OR kfold(COALESCE(artist_override, artist, derived_tag, '')) LIKE ?
+                       OR kfold(COALESCE(album_override, album, '')) LIKE ?
                      )
-                   ORDER BY
-                     LOWER(COALESCE(track_title_override, track_title,
-                                    title, '')) ASC
-                   LIMIT ?""",
-                (like, like, like, limit),
+                   LIMIT 2000""",
+                (f"%{lead}%",) * 3,
             )
-            tracks = [dict(r) for r in cursor.fetchall()]
+            rows = [dict(r) for r in cursor.fetchall()]
             cursor.close()
+        import re as _re
+        phrase = " ".join(words)
+
+        def rank(r):
+            title = _fold(r.get("track_title"))
+            if title == phrase:
+                kind = 0
+            elif title.startswith(phrase):
+                kind = 1
+            elif _re.search(r"\b" + _re.escape(phrase) + r"\b", title):
+                kind = 2
+            elif phrase in title:
+                kind = 3
+            else:
+                kind = 4                     # matched on the artist or album
+            return (kind, len(title), title)
+
+        seen = set()
+        tracks = []
+        for r in sorted(rows, key=rank):
+            hay = " ".join(_fold(r.get(k)) for k in ("track_title", "artist", "album"))
+            if not all(w in hay for w in words):
+                continue
+            key = (_fold(r.get("track_title")), _fold(r.get("artist")))
+            if key in seen:
+                continue
+            seen.add(key)
+            r["gain"] = _gain(r.pop("loudness_lufs", None))
+            tracks.append(r)
+            if len(tracks) >= limit:
+                break
         return {"artists": artists, "albums": albums, "tracks": tracks}
 
     # ------------------------------------------------------------------
     # Music playlists (master-global; user-curated)
     # ------------------------------------------------------------------
 
+    _RECENT_KEY = "COALESCE(artist_override, album_artist, artist, derived_tag)"
+
+    def _recent_ref(self, c, kind: str, ref: str) -> str:
+        """An artist or album as the library files it (2026-12-11): a song's
+        own artist ("Nick Cave, Warren Ellis") is not the artist its album is
+        under ("Nick Cave"), and an album recorded under it said "Couldn't
+        load this album". Unchanged when the library has it as it is, or
+        can't tell."""
+        key = self._RECENT_KEY
+        try:
+            if kind == "album":
+                artist, _, album = ref.partition("\x1f")
+                if c.execute(f"""SELECT 1 FROM library_entries WHERE category = 'music'
+                                   AND LOWER({key}) = LOWER(?)
+                                   AND LOWER(COALESCE(album_override, album, '')) = LOWER(?) LIMIT 1""",
+                             (artist, album)).fetchone():
+                    return ref
+                rows = c.execute(f"""SELECT {key} AS k, artist, album_artist FROM library_entries
+                                      WHERE category = 'music'
+                                        AND LOWER(COALESCE(album_override, album, '')) = LOWER(?)""",
+                                 (album,)).fetchall()
+                keys = {r[0] for r in rows if r[0]}
+                mine = {r[0] for r in rows if r[0] and artist.lower() in
+                        ((r[1] or "").lower(), (r[2] or "").lower())}
+                pick = mine if len(mine) == 1 else keys if len(keys) == 1 else set()
+                return (next(iter(pick)) + "\x1f" + album) if pick else ref
+            if kind == "artist":
+                if c.execute(f"SELECT 1 FROM library_entries WHERE category = 'music' "
+                             f"AND LOWER({key}) = LOWER(?) LIMIT 1", (ref,)).fetchone():
+                    return ref
+                row = c.execute(f"""SELECT {key}, COUNT(*) AS n FROM library_entries
+                                     WHERE category = 'music' AND LOWER(artist) = LOWER(?)
+                                     GROUP BY 1 ORDER BY n DESC LIMIT 1""", (ref,)).fetchone()
+                return row[0] if row and row[0] else ref
+        except sqlite3.Error:
+            pass
+        return ref
+
     def record_recent(self, kind: str, ref: str, title: str,
                        art: Optional[str] = None,
-                       cap: int = 24) -> None:
-        """Upsert a recently-played entry (artist/playlist) and prune
-        to the newest `cap` rows. Re-playing the same thing bumps its
-        timestamp rather than duplicating (PK = kind,ref)."""
+                       cap: int = 24, user_id: str = "") -> None:
+        """Upsert a recently-played entry (artist, playlist or album) and
+        prune to the newest `cap` rows. Re-playing the same thing bumps its
+        timestamp rather than duplicating (PK = kind,ref). An album's ref is
+        "<artist>\x1f<album>" (2026-12-09: playing an album, or a song from
+        one, was never recorded, so most listening left no trace)."""
         kind = (kind or "").strip()
         ref = str(ref or "").strip()
-        if kind not in ("artist", "playlist") or not ref or not title:
+        # A Krevon mix too (its id; 2026-12-10: a mix played left the album
+        # of its first song, so Pick up where you left off wasn't the mix).
+        if kind not in ("artist", "playlist", "album", "mix") or not ref or not title:
             return
+        if kind == "album":
+            artist, _, album = ref.partition("\x1f")
+            if not artist.strip() or not album.strip():
+                return
         with connect_db(self.db_path) as cx:
             c = cx.cursor()
+            if kind in ("album", "artist"):
+                ref = self._recent_ref(c, kind, ref)
+                if kind == "album":
+                    artist, _, album = ref.partition("\x1f")
+            # An album played without its cover (handed over from a phone
+            # or a page that had none): the library's own (2026-12-10).
+            if kind == "album" and not (art or "").strip():
+                try:
+                    row = c.execute(
+                        "SELECT image_url FROM library_entries WHERE category = 'music' "
+                        "AND LOWER(COALESCE(album_override, album, '')) = LOWER(?) "
+                        "AND COALESCE(image_url, '') <> '' LIMIT 1", (album.strip(),)).fetchone()
+                    art = row[0] if row else art
+                except sqlite3.Error:
+                    pass
+            # The same thing told apart only by case or accents ("In The
+            # Dark" and "In the Dark" in its songs' tags) is one entry: the
+            # older goes (2026-12-10).
+            if user_id:
+                # A person's own list (profiles, 2026-12-10).
+                same = [r for (r,) in c.execute(
+                    "SELECT ref FROM music_recent_by_user WHERE user_id = ? AND kind = ?", (user_id, kind))
+                    if r != ref and _fold(r) == _fold(ref)]
+                for r in same:
+                    c.execute("DELETE FROM music_recent_by_user WHERE user_id = ? AND kind = ? AND ref = ?",
+                              (user_id, kind, r))
+                c.execute("""
+                    INSERT INTO music_recent_by_user (user_id, kind, ref, title, art, played_at)
+                    VALUES (?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+                    ON CONFLICT(user_id, kind, ref) DO UPDATE SET
+                        title = excluded.title, art = excluded.art, played_at = CURRENT_TIMESTAMP
+                """, (user_id, kind, ref, title, art))
+                c.execute("""
+                    DELETE FROM music_recent_by_user WHERE user_id = ? AND rowid NOT IN (
+                        SELECT rowid FROM music_recent_by_user WHERE user_id = ?
+                        ORDER BY played_at DESC LIMIT ?)
+                """, (user_id, user_id, int(cap)))
+                c.close()
+                cx.commit()
+                return
+            same = [r for (r,) in c.execute("SELECT ref FROM music_recent WHERE kind = ?", (kind,))
+                    if r != ref and _fold(r) == _fold(ref)]
+            for r in same:
+                c.execute("DELETE FROM music_recent WHERE kind = ? AND ref = ?", (kind, r))
             c.execute("""
                 INSERT INTO music_recent (kind, ref, title, art, played_at)
                 VALUES (?, ?, ?, ?, CURRENT_TIMESTAMP)
@@ -3370,31 +3908,58 @@ class LibraryIO:
             c.close()
             cx.commit()
 
-    def list_recent(self, limit: int = 24) -> List[Dict[str, Any]]:
-        """Recently played artists/playlists, newest first."""
+    def list_recent(self, limit: int = 24, user_id: str = "",
+                    household: bool = True) -> List[Dict[str, Any]]:
+        """Recently played artists, playlists and albums, newest first: a
+        person's (profiles, 2026-12-10), with what was played before
+        profiles when they are the household; no person, the old list."""
         limit = max(1, min(100, int(limit)))
         with connect_db(self.db_path) as cx:
             cx.row_factory = sqlite3.Row
             c = cx.cursor()
-            c.execute("""
-                SELECT kind, ref, title, art, played_at
-                  FROM music_recent
-                 ORDER BY played_at DESC
-                 LIMIT ?
-            """, (limit,))
-            rows = [dict(r) for r in c.fetchall()]
+            rows: List[Dict[str, Any]] = []
+            if user_id:
+                c.execute("""
+                    SELECT kind, ref, title, art, played_at
+                      FROM music_recent_by_user WHERE user_id = ?
+                     ORDER BY played_at DESC LIMIT ?
+                """, (user_id, limit * 2))
+                rows = [dict(r) for r in c.fetchall()]
+            if household or not user_id:
+                c.execute("""
+                    SELECT kind, ref, title, art, played_at
+                      FROM music_recent
+                     ORDER BY played_at DESC
+                     LIMIT ?
+                """, (limit * 2,))
+                rows += [dict(r) for r in c.fetchall()]
+                rows.sort(key=lambda r: str(r["played_at"] or ""), reverse=True)
+            # Kept before the fix of 2026-12-11: as the library files them.
+            for r in rows:
+                if r["kind"] in ("album", "artist") and r["ref"]:
+                    r["ref"] = self._recent_ref(c, r["kind"], r["ref"])
             c.close()
-        return rows
+        # One entry for the same thing told apart only by case, the newest.
+        seen, out = set(), []
+        for r in rows:
+            key = (r["kind"], _fold(r["ref"] or ""))
+            if key in seen:
+                continue
+            seen.add(key)
+            out.append(r)
+        return out[:limit]
 
-    def list_playlists(self) -> List[Dict[str, Any]]:
-        """All playlists with track_count + a representative cover
-        (first track's art). Newest-updated first so an active
-        playlist floats up."""
+    def list_playlists(self, user_id: str = "", household: bool = True) -> List[Dict[str, Any]]:
+        """Playlists with track_count + a representative cover (first
+        track's art). Newest-updated first so an active playlist floats up.
+        With a person (profiles, 2026-12-10): theirs (the household's also
+        the ones from before profiles) and the ones shared with them, each
+        with owner_id, mine and shared_with; no person: all of them."""
         with connect_db(self.db_path) as cx:
             cx.row_factory = sqlite3.Row
             c = cx.cursor()
             c.execute("""
-                SELECT p.id, p.name, p.created_at, p.updated_at,
+                SELECT p.id, p.name, p.created_at, p.updated_at, p.owner_id,
                        COUNT(t.entry_id) AS track_count,
                        (SELECT le.image_url
                           FROM music_playlist_tracks mt
@@ -3407,8 +3972,573 @@ class LibraryIO:
                  ORDER BY p.updated_at DESC, p.id DESC
             """)
             rows = [dict(r) for r in c.fetchall()]
+            shares: Dict[int, List[str]] = {}
+            for pid, uid in c.execute("SELECT playlist_id, user_id FROM music_playlist_shares"):
+                shares.setdefault(int(pid), []).append(str(uid))
             c.close()
+        out = []
+        for r in rows:
+            mine = self._playlist_mine(r.get("owner_id"), user_id, household)
+            shared = shares.get(int(r["id"]), [])
+            if user_id and not mine and user_id not in shared:
+                continue
+            r["mine"] = mine
+            r["shared_with"] = sorted(shared) if mine else []
+            out.append(r)
+        return out
+
+    @staticmethod
+    def _playlist_mine(owner_id: Optional[str], user_id: str, household: bool) -> bool:
+        """A playlist is its owner's; one with no owner (from before
+        profiles) is the household's. No person asking: everyone's."""
+        if not user_id:
+            return True
+        return (owner_id or "") == user_id or (not owner_id and household)
+
+    def playlist_access(self, pid: int, user_id: str = "", household: bool = True) -> str:
+        """"edit" (theirs), "play" (shared with them), or "" (not theirs to
+        see, or no such playlist)."""
+        with connect_db(self.db_path) as cx:
+            c = cx.cursor()
+            row = c.execute("SELECT owner_id FROM music_playlists WHERE id = ?", (int(pid),)).fetchone()
+            if row is None:
+                c.close()
+                return ""
+            if self._playlist_mine(row[0], user_id, household):
+                c.close()
+                return "edit"
+            shared = c.execute("SELECT 1 FROM music_playlist_shares WHERE playlist_id = ? AND user_id = ?",
+                               (int(pid), user_id)).fetchone()
+            c.close()
+        return "play" if shared else ""
+
+    def set_playlist_shares(self, pid: int, user_ids: List[str]) -> List[str]:
+        """Who a playlist is shared with (the whole list, replaced)."""
+        keep = sorted({str(u).strip() for u in user_ids or [] if str(u).strip()})
+        with connect_db(self.db_path) as cx:
+            c = cx.cursor()
+            c.execute("DELETE FROM music_playlist_shares WHERE playlist_id = ?", (int(pid),))
+            c.executemany("INSERT INTO music_playlist_shares (playlist_id, user_id) VALUES (?, ?)",
+                          [(int(pid), u) for u in keep])
+            c.close()
+            cx.commit()
+        return keep
+
+    # ---- Krevon mixes (2026-12-10) -------------------------------------
+    # Made by rules from the library, the same for everyone in the house:
+    # nothing here reads who listened to what (that waits for profiles).
+    # The apps draw whatever list this gives, so a mix added later needs
+    # no app update.
+    MIXES = (
+        ("new-arrivals", "New arrivals", "Just added"),
+        ("whole-library", "The whole library", "Shuffle everything"),
+    )
+    _MIX_SONG_COLS = """le.id AS entry_id, le.uuid, le.realpath, le.path, le.track_number,
+               COALESCE(le.track_title_override, le.track_title, le.title) AS track_title,
+               le.artist, le.derived_tag, le.album, le.album_override, le.duration,
+               le.image_url, le.loudness_lufs"""
+
+    @staticmethod
+    def _mix_song(r) -> Dict[str, Any]:
+        return {
+            # "uuid": what a browser asks for the song's file by (2026-12-16).
+            "entry_id": r["entry_id"], "uuid": r["uuid"], "realpath": r["realpath"], "path": r["path"],
+            "track_number": r["track_number"], "track_title": r["track_title"] or "Untitled",
+            "artist": r["artist"] or r["derived_tag"], "album": r["album_override"] or r["album"],
+            "duration": r["duration"], "art": r["image_url"], "gain": _gain(r["loudness_lufs"]),
+        }
+
+    def _mix_rows(self, cursor, mix_id: str, limit: int) -> List[Any]:
+        base = ("FROM library_entries le WHERE le.category = 'music' "
+                "AND COALESCE(le.path, le.realpath) IS NOT NULL")
+        if mix_id == "new-arrivals":
+            return self._new_arrivals(cursor, base, limit)
+        ids = self._mix_ids(cursor, mix_id)
+        if not ids:
+            return []
+        keep = ids[:limit]
+        rows = []
+        for i in range(0, len(keep), 500):
+            chunk = keep[i:i + 500]
+            cursor.execute(f"SELECT {self._MIX_SONG_COLS} {base} AND le.id IN ({','.join('?' * len(chunk))})",
+                           chunk)
+            rows.extend(cursor.fetchall())
+        at = {entry: n for n, entry in enumerate(keep)}
+        rows.sort(key=lambda r: at.get(r["entry_id"], 0))
         return rows
+
+    # New arrivals (2026-12-11): a mix of what came in lately, not whole
+    # albums (a library added in one go made it every album of the newest
+    # artists). Only while something came in the last few days.
+    NEW_ARRIVALS_FRESH_DAYS = 4
+    NEW_ARRIVALS_ARTIST_DAYS = 30
+    NEW_ARRIVALS_ARTISTS = 10
+    NEW_ARRIVALS_SONGS = 30
+
+    def _new_arrivals(self, cursor, base: str, limit: int) -> List[Any]:
+        """The artists whose music came in last (at most ten, within the
+        last month), a few songs of each from what came in for them, spread
+        over their albums and taking turns by artist: at most thirty, in
+        today's order. None when nothing came in the last four days."""
+        who = "COALESCE(le.artist_override, le.album_artist, le.artist, le.derived_tag)"
+        cursor.execute(f"""SELECT {who} AS a, MAX(le.created_at) AS last {base}
+                             AND le.created_at IS NOT NULL
+                           GROUP BY a ORDER BY last DESC LIMIT ?""", (self.NEW_ARRIVALS_ARTISTS,))
+        artists = [r for r in cursor.fetchall()
+                   if r["a"] and str(r["last"]) >= self._days_ago(self.NEW_ARRIVALS_ARTIST_DAYS)]
+        if not artists or str(artists[0]["last"]) < self._days_ago(self.NEW_ARRIVALS_FRESH_DAYS):
+            return []
+        today = self._today("new-arrivals")
+        picks: List[List[Any]] = []
+        for art in artists:
+            # What came in for them (a week before their newest), not their
+            # whole catalogue from years ago.
+            cursor.execute(f"""SELECT {self._MIX_SONG_COLS} {base} AND {who} = ?
+                                  AND le.created_at >= datetime(?, '-7 days')
+                                ORDER BY le.id""", (art["a"], str(art["last"])))
+            by_album: Dict[str, List[Any]] = {}
+            for r in cursor.fetchall():
+                by_album.setdefault(r["album_override"] or r["album"] or "", []).append(r)
+            albums = list(by_album.values())
+            for songs in albums:
+                today.shuffle(songs)
+            today.shuffle(albums)
+            # One from each album in turn.
+            spread = [s for round_ in zip_longest(*albums) for s in round_ if s is not None]
+            if spread:
+                picks.append(spread)
+        cap = min(limit, self.NEW_ARRIVALS_SONGS)
+        # Newest artist first, then each takes a turn.
+        out = [s for round_ in zip_longest(*picks) for s in round_ if s is not None]
+        return out[:cap]
+
+    @staticmethod
+    def _today(salt: str = ""):
+        """A random order for today: the same all day (a mix's page and
+        what plays from it agree), another tomorrow."""
+        import datetime as _dt
+        import random as _random
+        return _random.Random(mix_day() + "|" + salt)
+
+    def _mix_ids(self, cursor, mix_id: str) -> List[int]:
+        """Every song of a shuffled mix (whole library, a decade, a genre),
+        in today's order."""
+        base = ("FROM library_entries le WHERE le.category = 'music' "
+                "AND COALESCE(le.path, le.realpath) IS NOT NULL")
+        if mix_id == "whole-library":
+            cursor.execute(f"SELECT le.id {base} ORDER BY le.id")
+            ids = [int(r[0]) for r in cursor.fetchall()]
+        elif mix_id.startswith("decade-") and mix_id[7:].isdigit():
+            d = int(mix_id[7:])
+            cursor.execute(f"SELECT le.id {base} "
+                           "AND CAST(SUBSTR(le.release_year, 1, 4) AS INTEGER) BETWEEN ? AND ? "
+                           "ORDER BY le.id", (d, d + 9))
+            ids = [int(r[0]) for r in cursor.fetchall()]
+        elif mix_id.startswith("genre-"):
+            info = self._mix_genres(cursor).get(mix_id)
+            ids = sorted(info["ids"]) if info else []
+        else:
+            return []
+        self._today(mix_id).shuffle(ids)
+        return ids
+
+    # Mixes by the library's decades and genres (2026-12-10): one for each
+    # with at least this many songs, the same for everyone.
+    MIX_MIN_SONGS = 15
+    MIX_MAX_GENRES = 20
+
+    def _mix_decades(self, cursor) -> List[int]:
+        cursor.execute("""SELECT CAST(SUBSTR(release_year, 1, 4) AS INTEGER) / 10 * 10 AS d, COUNT(*) AS n
+                            FROM library_entries WHERE category = 'music'
+                             AND release_year GLOB '[12][0-9][0-9][0-9]*'
+                           GROUP BY d HAVING n >= ? ORDER BY d DESC""", (self.MIX_MIN_SONGS,))
+        return [int(r["d"]) for r in cursor.fetchall()]
+
+    def _mix_signature(self, cursor) -> Tuple[Any, ...]:
+        """What the mixes are made from, in short: the day, and the music's
+        count, newest entry and genres, years and paths (any of them
+        changing makes the mixes again)."""
+        import datetime as _dt
+        cursor.execute("""SELECT COUNT(*), MAX(id), TOTAL(LENGTH(genres)), TOTAL(LENGTH(release_year)),
+                                 TOTAL(LENGTH(COALESCE(path, realpath))), MAX(created_at)
+                            FROM library_entries WHERE category = 'music'""")
+        return (self.db_path, mix_day()) + tuple(cursor.fetchone())
+
+    def _mix_genres(self, cursor) -> Dict[str, Dict[str, Any]]:
+        """mix id -> {name, detail, ids}: the genre families with enough
+        songs (krevon/music_mix_families.py: Punk takes Punk Rock, Pop Punk,
+        Folk Punk...), the biggest first. Made once while the library stays
+        the same (2026-12-10: made again for every genre mix, twice, the
+        list of mixes took 2.8 s and a phone away from home often gave up
+        on it)."""
+        from krevon import music_mix_families
+        sig = self._mix_signature(cursor)
+        cached = _MIX_CACHE.get("genres")
+        if cached and cached[0] == sig:
+            return cached[1]
+        cursor.execute("SELECT id, genres FROM library_entries WHERE category = 'music' "
+                       "AND genres IS NOT NULL AND genres <> '[]'")
+        built = music_mix_families.build(((int(r[0]), r[1]) for r in cursor.fetchall()),
+                                         self.MIX_MIN_SONGS, self.MIX_MAX_GENRES)
+        _MIX_CACHE["genres"] = (sig, built)
+        return built
+
+    def _mix_catalog(self, cursor) -> List[Tuple[str, str, str]]:
+        """Every mix there is now: the fixed ones, then a decade's, then a
+        genre's."""
+        out = list(self.MIXES)
+        for d in self._mix_decades(cursor):
+            out.append((f"decade-{d}", f"The {d}s", f"Songs from the {str(d)[2:]}s"))
+        for mid, info in self._mix_genres(cursor).items():
+            out.append((mid, info["name"], info["detail"]))
+        # New arrivals first; the rest in another order each day.
+        rest = out[1:]
+        self._today("order").shuffle(rest)
+        return out[:1] + rest
+
+    @staticmethod
+    def _days_ago(days: int) -> str:
+        import datetime as _dt
+        return (_dt.datetime.now(_dt.timezone.utc) - _dt.timedelta(days=days)).strftime("%Y-%m-%d %H:%M:%S")
+
+    def list_mixes(self, user_id: str = "") -> Dict[str, Any]:
+        """The mixes, today's order (New arrivals first), each with up to
+        four covers from today's songs (a 2x2 tile) and how many songs it
+        holds; empty ones left out. "featured": today's three for this
+        person's Home (New arrivals, then three chosen for them each day; a
+        phone shows the first three)."""
+        import copy
+        from krevon import music_liked, music_plays
+        base = self._mix_list()
+        try:
+            plays = music_plays.total(self.db_path, user_id)
+        except sqlite3.Error:
+            plays = 0
+        # What they like counts too (Heavy rotation, Back catalogue).
+        likes = music_liked.total(self.db_path, user_id) if user_id else 0
+        sig = (base[0], user_id, plays, likes)
+        cached = _MIX_CACHE.get("for:" + user_id)
+        if cached and cached[0] == sig:
+            return cached[1]
+        out = copy.deepcopy(base[1])
+        rest = [m["id"] for m in out if m["id"] != "new-arrivals"]
+        new = any(m["id"] == "new-arrivals" for m in out)
+        # Four: a TV's row shows them all, a phone's the first three.
+        picked = set(self._today("featured|" + user_id).sample(rest, min(4 - new, len(rest))))
+        if new:
+            picked.add("new-arrivals")
+        for m in out:
+            m["featured"] = m["id"] in picked
+        # The person's own: what they played most this month, after New
+        # arrivals (2026-12-11; made from krevon/music_plays.py).
+        mine = self._most_played(user_id) if plays else []
+        if mine:
+            arts = list(dict.fromkeys(t["art"] for t in mine if t["art"]))
+            out.insert(1 if new else 0, {
+                "id": "most-played", "number": 0, "name": "Your most played",
+                "detail": "What you played most this month",
+                "arts": arts[:4] if len(arts) >= 4 else arts[:1], "track_count": len(mine), "featured": True})
+        # And the mixes picked by what they play and like (krevon/
+        # music_yours.py): their favourites a different forty each day,
+        # songs by the artists they play that they have not played, songs
+        # from anywhere they have not, and songs like an artist they play.
+        # After their most played; Heavy rotation and Back catalogue on
+        # Home with it, the others with the rest.
+        yours = self._yours(user_id) if (plays or likes) else []
+        at = next((i + 1 for i, m in enumerate(out) if m["id"] == "most-played"), 1 if new else 0)
+        out[at:at] = yours
+        if mine or yours:
+            for n, m in enumerate(out):
+                m["number"] = n + 1
+        _MIX_CACHE["for:" + user_id] = (sig, {"mixes": out})
+        return {"mixes": out}
+
+    def _yours_tracks(self, mix_id: str, user_id: str) -> List[Dict[str, Any]]:
+        """The songs of one of this person's own mixes (Heavy rotation,
+        Back catalogue, Never aired), in today's order; none when there is
+        no such mix for them today."""
+        from krevon import music_liked, music_never, music_yours
+        never = music_never.song_ids(self.db_path, user_id)
+        salt = mix_day() + "|" + mix_id + "|" + user_id
+        if mix_id == music_yours.HEAVY[0]:
+            liked = music_liked.leanings(self.db_path, user_id)["songs"]
+            ids = music_yours.heavy_rotation(self.db_path, user_id, salt, never, liked)
+        elif mix_id == music_yours.BACK[0]:
+            names = music_liked.leanings(self.db_path, user_id)["artist_names"]
+            ids = music_yours.back_catalogue(self.db_path, user_id, salt, never, names)
+        else:
+            ids = music_yours.never_aired(self.db_path, user_id, salt, never)
+        return self._mix_songs_by_id(ids)
+
+    def _mix_songs_by_id(self, ids: List[int]) -> List[Dict[str, Any]]:
+        """These songs as a mix's tracks, in the order given."""
+        if not ids:
+            return []
+        with connect_db(self.db_path) as cx:
+            cx.row_factory = sqlite3.Row
+            c = cx.cursor()
+            c.execute(f"SELECT {self._MIX_SONG_COLS} FROM library_entries le WHERE le.category = 'music' "
+                      f"AND COALESCE(le.path, le.realpath) IS NOT NULL AND le.id IN ({','.join('?' * len(ids))})", ids)
+            found = {int(r["entry_id"]): self._mix_song(r) for r in c.fetchall()}
+            c.close()
+        return [found[i] for i in ids if i in found]
+
+    def _because(self, user_id: str) -> List[Tuple[str, str, List[Dict[str, Any]]]]:
+        """Today's "Because you played <artist>" mixes for this person:
+        (id, name, songs). The songs are Krevon radio's for that artist
+        (krevon/music_radio.py), by other artists, the same all day: the
+        day and the artist decide the chance in it, and nothing heard in
+        the meantime changes it. Without the artists they never want
+        picked. An artist with too few songs like theirs has no mix."""
+        import random as _random
+        from krevon import music_never, music_radio, music_yours
+        day = mix_day() + "|because|" + user_id
+        out = []
+        try:
+            artists = music_yours.because_artists(self.db_path, user_id, day)
+            never = music_never.song_ids(self.db_path, user_id) if artists else set()
+            for name in artists:
+                got = music_radio.radio(self.db_path, "artist", name, limit=60,
+                                        rng=_random.Random(day + "|" + name), user_id=None)
+                songs = [t for t in got.get("tracks") or []
+                         if (t.get("artist") or "").casefold() != name.casefold()
+                         and int(t["entry_id"]) not in never][:music_yours.SONGS]
+                if len(songs) >= music_yours.SONGS_MIN:
+                    out.append((music_yours.because_id(name), f"Because you played {name}", songs))
+        except sqlite3.Error:
+            return []
+        return out
+
+    def _yours(self, user_id: str) -> List[Dict[str, Any]]:
+        """This person's own mixes as the list of mixes shows them."""
+        from krevon import music_yours
+        out = []
+        for (mid, name, detail), featured in ((music_yours.HEAVY, True), (music_yours.BACK, True),
+                                              (music_yours.NEVER, False)):
+            try:
+                tracks = self._yours_tracks(mid, user_id)
+            except sqlite3.Error:
+                tracks = []
+            if not tracks:
+                continue
+            arts = list(dict.fromkeys(t["art"] for t in tracks if t["art"]))
+            out.append({"id": mid, "number": 0, "name": name, "detail": detail,
+                        "arts": arts[:4] if len(arts) >= 4 else arts[:1],
+                        "track_count": len(tracks), "featured": featured})
+        for mid, name, tracks in self._because(user_id):
+            arts = list(dict.fromkeys(t["art"] for t in tracks if t["art"]))
+            out.append({"id": mid, "number": 0, "name": name, "detail": music_yours.BECAUSE_DETAIL,
+                        "arts": arts[:4] if len(arts) >= 4 else arts[:1],
+                        "track_count": len(tracks), "featured": False})
+        return out
+
+    def _mix_list(self) -> Tuple[Any, List[Dict[str, Any]]]:
+        """(signature, every mix): made once while the library and the
+        mixes' day stay the same."""
+        out = []
+        with connect_db(self.db_path) as cx:
+            cx.row_factory = sqlite3.Row
+            c = cx.cursor()
+            # The same library, the same day: the list made last time.
+            sig = self._mix_signature(c)
+            cached = _MIX_CACHE.get("list")
+            if cached and cached[0] == sig:
+                c.close()
+                return cached
+            for mid, name, detail in self._mix_catalog(c):
+                rows = self._mix_rows(c, mid, 300)
+                if not rows:
+                    continue
+                arts = list(dict.fromkeys(r["image_url"] for r in rows if r["image_url"]))
+                count = len(rows) if mid == "new-arrivals" else len(self._mix_ids(c, mid))
+                # Four different covers for a 2x2 tile, else one.
+                out.append({"id": mid, "number": len(out) + 1, "name": name, "detail": detail,
+                            "arts": arts[:4] if len(arts) >= 4 else arts[:1], "track_count": count})
+            c.close()
+        _MIX_CACHE["list"] = (sig, out)
+        return _MIX_CACHE["list"]
+
+
+    MOST_PLAYED_MIN = 12
+    MOST_PLAYED_SONGS = 40
+
+    def _most_played(self, user_id: str) -> List[Dict[str, Any]]:
+        """The songs this person played at least twice in the last 30 days,
+        the most played first (at most forty); none when there are fewer
+        than twelve."""
+        from krevon import music_plays
+        try:
+            counts = music_plays.counts(self.db_path, user_id, days=30)
+        except sqlite3.Error:
+            return []
+        ids = [i for i, n in sorted(counts.items(), key=lambda p: (-p[1], p[0])) if n >= 2][:self.MOST_PLAYED_SONGS]
+        if len(ids) < self.MOST_PLAYED_MIN:
+            return []
+        with connect_db(self.db_path) as cx:
+            cx.row_factory = sqlite3.Row
+            c = cx.cursor()
+            c.execute(f"SELECT {self._MIX_SONG_COLS} FROM library_entries le WHERE le.category = 'music' "
+                      f"AND COALESCE(le.path, le.realpath) IS NOT NULL AND le.id IN ({','.join('?' * len(ids))})", ids)
+            found = {int(r["entry_id"]): self._mix_song(r) for r in c.fetchall()}
+            c.close()
+        songs = [found[i] for i in ids if i in found]
+        return songs if len(songs) >= self.MOST_PLAYED_MIN else []
+
+    def music_history(self, user_id: str, limit: int = 100) -> Dict[str, Any]:
+        """{history, total}: the songs this person heard, the last heard
+        first, each as a mix's song with when ("played_at") and how often
+        ("plays"); total: how many different songs are kept for them
+        (2026-12-14; krevon/music_plays.py)."""
+        from krevon import music_plays
+        limit = max(1, min(500, int(limit)))
+        try:
+            heard = music_plays.history(self.db_path, user_id, limit)
+            total = music_plays.songs(self.db_path, user_id)
+        except sqlite3.Error:
+            return {"history": [], "total": 0}
+        if not heard:
+            return {"history": [], "total": total}
+        ids = [h[0] for h in heard]
+        found: Dict[int, Dict[str, Any]] = {}
+        with connect_db(self.db_path) as cx:
+            cx.row_factory = sqlite3.Row
+            c = cx.cursor()
+            for i in range(0, len(ids), 500):
+                chunk = ids[i:i + 500]
+                c.execute(f"SELECT {self._MIX_SONG_COLS} FROM library_entries le WHERE le.category = 'music' "
+                          f"AND le.id IN ({','.join('?' * len(chunk))})", chunk)
+                for r in c.fetchall():
+                    found[int(r["entry_id"])] = self._mix_song(r)
+            c.close()
+        # A song the library no longer has is still counted, not shown.
+        return {"history": [dict(found[i], played_at=when, plays=n) for i, when, n in heard if i in found],
+                "total": total}
+
+    def music_forget(self, user_id: str, kind: str, entry_id: int = 0, artist: str = "",
+                     album: str = "", household: bool = False) -> Dict[str, int]:
+        """Take a song, an album or an artist out of what is kept of this
+        person's listening (2026-12-14): their plays of those songs, and the
+        album or artist in their Recently played. {songs, plays}: how many
+        songs it was and how many plays went. Nobody else's history is
+        touched, and nothing in the library is."""
+        from krevon import music_plays
+        kind = str(kind or "").strip().lower()
+        artist, album = str(artist or "").strip(), str(album or "").strip()
+        key = self._RECENT_KEY
+        names = {_fold(artist)}
+        with connect_db(self.db_path) as cx:
+            _with_fold(cx)
+            c = cx.cursor()
+            if kind == "song":
+                ids = [int(entry_id)] if int(entry_id or 0) > 0 else []
+            elif kind == "album" and album and artist:
+                # The album under the artist the library files it under: a
+                # history row names the song's own artist ("Nick Cave,
+                # Warren Ellis"), which need not be that one ("Nick Cave").
+                rows = c.execute(
+                    f"SELECT id, {key}, artist FROM library_entries WHERE category = 'music' "
+                    "AND kfold(COALESCE(album_override, album, '')) = kfold(?)", (album,)).fetchall()
+                names |= {_fold(r[1]) for r in rows if r[1] and _fold(r[2]) in names}
+                ids = [int(r[0]) for r in rows if _fold(r[1]) in names or _fold(r[2]) in names]
+            elif kind == "artist" and artist:
+                # Theirs as the library files them, and the songs that name
+                # them themselves.
+                ids = [int(r[0]) for r in c.execute(
+                    f"SELECT id FROM library_entries WHERE category = 'music' AND "
+                    f"(kfold({key}) = kfold(?) OR kfold(COALESCE(artist, '')) = kfold(?))", (artist, artist))]
+            else:
+                c.close()
+                raise ValueError("a song's id, an artist, or an artist and an album")
+
+            # Recently played: the artist's own entry and their albums', or
+            # the one album's. A person's own list, and the list kept before
+            # profiles when they are the household.
+            def goes(k: str, ref: str) -> bool:
+                if kind == "artist":
+                    return (k == "artist" and _fold(ref) in names) or (
+                        k == "album" and _fold(ref.partition("\x1f")[0]) in names)
+                if kind == "album" and k == "album":
+                    who, _, what = ref.partition("\x1f")
+                    return _fold(who) in names and _fold(what) == _fold(album)
+                return False
+
+            if kind in ("album", "artist"):
+                if user_id:
+                    for k, ref in c.execute("SELECT kind, ref FROM music_recent_by_user WHERE user_id = ?",
+                                            (user_id,)).fetchall():
+                        if goes(k, ref):
+                            c.execute("DELETE FROM music_recent_by_user WHERE user_id = ? AND kind = ? AND ref = ?",
+                                      (user_id, k, ref))
+                if household or not user_id:
+                    for k, ref in c.execute("SELECT kind, ref FROM music_recent").fetchall():
+                        if goes(k, ref):
+                            c.execute("DELETE FROM music_recent WHERE kind = ? AND ref = ?", (k, ref))
+            c.close()
+            cx.commit()
+        plays = music_plays.forget(self.db_path, user_id, ids)
+        return {"songs": len(ids), "plays": plays}
+
+    def artist_most_played(self, artist_name: str, user_id: str, limit: int = 5,
+                           days: int = 365) -> List[Dict[str, Any]]:
+        """The songs of an artist this person played most in the last year,
+        the most played first (an artist's page, 2026-12-12); each as a
+        mix's song, with how often ("plays"). None played: none."""
+        from krevon import music_plays
+        try:
+            counts = music_plays.counts(self.db_path, user_id, days=days)
+        except sqlite3.Error:
+            return []
+        if not counts:
+            return []
+        with connect_db(self.db_path) as cx:
+            cx.row_factory = sqlite3.Row
+            c = cx.cursor()
+            c.execute(f"""SELECT {self._MIX_SONG_COLS} FROM library_entries le
+                          WHERE le.category = 'music' AND COALESCE(le.path, le.realpath) IS NOT NULL
+                            AND LOWER(COALESCE(COALESCE(le.artist_override, le.album_artist, le.artist,
+                                                        le.derived_tag), '')) = LOWER(?)""", (artist_name,))
+            rows = [r for r in c.fetchall() if counts.get(int(r["entry_id"]))]
+            c.close()
+        rows.sort(key=lambda r: (-counts[int(r["entry_id"])], r["track_title"] or ""))
+        return [dict(self._mix_song(r), plays=counts[int(r["entry_id"])]) for r in rows[:max(1, int(limit))]]
+
+    def get_mix(self, mix_id: str, limit: int = 250, user_id: str = "") -> Optional[Dict[str, Any]]:
+        """A mix's songs, in the same shape as a playlist's tracks."""
+        if mix_id == "most-played":
+            tracks = self._most_played(user_id)
+            if not tracks:
+                return None
+            return {"id": mix_id, "name": "Your most played", "detail": "What you played most this month",
+                    "tracks": tracks, "track_count": len(tracks)}
+        from krevon import music_yours
+        for mid, name, detail in (music_yours.HEAVY, music_yours.BACK, music_yours.NEVER):
+            if mix_id == mid:
+                tracks = self._yours_tracks(mid, user_id)
+                if not tracks:
+                    return None
+                return {"id": mid, "name": name, "detail": detail, "tracks": tracks, "track_count": len(tracks)}
+        if mix_id.startswith("because-"):
+            for mid, name, tracks in self._because(user_id):
+                if mid == mix_id:
+                    return {"id": mid, "name": name, "detail": music_yours.BECAUSE_DETAIL,
+                            "tracks": tracks, "track_count": len(tracks)}
+            return None
+        with connect_db(self.db_path) as cx:
+            cx.row_factory = sqlite3.Row
+            c = cx.cursor()
+            named = {m[0]: m for m in self._mix_catalog(c)}
+            if mix_id not in named:
+                c.close()
+                return None
+            tracks = [self._mix_song(r) for r in self._mix_rows(c, mix_id, max(1, min(1000, int(limit))))]
+            c.close()
+        # Without the artists this person never wants picked (krevon/music_never.py).
+        from krevon import music_never
+        never = music_never.song_ids(self.db_path, user_id)
+        if never:
+            tracks = [t for t in tracks if int(t["entry_id"]) not in never]
+        _, name, detail = named[mix_id]
+        return {"id": mix_id, "name": name, "detail": detail, "tracks": tracks, "track_count": len(tracks)}
 
     def get_playlist(self, pid: int) -> Optional[Dict[str, Any]]:
         """Playlist detail with ordered tracks joined LIVE to
@@ -3423,12 +4553,12 @@ class LibraryIO:
                 c.close()
                 return None
             c.execute("""
-                SELECT mt.position, mt.entry_id,
+                SELECT mt.position, mt.entry_id, le.uuid,
                        le.realpath, le.path, le.track_number,
                        COALESCE(le.track_title_override, le.track_title,
                                 le.title) AS track_title,
                        le.artist, le.derived_tag, le.album,
-                       le.album_override, le.duration, le.image_url
+                       le.album_override, le.duration, le.image_url, le.loudness_lufs
                   FROM music_playlist_tracks mt
                   JOIN library_entries le ON le.id = mt.entry_id
                  WHERE mt.playlist_id = ?
@@ -3439,6 +4569,7 @@ class LibraryIO:
                 tracks.append({
                     "position": r["position"],
                     "entry_id": r["entry_id"],
+                    "uuid": r["uuid"],
                     "realpath": r["realpath"],
                     # What a TV plays: the stored form (media/<folder>/...);
                     # realpath is the master's own disk path (2026-12-07).
@@ -3449,18 +4580,22 @@ class LibraryIO:
                     "album": r["album_override"] or r["album"],
                     "duration": r["duration"],
                     "art": r["image_url"],
+                    "gain": _gain(r["loudness_lufs"]),
                 })
             c.close()
         d = dict(head)
         d["tracks"] = tracks
         d["track_count"] = len(tracks)
+        with connect_db(self.db_path) as cx:
+            d["shared_with"] = sorted(str(u) for (u,) in cx.execute(
+                "SELECT user_id FROM music_playlist_shares WHERE playlist_id = ?", (int(pid),)))
         return d
 
-    def create_playlist(self, name: str) -> Dict[str, Any]:
+    def create_playlist(self, name: str, owner_id: str = "") -> Dict[str, Any]:
         name = (name or "").strip() or "Untitled playlist"
         with connect_db(self.db_path) as cx:
             c = cx.cursor()
-            c.execute("INSERT INTO music_playlists (name) VALUES (?)", (name,))
+            c.execute("INSERT INTO music_playlists (name, owner_id) VALUES (?, ?)", (name, owner_id or None))
             pid = c.lastrowid
             c.close()
             cx.commit()
@@ -3485,6 +4620,7 @@ class LibraryIO:
             c = cx.cursor()
             c.execute("DELETE FROM music_playlist_tracks WHERE playlist_id = ?",
                       (int(pid),))
+            c.execute("DELETE FROM music_playlist_shares WHERE playlist_id = ?", (int(pid),))
             c.execute("DELETE FROM music_playlists WHERE id = ?", (int(pid),))
             changed = c.rowcount > 0
             c.close()
@@ -3623,10 +4759,19 @@ class LibraryIO:
                    offset: int = 0, limit: int = 50,
                    search: Optional[str] = None,
                    letter: Optional[str] = None,
-                   unmatched_only: bool = False) -> Dict[str, Any]:
+                   unmatched_only: bool = False,
+                   sort: str = "alpha", seed: int = 0,
+                   entry_id: Optional[int] = None) -> Dict[str, Any]:
         """Paginated list of games, optionally filtered by system,
         free-text search on title, AND/OR a starting-letter bucket,
         AND/OR "unmatched only" (no IGDB cover art yet).
+
+        For Games in a browser (2026-12-16): `sort` "added" is the newest
+        into the library first, "mix" an order that looks shuffled and is
+        the same for the same `seed` (the page sends the day, so a row is
+        the same all day and different tomorrow), the games with a cover
+        ahead of those without; `entry_id` is one game by its id. Each
+        game also says when it came into the library (created_at).
 
         `letter`: single character A-Z (case-insensitive) or '#' for
         titles starting with a digit / non-letter. None = all letters.
@@ -3655,6 +4800,9 @@ class LibraryIO:
             params.append(f"%{search.lower()}%")
         if unmatched_only:
             where.append("image_url IS NULL")
+        if entry_id is not None:
+            where.append("id = ?")
+            params.append(int(entry_id))
         if letter:
             l = letter.strip()
             if l == "#":
@@ -3666,6 +4814,21 @@ class LibraryIO:
                 params.append(l.upper())
             # Anything else: silently ignore (no filter).
         where_sql = " AND ".join(where)
+        # Whitelisted orders; the seed is a number put in as a parameter.
+        order_params: List[Any] = []
+        if sort == "added":
+            order_sql = "created_at DESC, id DESC"
+        elif sort == "mix":
+            # A square, so that neighbouring ids (a system's games, added
+            # A to Z) land far apart: a straight multiple gave every
+            # thirteenth game in order. The seed sets the second term, so
+            # another day is another order (adding the seed to the id only
+            # slid the same order along by one game).
+            order_sql = ("(COALESCE(image_url, '') = '') ASC, "
+                         "(id * id * 7919 + id * ?) % 104729 ASC, id ASC")
+            order_params = [(abs(int(seed or 0)) * 48271 + 12345) % 104729]
+        else:
+            order_sql = "LOWER(title) ASC, id ASC"
 
         with connect_db(self.db_path) as connection:
             connection.row_factory = sqlite3.Row
@@ -3680,12 +4843,13 @@ class LibraryIO:
                            description, release_year, image_url,
                            metadata_source, igdb_game_id,
                            COALESCE(ppv_available, 0) AS ppv_available,
-                           COALESCE(ppv_price, 1) AS ppv_price
+                           COALESCE(ppv_price, 1) AS ppv_price,
+                           created_at
                       FROM library_entries
                      WHERE {where_sql}
-                     ORDER BY LOWER(title) ASC, id ASC
+                     ORDER BY {order_sql}
                      LIMIT ? OFFSET ?""",
-                params + [limit, offset],
+                params + order_params + [limit, offset],
             )
             games = [dict(r) for r in cursor.fetchall()]
             cursor.close()
@@ -3792,7 +4956,7 @@ class LibraryIO:
             cursor.execute(
                 """SELECT * FROM library_entries
                    WHERE category = 'music'
-                     AND LOWER(COALESCE(artist_override, artist, derived_tag, '')) = LOWER(?)
+                     AND LOWER(COALESCE(COALESCE(artist_override, album_artist, artist, derived_tag), '')) = LOWER(?)
                    ORDER BY COALESCE(album, ''),
                             COALESCE(track_number, 9999),
                             COALESCE(track_title, title)""",
@@ -3820,11 +4984,24 @@ class LibraryIO:
                     "album_override": r.get("album_override"),
                     "musicbrainz_release_id": r.get("musicbrainz_release_id"),
                     "album_art_url": r.get("image_url"),
+                    "year": None,
+                    # What it is, set by hand (any of its songs carries it).
+                    "kind_set": None,
                     "tracks": [],
                 }
                 album_order.append(key)
+            if r.get("release_kind") in RELEASE_KINDS:
+                albums_by_key[key]["kind_set"] = r.get("release_kind")
+            # The album's year: the earliest its songs give (a remaster
+            # on one song doesn't move the album).
+            y = (r.get("release_year") or "").strip()[:4]
+            if y.isdigit():
+                cur = albums_by_key[key]["year"]
+                albums_by_key[key]["year"] = y if cur is None or y < cur else cur
             albums_by_key[key]["tracks"].append({
                 "id": r.get("id"),
+                # What the browser's player asks for the song by.
+                "uuid": r.get("uuid"),
                 "realpath": r.get("realpath"),
                 "path": r.get("path"),
                 "track_number": r.get("track_number"),
@@ -3834,13 +5011,30 @@ class LibraryIO:
                 "track_title_raw": r.get("track_title") or r.get("title"),
                 "track_title_override": r.get("track_title_override"),
                 "duration": r.get("duration"),
+                "gain": _gain(r.get("loudness_lufs")),
+                # The song's own artist (the album's may differ: a song
+                # with guests on a cast album).
+                "artist": (r.get("artist_override") or r.get("artist")
+                           or r.get("derived_tag")),
             })
 
+        # The kinds of music their songs carry, the most common first, and
+        # the first and last year of what the library holds of them (an
+        # artist's page says both, 2026-12-12). From the songs' own tags.
+        from krevon import music_genre
+        kinds: Dict[str, int] = {}
+        for r in rows:
+            for g in music_genre.genres(r.get("genres")):
+                kinds[g] = kinds.get(g, 0) + 1
+        years = sorted(int(a["year"]) for a in albums_by_key.values() if a["year"])
+
         return {
-            "artist": rows[0].get("artist") or rows[0].get("derived_tag") or artist_name,
-            "artist_key": rows[0].get("artist") or rows[0].get("derived_tag") or artist_name,
+            "artist": _artist_key_of(rows[0]) or artist_name,
+            "artist_key": _artist_key_of(rows[0]) or artist_name,
             "track_count": len(rows),
             "album_count": len(albums_by_key),
+            "genres": [g for g, _ in sorted(kinds.items(), key=lambda p: (-p[1], p[0]))][:5],
+            "years": [years[0], years[-1]] if years else None,
             # Effective poster — override wins over fetched. Both raw
             # values surfaced so the edit form knows whether the user
             # has pinned a manual URL.
@@ -3848,8 +5042,20 @@ class LibraryIO:
             "poster_override_url": rows[0].get("poster_override_url"),
             "fetched_poster_url": rows[0].get("image_url"),
             "musicbrainz_artist_id": rows[0].get("musicbrainz_artist_id"),
-            "description": rows[0].get("description"),
-            "albums": [albums_by_key[key] for key in album_order],
+            # The first song that has one: songs added since the words
+            # were written have none, and the first song may be one of
+            # them (the description then looked lost).
+            "description": next((r["description"] for r in rows if (r.get("description") or "").strip()), None),
+            # Newest to oldest (2026-12-10); albums with no year after, by
+            # name as before; the singles last. Each says what it is
+            # ("kind": album, single, ep), for a page's Singles & EPs.
+            "albums": [dict(a, kind=a["kind_set"] or release_kind(
+                           a["album_raw"], [t["track_title"] or "" for t in a["tracks"]],
+                           [t["track_number"] for t in a["tracks"]],
+                           sum(float(t["duration"] or 0) for t in a["tracks"])))
+                       for a in sorted((albums_by_key[key] for key in album_order),
+                                       key=lambda a: (a["album_raw"] is None, a["year"] is None,
+                                                      -int(a["year"] or 0)))],
         }
 
     def update_album_fields(self, artist_name: str, album_key: str,
@@ -3864,8 +5070,9 @@ class LibraryIO:
         Allowed columns:
           - album_override           (rename album)
           - musicbrainz_release_id   (pin release MBID for enricher)
+          - release_kind             ("album", "single", "ep"; None: by the tags)
         """
-        allowed = {"album_override", "musicbrainz_release_id"}
+        allowed = {"album_override", "musicbrainz_release_id", "release_kind"}
         clean = {k: v for k, v in updates.items() if k in allowed}
         if not clean:
             return 0
@@ -3874,11 +5081,11 @@ class LibraryIO:
 
         if album_key == "(Singles)":
             where = ("WHERE category = 'music' "
-                     "  AND LOWER(COALESCE(artist_override, artist, derived_tag, '')) = LOWER(?) "
+                     "  AND LOWER(COALESCE(COALESCE(artist_override, album_artist, artist, derived_tag), '')) = LOWER(?) "
                      "  AND (album IS NULL OR album = '')")
         else:
             where = ("WHERE category = 'music' "
-                     "  AND LOWER(COALESCE(artist_override, artist, derived_tag, '')) = LOWER(?) "
+                     "  AND LOWER(COALESCE(COALESCE(artist_override, album_artist, artist, derived_tag), '')) = LOWER(?) "
                      "  AND album = ?")
             params.append(album_key)
 
@@ -3942,7 +5149,7 @@ class LibraryIO:
             cursor.execute(
                 f"UPDATE library_entries SET {set_sql} "
                 f"WHERE category = 'music' "
-                f"  AND LOWER(COALESCE(artist_override, artist, derived_tag, '')) = LOWER(?)",
+                f"  AND LOWER(COALESCE(COALESCE(artist_override, album_artist, artist, derived_tag), '')) = LOWER(?)",
                 params,
             )
             n = cursor.rowcount
@@ -4104,7 +5311,10 @@ class LibraryIO:
         except Exception:  # noqa: BLE001
             _at_end = False
 
+        with connect_db(self.db_path) as _art_cx:
+            _art = self.show_art(_art_cx, [dominant_tmdb]).get(dominant_tmdb, {})
         return {
+            **_art,
             "derived_tag": derived_tag,
             "episode_match_mode": _match_mode,
             "commercials_at_end": _at_end,
@@ -4800,13 +6010,9 @@ class LibraryIO:
         `display_show_title` and `primary_folder_id` are refreshed on
         every call.
 
-        Per locked Q3 in KREVON_GLOBAL_TAGS.md §10: when a show that
-        was previously folder-anchored (`fallback_key = "folder:<uuid>"`)
-        gains a TMDB id, the caller is responsible for migrating the
-        anchor — this method does NOT auto-migrate. The migration is
-        handled by `migrate_show_to_tmdb_anchor()` (added at Phase 3
-        when TMDB enrichment integrates with this table; for Phase 1
-        scaffolding we just keep both forms working).
+        A show that was folder-anchored (`fallback_key = "folder:<uuid>"`)
+        and gains a TMDB id keeps its row: the row becomes the TMDB-anchored
+        one, with the same id (2026-12-14).
         """
         with connect_db(self.db_path) as connection:
             connection.row_factory = sqlite3.Row
@@ -4823,6 +6029,17 @@ class LibraryIO:
                 cursor.execute(
                     "SELECT * FROM library_shows WHERE fallback_key = ?",
                     (fallback_key,),
+                )
+                existing_row = cursor.fetchone()
+            # A show first seen before TMDB knew it has a record under its
+            # folder. Once it has a TMDB id that record becomes the show's
+            # (2026-12-14): a second one was made beside it, the first
+            # stayed for good (136 of them on one server), and a tag that
+            # named the show by the first would have named a dead record.
+            if existing_row is None and tmdb_show_id is not None and primary_folder_id:
+                cursor.execute(
+                    "SELECT * FROM library_shows WHERE fallback_key = ? AND tmdb_show_id IS NULL",
+                    (f"folder:{primary_folder_id}",),
                 )
                 existing_row = cursor.fetchone()
 
@@ -4886,18 +6103,39 @@ class LibraryIO:
 
         Returns a summary dict for diagnostics.
         """
-        cats = tv_categories or ["shows"]
         out: Dict[str, Any] = {
             "tmdb_anchored": 0,
             "folder_anchored": 0,
             "skipped_no_tv_entries": 0,
         }
+        plan = self.show_identity_plan(tv_categories=tv_categories, counts=out)
+        for p in plan:
+            out["tmdb_anchored" if p["tmdb_show_id"] is not None else "folder_anchored"] += 1
+            self.upsert_show(
+                tmdb_show_id=p["tmdb_show_id"],
+                display_show_title=p["display_show_title"],
+                primary_folder_id=p["folder_id"],
+                fallback_key=p["fallback_key"],
+            )
+        return out
+
+    def show_identity_plan(self, *, tv_categories: Optional[List[str]] = None,
+                           counts: Optional[Dict[str, Any]] = None) -> List[Dict[str, Any]]:
+        """The show records the library would make today, one per folder
+        with TV entries: {folder_id, tmdb_show_id, display_show_title,
+        fallback_key}. build_show_identities writes them; krevon/tidy_up.py
+        calls a record nothing here would make a leftover."""
+        cats = tv_categories or ["shows"]
+        plan: List[Dict[str, Any]] = []
         placeholders = ",".join("?" * len(cats))
         with connect_db(self.db_path) as connection:
             connection.row_factory = sqlite3.Row
             cursor = connection.cursor()
-
-            cursor.execute("SELECT * FROM library_folders")
+            try:
+                cursor.execute("SELECT * FROM library_folders")
+            except sqlite3.OperationalError:
+                cursor.close()
+                return plan
             folders = [dict(r) for r in cursor.fetchall()]
 
             for folder in folders:
@@ -4911,7 +6149,8 @@ class LibraryIO:
                 )
                 tv_entries = [dict(r) for r in cursor.fetchall()]
                 if not tv_entries:
-                    out["skipped_no_tv_entries"] += 1
+                    if counts is not None:
+                        counts["skipped_no_tv_entries"] += 1
                     continue
 
                 # Pick a TMDB id if any entry has one. Use the most
@@ -4934,19 +6173,39 @@ class LibraryIO:
                 if not display_title:
                     display_title = folder.get("derived_tag") or "Unknown Show"
 
-                if tmdb_id is not None:
-                    fallback_key = f"tmdb:{tmdb_id}"
-                    out["tmdb_anchored"] += 1
-                else:
-                    fallback_key = f"folder:{folder_id}"
-                    out["folder_anchored"] += 1
-
-                self.upsert_show(
-                    tmdb_show_id=tmdb_id,
-                    display_show_title=display_title,
-                    primary_folder_id=folder_id,
-                    fallback_key=fallback_key,
-                )
+                plan.append({
+                    "folder_id": folder_id, "tmdb_show_id": tmdb_id,
+                    "display_show_title": display_title,
+                    "fallback_key": f"tmdb:{tmdb_id}" if tmdb_id is not None else f"folder:{folder_id}",
+                })
 
             cursor.close()
-        return out
+        return plan
+
+
+def make_todays_mixes() -> Dict[str, Any]:
+    """03:00 every day (housekeeping): the mixes for the new day, and each
+    person's three, made before anyone asks (2026-12-10)."""
+    from krevon import auth
+    from krevon.server.api.role_guard import is_player
+    if is_player():
+        return {"skipped": "a TV: the server makes the mixes"}
+    io = LibraryIO()
+    # Plays past their keeping go first (krevon/music_plays.py).
+    from krevon import music_plays
+    try:
+        music_plays.trim(io.db_path)
+    except sqlite3.Error:
+        pass
+    people = [""] + [u.id for u in auth.list_users()]
+    for uid in people:
+        io.list_mixes(user_id=uid)
+    return {"day": mix_day(), "people": len(people), "mixes": len(io._mix_list()[1])}
+
+
+def register_housekeeping_tasks() -> None:
+    """The mixes' 03:00 job (headless_server's housekeeping bootstrap)."""
+    from krevon import housekeeping_io, housekeeping_registry
+    housekeeping_registry.register("music_mixes_daily", make_todays_mixes)
+    housekeeping_io.upsert_task("music_mixes_daily", schedule_kind="daily_at",
+                                schedule_value="03:00", enabled=True)

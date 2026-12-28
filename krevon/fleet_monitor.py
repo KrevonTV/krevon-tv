@@ -286,6 +286,9 @@ class FleetMonitor:
                 playing = r.json()
         except requests.RequestException as e:
             _log.debug("/player/status @%s: %s", ip, e)
+        # The TV's own settings, which the TVs page can change
+        # (krevon/tv_settings.py); a TV too old to report them has none.
+        tv_settings = (playing or {}).get("tv_settings") if isinstance(playing, dict) else None
         playing = _readable_playing(playing)
 
         # Health (disk, uptime). Same — non-fatal.
@@ -336,6 +339,7 @@ class FleetMonitor:
                          if sync_status.get("platform") in fleet_targets.PLATFORMS else ""),
             "currently_playing": playing_str,
             "currently_playing_raw": playing,
+            "tv_settings": tv_settings if isinstance(tv_settings, dict) else None,
             "last_synced": sync_status.get("local_db_iso"),
             "drift_seconds": drift,
             "disk_percent_used": disk_pct,

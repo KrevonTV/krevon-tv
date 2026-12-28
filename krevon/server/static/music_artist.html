@@ -156,7 +156,13 @@
             align-items: center;
             flex-wrap: wrap;
         }
-        .mad-track-edit-form.open { display: flex; }
+        .mad-track-edit-form.open { display: flex; flex-wrap: wrap; }
+        .mad-track-edit-form .track-lyrics {
+            flex-basis: 100%; display: flex; gap: 0.7em; align-items: center;
+            font-size: 0.82em; color: var(--p-text-muted, #9aa3b2);
+        }
+        .mad-track-edit-form .track-lyrics:empty { display: none; }
+        .mad-track-edit-form .track-lyrics i { opacity: 0.8; }
         .mad-track-edit-form .track-title-input {
             flex: 1; min-width: 18em;
             background: var(--p-bg); color: var(--p-text);
@@ -164,15 +170,39 @@
             padding: 0.3em 0.5em; font-family: inherit; font-size: 0.9em;
         }
         .mad-track-edit-form .mad-btn { padding: 0.3em 0.7em; font-size: 0.82em; }
+        /* Album cover choice (2026-12-09): middle square / whole / upload. */
+        .mad-cover-modal { position: fixed; inset: 0; background: rgba(0,0,0,0.6); display: flex;
+            align-items: center; justify-content: center; z-index: 1000; }
+        .mad-cover-card { background: var(--p-surface, #1b2230); border: 1px solid var(--p-border, #2a3344);
+            border-radius: 12px; padding: 20px 22px; width: min(560px, 92vw); max-height: 90vh;
+            overflow-x: hidden; overflow-y: auto; color-scheme: dark; box-sizing: border-box; }
+        .mad-cover-card h3 { margin: 0 0 6px; }
+        .mad-cover-card p { margin: 0 0 14px; color: var(--p-text-muted, #9aa4b5); font-size: 0.92em; }
+        .mad-cover-choices { display: flex; gap: 16px; flex-wrap: wrap; margin-bottom: 14px; }
+        .mad-cover-choice { cursor: pointer; border: 2px solid transparent; border-radius: 10px; padding: 6px;
+            background: none; color: inherit; text-align: center; font: inherit; }
+        .mad-cover-choice:hover { border-color: var(--p-border, #2a3344); }
+        .mad-cover-choice.on { border-color: var(--p-accent, #5fb0ff); }
+        .mad-cover-choice img { display: block; height: 150px; max-width: 240px; object-fit: contain;
+            border-radius: 6px; background: #000; margin-bottom: 6px; }
+        .mad-cover-choice small { display: block; color: var(--p-text-muted, #9aa4b5); }
+        .mad-cover-actions { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+        .mad-cover-feedback { margin-top: 10px; font-size: 0.9em; color: var(--p-text-muted, #9aa4b5); }
     </style>
 </head>
 <body>
     <script src="/static/krevon_client.js"></script>
-    <script src="/static/common.js?v=portal81"></script>
+    <script src="/static/common.js?v=portal102"></script>
     <script>
         document.addEventListener('DOMContentLoaded', async () => {
             const params = new URLSearchParams(location.search);
             const artistName = params.get('name');
+            // On Watch an artist's page is Music's own (static/music_app.js,
+            // 2026-12-16); this one is where the artist is looked after.
+            if (window.krevonCommon && (await window.krevonCommon.settleSide()) === 'watch') {
+                location.replace('/static/music.html#/artist/' + encodeURIComponent(artistName || ''));
+                return;
+            }
             if (!artistName) {
                 const content = '<div class="mad-empty">No artist specified. <a href="/static/music.html" style="color:var(--p-accent);">Back to Music</a>.</div>';
                 if (window.krevonCommon && window.krevonCommon.createPageLayout) {
@@ -252,7 +282,7 @@
                 </div>
             `;
 
-            const albumsHtml = (data.albums || []).map(renderAlbum).join('')
+            const albumsHtml = (data.albums || []).map((al, i) => renderAlbum(al, i)).join('')
                 || '<div class="mad-empty">No albums found for this artist.</div>';
 
             const content = header + albumsHtml;
@@ -319,6 +349,72 @@
                 });
             }
 
+            // The album's cover (2026-12-09): a cover clearly wider than
+            // tall (art taken from a video, the cover in the middle with
+            // bands each side) shows as its middle square; here it can be
+            // the whole picture instead, or a cover of your own. Kept per
+            // album through rescans.
+            async function openCoverModal(albumRaw) {
+                const base = `library/music/albums/${encodeURIComponent(name)}/${encodeURIComponent(albumRaw)}/cover`;
+                let c;
+                try { c = await window.krevonApi.get(base); }
+                catch (e) { alert(`Couldn't load the cover: ${(e && (e.detail || e.message)) || e}`); return; }
+                const tile = (mode, url, label, note) => url ? `
+                    <button class="mad-cover-choice${c.mode === mode ? ' on' : ''}" data-mode="${mode}" type="button">
+                        <img src="${escapeHtml(url)}" alt="">${escapeHtml(label)}<small>${escapeHtml(note)}</small>
+                    </button>` : '';
+                const wrap = document.createElement('div');
+                wrap.className = 'mad-cover-modal';
+                wrap.innerHTML = `
+                    <div class="mad-cover-card">
+                        <h3>Album cover</h3>
+                        <p>${c.square
+                            ? 'This picture is wider (or taller) than a cover: Krevon shows its middle square. Choose the whole picture if the cover isn\'t in the middle, or use one of your own.'
+                            : 'Choose a cover of your own if this one is wrong.'}</p>
+                        <div class="mad-cover-choices">
+                            ${tile('square', c.square, 'Middle square', 'The default')}
+                            ${tile('whole', c.whole, c.square ? 'Whole picture' : 'From the music files', c.square ? 'As it is in the files' : 'The default')}
+                            ${c.mode === 'upload' ? tile('upload', c.upload, 'Your cover', 'Uploaded') : ''}
+                        </div>
+                        <div class="mad-cover-actions">
+                            <label class="mad-btn" style="cursor:pointer;">Upload a cover…
+                                <input type="file" accept="image/jpeg,image/png,image/webp" style="display:none;">
+                            </label>
+                            <button class="mad-btn mad-cover-close" type="button">Close</button>
+                        </div>
+                        <div class="mad-cover-feedback"></div>
+                    </div>`;
+                document.body.appendChild(wrap);
+                const feedback = wrap.querySelector('.mad-cover-feedback');
+                const close = () => wrap.remove();
+                wrap.addEventListener('click', (e) => { if (e.target === wrap) close(); });
+                wrap.querySelector('.mad-cover-close').addEventListener('click', close);
+                wrap.querySelectorAll('.mad-cover-choice').forEach(btn => btn.addEventListener('click', async () => {
+                    const mode = btn.dataset.mode;
+                    if (mode === 'upload' || mode === c.mode) { close(); return; }
+                    feedback.textContent = 'Saving…';
+                    try {
+                        await window.krevonApi.post(base, { mode });
+                        location.reload();
+                    } catch (e) { feedback.textContent = `Couldn't save: ${(e && (e.detail || e.message)) || e}`; }
+                }));
+                wrap.querySelector('input[type=file]').addEventListener('change', async (e) => {
+                    const file = e.target.files && e.target.files[0];
+                    if (!file) return;
+                    const fd = new FormData();
+                    fd.append('file', file);
+                    feedback.textContent = 'Uploading…';
+                    try {
+                        const resp = await fetch(`/${base}/upload`, { method: 'POST', body: fd });
+                        if (!resp.ok) {
+                            const j = await resp.json().catch(() => ({}));
+                            throw new Error(j.detail || `HTTP ${resp.status}`);
+                        }
+                        location.reload();
+                    } catch (err) { feedback.textContent = `Couldn't upload: ${err.message || err}`; }
+                });
+            }
+
             // Album-level inline edit forms + per-track title editor.
             // Single delegated listener covers every album/track in
             // the page (cheaper than wiring N listeners).
@@ -327,6 +423,13 @@
                 if (!(target instanceof Element)) return;
 
                 const album = target.closest('details.mad-album');
+
+                // --- Album: cover (middle square / whole picture / upload) ---
+                if (target.matches('.mad-album-cover')) {
+                    ev.preventDefault();
+                    openCoverModal(album.dataset.albumRaw || '');
+                    return;
+                }
 
                 // --- Album: open/close edit form ---
                 if (target.matches('.mad-album-edit-toggle')) {
@@ -349,6 +452,8 @@
                     const payload = {
                         album_override: overrideInput.value.trim() || null,
                         musicbrainz_release_id: mbidInput.value.trim() || null,
+                        // "" = by the tags
+                        release_kind: (album.querySelector('.mad-release-kind') || {}).value || null,
                     };
                     target.disabled = true;
                     const orig = target.textContent;
@@ -407,6 +512,24 @@
                     const input = row.querySelector('.track-title-input');
                     input.focus();
                     input.select();
+                    loadTrackLyrics(row);
+                    return;
+                }
+                // --- Track: the lyrics looked up for it are another song's,
+                // or look them up again ---
+                if (target.matches('.track-lyrics-wrong') || target.matches('.track-lyrics-again')) {
+                    ev.preventDefault();
+                    const row = target.closest('tr');
+                    const what = target.matches('.track-lyrics-wrong') ? 'wrong' : 'again';
+                    target.disabled = true;
+                    try {
+                        await window.krevonApi.post(
+                            `library/music/tracks/${encodeURIComponent(row.dataset.trackId)}/lyrics/${what}`, {});
+                        await loadTrackLyrics(row);
+                    } catch (e) {
+                        target.disabled = false;
+                        alert(`Lyrics: ${(e && (e.detail || e.message)) || e}`);
+                    }
                     return;
                 }
                 if (target.matches('.track-cancel')) {
@@ -436,6 +559,35 @@
                     return;
                 }
             });
+
+            // A song's lyrics, under its title editor: what they are, where
+            // they came from, and (for lyrics Krevon looked up) "Wrong
+            // lyrics"; after that, "Look again".
+            async function loadTrackLyrics(row) {
+                const box = row.querySelector('.track-lyrics');
+                if (!box) return;
+                box.textContent = 'Lyrics: looking\u2026';
+                let s;
+                try {
+                    s = await window.krevonApi.get(
+                        `library/music/tracks/${encodeURIComponent(row.dataset.trackId)}/lyrics`);
+                } catch (_) { box.textContent = ''; return; }
+                const kind = s.kind === 'synced' ? 'with times' : 'without times';
+                let line, button = '';
+                if (s.wrong) {
+                    line = 'Lyrics: marked wrong, not looked up again.';
+                    button = '<button class="mad-btn track-lyrics-again">Look again</button>';
+                } else if (!s.kind) {
+                    line = s.lookup_on ? 'Lyrics: none yet.' : 'Lyrics: none.';
+                } else if (s.found) {
+                    line = `Lyrics: found on LRCLIB, ${kind}.`;
+                    button = '<button class="mad-btn track-lyrics-wrong" title="These are another song\u2019s lyrics: take them away and don\u2019t look them up again">Wrong lyrics</button>';
+                } else {
+                    line = `Lyrics: your own (${s.where === 'tags' ? 'in the song\u2019s tags' : 'a .lrc beside the song'}), ${kind}.`;
+                }
+                const first = (s.first || []).slice(0, 2).join(' / ');
+                box.innerHTML = `<span>${escapeHtml(line)}${first && !s.wrong ? ' <i>' + escapeHtml(first) + '</i>' : ''}</span>${button}`;
+            }
 
             async function saveTrackTitle(row, btn, override) {
                 const id = row.dataset.trackId;
@@ -498,7 +650,7 @@
             }
         });
 
-        function renderAlbum(al) {
+        function renderAlbum(al, albumIndex) {
             const art = al.album_art_url
                 ? `<img src="${escapeHtml(al.album_art_url)}" alt="${escapeHtml(al.album)} art" onerror="this.remove();">`
                 : '';
@@ -510,6 +662,12 @@
             const mbidLink = releaseMbid
                 ? ` · <a class="mad-mbid-link" href="https://musicbrainz.org/release/${escapeHtml(releaseMbid)}" target="_blank" rel="noopener">release ${escapeHtml(releaseMbid.slice(0, 8))}… ↗</a>`
                 : '';
+            // What the release is: by its tags, or as set here.
+            const kindNames = { album: 'Album', single: 'Single', ep: 'EP' };
+            const kindSet = al.kind_set || '';
+            const kindOptions = ['', 'album', 'single', 'ep'].map(k =>
+                `<option value="${k}"${k === kindSet ? ' selected' : ''}>${k ? kindNames[k] : 'By its tags'}</option>`).join('');
+            const kindNote = al.kind && al.kind !== 'album' ? ` · ${kindNames[al.kind] || ''}` : '';
             const rows = (al.tracks || []).map(t => {
                 const num = (t.track_number != null) ? t.track_number : '';
                 const hasOverride = !!t.track_title_override;
@@ -524,21 +682,23 @@
                             <button class="mad-btn track-save">Save</button>
                             <button class="mad-btn track-clear" title="Clear override, use the title from the audio file">Reset</button>
                             <button class="mad-btn track-cancel">Cancel</button>
+                            <div class="track-lyrics"></div>
                         </div>
                     </td>
                     <td class="dur">${formatDuration(t.duration)}</td>
                 </tr>`;
             }).join('');
             return `
-                <details class="mad-album" data-album-raw="${escapeHtml(albumRaw || '')}">
+                <details class="mad-album" data-album-raw="${escapeHtml(albumRaw || '')}" data-album-index="${albumIndex}">
                     <summary>
                         <div class="thumb">${art}</div>
                         <div class="album-title">${escapeHtml(al.album)}</div>
-                        <div class="album-count">${al.tracks.length} track${al.tracks.length === 1 ? '' : 's'}${mbidLink}</div>
+                        <div class="album-count">${al.tracks.length} track${al.tracks.length === 1 ? '' : 's'}${kindNote}${mbidLink}</div>
                     </summary>
                     <div class="mad-album-body">
                         <div class="mad-album-actions krevon-master-only">
                             <button class="mad-btn mad-album-edit-toggle">Edit album</button>
+                            <button class="mad-btn mad-album-cover" title="The album's cover: its middle square, the whole picture, or one of your own">Cover…</button>
                             <button class="mad-btn mad-album-refetch" title="Refetch art for this artist — honors any release MBID you've pinned here.">Refetch from MusicBrainz</button>
                         </div>
                         <div class="mad-edit-form mad-album-edit-form krevon-master-only">
@@ -549,6 +709,10 @@
                             <div class="field">
                                 <label>MusicBrainz release ID <small style="color:#888;">(pin to skip album auto-match)</small></label>
                                 <input type="text" class="mad-release-mbid" value="${escapeHtml(releaseMbid)}" placeholder="e.g. 7650462c-66f5-4dc1-a00c-8f589bac5c2e">
+                            </div>
+                            <div class="field">
+                                <label>Album, single or EP <small style="color:#888;">(By its tags: a single is one to three songs named after one of them; an EP is four to six songs under half an hour)</small></label>
+                                <select class="mad-release-kind">${kindOptions}</select>
                             </div>
                             <div class="form-actions">
                                 <button class="mad-btn primary mad-album-save">Save</button>

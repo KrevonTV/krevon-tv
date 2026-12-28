@@ -92,6 +92,8 @@ final class MasterCommandPoller {
         struct Cmd: Decodable {
             let id: String
             let command: String
+            /// What the command carries (set_tv_settings: the settings).
+            var params: [String: AnyJSONValue]? = nil
             // params + target_host are present in the master payload
             // but the MVP handlers don't need them. Skip decoding to
             // keep this struct cheap; add fields here as new verbs
@@ -132,13 +134,13 @@ final class MasterCommandPoller {
 
         NSLog("[CmdPoller] dispatching %d queued command(s)", decoded.commands.count)
         for cmd in decoded.commands {
-            await dispatch(id: cmd.id, command: cmd.command)
+            await dispatch(id: cmd.id, command: cmd.command, params: cmd.params ?? [:])
         }
     }
 
     // MARK: - Dispatch
 
-    private func dispatch(id: String, command: String) async {
+    private func dispatch(id: String, command: String, params: [String: AnyJSONValue] = [:]) async {
         NSLog("[CmdPoller] running %@ (id=%@)", command, id)
         switch command {
         case "sync_from_master":
@@ -158,6 +160,13 @@ final class MasterCommandPoller {
                 return result.dbError ?? "sync reported not-ok (see player logs)"
             }()
             await postResult(cmdID: id, result: summary, error: errorMsg)
+        case "set_tv_settings":
+            // The server's TVs page (krevon/tv_settings.py there).
+            let changed = TVSettings.apply(params)
+            let now = TVSettings.current().mapValues { AnyJSONValue.bool($0) }
+            await postResult(cmdID: id,
+                             result: ["ok": .bool(changed), "tv_settings": .object(now)],
+                             error: changed ? nil : "no TV settings to change")
         default:
             await postResult(
                 cmdID: id,
@@ -241,5 +250,59 @@ enum AnyJSONValue: Codable {
         case .array(let a): try c.encode(a)
         case .object(let o): try c.encode(o)
         }
+    }
+}
+
+
+/// This TV's own settings, as the server's TVs page shows and changes
+/// them (2026-12-09). The same keys as the Linux TVs
+/// (krevon/tv_settings.py); the Mac player also has its night-time
+/// updates, which an Apple TV doesn't (the App Store updates it).
+@MainActor
+enum TVSettings {
+    static func current() -> [String: Bool] {
+        let s = SettingsStore.shared.current
+        var out: [String: Bool] = [
+            "weather_alert_enabled": s.weatherAlerts,
+            "theme_music_enabled": s.themeMusic,
+            "recall_last_channel": s.recallLastChannel,
+            "server_update_notices": s.serverUpdateNotices,
+            "subtitles_default_on": s.subtitlesDefaultOn,
+        ]
+        #if os(macOS)
+        out["player_auto_update"] = s.installUpdatesAtNight
+        #endif
+        return out
+    }
+
+    /// Saves the known switches among `params`; true when one was there.
+    @discardableResult
+    static func apply(_ params: [String: AnyJSONValue]) -> Bool {
+        var bools: [String: Bool] = [:]
+        for (k, v) in params { if case .bool(let b) = v { bools[k] = b } }
+        let known = Set(current().keys)
+        let wanted = bools.filter { known.contains($0.key) }
+        guard !wanted.isEmpty else { return false }
+        do {
+            try SettingsStore.shared.update { s in
+                if let v = wanted["weather_alert_enabled"] { s.weatherAlerts = v }
+                if let v = wanted["theme_music_enabled"] { s.themeMusic = v }
+                if let v = wanted["recall_last_channel"] { s.recallLastChannel = v }
+                if let v = wanted["server_update_notices"] { s.serverUpdateNotices = v }
+                if let v = wanted["subtitles_default_on"] { s.subtitlesDefaultOn = v }
+                #if os(macOS)
+                if let v = wanted["player_auto_update"] { s.installUpdatesAtNight = v }
+                #endif
+            }
+        } catch {
+            NSLog("%@", "[TVSettings] could not save: \(error.localizedDescription)")
+            return false
+        }
+        NSLog("%@", "[TVSettings] changed from the server: \(wanted.map { "\($0.key)=\($0.value)" }.sorted().joined(separator: ", "))")
+        if wanted["weather_alert_enabled"] == false { PlayerState.shared.setWeatherAlert(nil) }
+        if wanted["theme_music_enabled"] != nil {
+            NotificationCenter.default.post(name: .krevonThemeMusicChanged, object: nil)
+        }
+        return true
     }
 }

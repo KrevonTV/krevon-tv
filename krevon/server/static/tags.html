@@ -44,7 +44,7 @@
                browser growth is balanced with detail growth on wide
                monitors instead of all extra space landing in one
                column. */
-            grid-template-columns: 280px 2fr minmax(380px, 1fr);
+            grid-template-columns: 280px 2fr minmax(min(380px, 100%), 1fr);
             gap: 1em;
             height: calc(100vh - 240px);
             min-height: 32em;
@@ -341,10 +341,14 @@
         }
         .toast.error { border-left-color: var(--p-danger, #f15a59); }
         .toast pre { font-size: 0.78em; white-space: pre-wrap; margin: 0.4em 0 0 0; }
-    </style>
+            /* A phone: the three panes stack (2026-12-09). */
+        @media (max-width: 700px) {
+            .tags-grid { grid-template-columns: 1fr !important; height: auto !important; }
+        }
+</style>
 </head>
 <body>
-<script src="/static/common.js?v=portal81"></script>
+<script src="/static/common.js?v=portal102"></script>
 <script>
 document.addEventListener("DOMContentLoaded", async () => {
     const content = `

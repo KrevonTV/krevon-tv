@@ -203,6 +203,19 @@ class LibraryRescanAgent:
         except Exception as e:  # noqa: BLE001
             _log.exception("TV enrichment after scan failed (non-fatal): %s", e)
 
+        # Season and show posters still missing, every pass (not only when
+        # new episodes came in: a fully described show's later seasons
+        # never got theirs, 2026-12-08). A few TMDB requests a pass.
+        try:
+            from krevon.library_enrich import backfill_posters_tick
+            from krevon.station_manager import StationManager
+            got = backfill_posters_tick(StationManager().server_conf or {})
+            if got.get("season") or got.get("show"):
+                _log.info("Posters filled: %d season row(s), %d show row(s)",
+                          got.get("season", 0), got.get("show", 0))
+        except Exception as e:  # noqa: BLE001
+            _log.warning("Poster fill failed (non-fatal): %s", e)
+
         # Shows dropped straight into TV Shows (not through incoming)
         # get their slot duration from their episodes too.
         try:
@@ -210,6 +223,16 @@ class LibraryRescanAgent:
             show_duration.fill_missing()
         except Exception as e:  # noqa: BLE001
             _log.info("slot durations after scan failed (non-fatal): %s", e)
+
+        # Artists with no description get a bio, a few after each scan
+        # (krevon/music_bio.py): a library of thousands fills in over days
+        # without a burst of lookups.
+        try:
+            from krevon import music_bio
+            from krevon.library_io import LibraryIO
+            music_bio.fill_missing(LibraryIO().db_path)
+        except Exception as e:  # noqa: BLE001
+            _log.info("artist bios after scan failed (non-fatal): %s", e)
 
         # First-scan ONLY: also auto-trigger MusicBrainz cover art for
         # every music artist + IGDB enrichment for every game system.
@@ -230,15 +253,13 @@ class LibraryRescanAgent:
             except Exception as e:  # noqa: BLE001
                 _log.exception("Games enrichment after first scan failed (non-fatal): %s", e)
 
-        # Auto-derive chapter markers for files added by THIS scan
-        # tick. Steady-state ticks should be ~free: only files whose
-        # library_entries.created_at is at-or-after the scan's start
-        # time get processed. This keeps the auto-trigger from
-        # grinding the whole unscanned backlog every hour — the
-        # operator does that intentionally via the admin button if
-        # they want to.
+        # Chapter markers for the files this scan added, and a few
+        # (chapter_worker.CATCH_UP_PER_PASS) that still have none from
+        # before: a detection a restart cut off, a file a conversion
+        # re-encoded, one added while another pass was busy. Newest
+        # first, so a big backlog never holds up new files.
         # Fire-and-forget: returns immediately if a pass is already
-        # running (e.g. operator-triggered manual detect from admin UI).
+        # running (the next tick catches up).
         #
         # Env opt-out: `KREVON_CHAPTER_AUTO_DETECT=0` disables the
         # auto-trigger entirely. Used on test / v2test deployments where
@@ -247,11 +268,21 @@ class LibraryRescanAgent:
         # doesn't power any operator-facing channel). The admin UI's
         # manual `Detect Chapters` button still works — `chapter_worker.
         # run_pass_async(trigger="manual")` doesn't consult this flag.
+        # Also off from the portal (Advanced: "Find commercial breaks in
+        # new files", main_config chapter_detection.enabled; 2026-12-09).
+        _cd = {}
+        try:
+            from krevon.station_manager import StationManager
+            _cd = (StationManager().server_conf or {}).get("chapter_detection") or {}
+        except Exception:  # noqa: BLE001
+            _cd = {}
         if os.environ.get("KREVON_CHAPTER_AUTO_DETECT", "1") == "0":
             _log.info(
                 "Chapter auto-derive trigger DISABLED via "
                 "KREVON_CHAPTER_AUTO_DETECT=0 (admin UI button still works)"
             )
+        elif isinstance(_cd, dict) and _cd.get("enabled") is False:
+            _log.debug("chapter detection after scans is switched off (Advanced)")
         else:
             try:
                 self._chapter_auto_detect(summary)
@@ -262,16 +293,17 @@ class LibraryRescanAgent:
 
     @staticmethod
     def _chapter_auto_detect(summary: Any, now: Optional[datetime.datetime] = None) -> Optional[bool]:
-        """Start chapter detection for what this scan added.
+        """Start chapter detection for what this scan added, plus a
+        few older files that still have no chapters (the catch-up).
 
         With ``chapter_detection.overnight_only`` (main_config.json; the
         light profile sets it on a small server) it runs only inside the
         night window (krevon/overnight.py): a scan outside it starts
-        nothing, and a scan inside it takes every file of the last week
-        that has no chapters yet — the files the daytime scans added —
-        and stops when the window closes. Files already done are skipped
-        by the pass itself. Returns what run_pass_async returned, None
-        when nothing was started."""
+        nothing, and a scan inside it takes every file that has no
+        chapters yet, newest first, and stops when the window closes.
+        Files set aside after repeated failures wait a week either way.
+        Returns what run_pass_async returned, None when nothing was
+        started."""
         from krevon import chapter_worker, overnight
         from krevon.station_io import StationIO
         try:
@@ -280,23 +312,34 @@ class LibraryRescanAgent:
             mc = {}
         block = mc.get("chapter_detection") if isinstance(mc, dict) else None
         block = block if isinstance(block, dict) else {}
-        since_iso = summary.get("scan_started_at_utc") if isinstance(summary, dict) else None
         stop_at = None
+        limit: Optional[int]
         if overnight.hours(block) is not None:
             if not overnight.is_open(block, now):
                 _log.debug("chapter detection waits for the night window (%s)",
                            overnight.describe(block))
                 return None
-            week_ago = (datetime.datetime.now(datetime.timezone.utc)
-                        - datetime.timedelta(days=7))
-            since_iso = week_ago.strftime("%Y-%m-%d %H:%M:%S")
             ends = overnight.closes_at(block, now)
             stop_at = ends.timestamp() if ends is not None else None
+            limit = None                       # all of them, until the window closes
+        else:
+            try:
+                extra = int(block.get("catch_up_per_pass", chapter_worker.CATCH_UP_PER_PASS))
+            except (TypeError, ValueError):
+                extra = chapter_worker.CATCH_UP_PER_PASS
+            try:
+                added = int((summary or {}).get("added") or 0) if isinstance(summary, dict) else 0
+            except (TypeError, ValueError):
+                added = 0
+            limit = added + max(0, extra)
+            if limit <= 0:
+                return None
         return chapter_worker.run_pass_async(
             force=False,
             trigger="auto",
-            only_added_since=since_iso,
             stop_at=stop_at,
+            limit=limit,
+            leave_set_aside=True,
         )
 
     @staticmethod

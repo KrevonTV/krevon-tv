@@ -367,6 +367,13 @@ def _nvenc_busy() -> bool:
     return False
 
 
+def _gpu_needed() -> bool:
+    """An encode has the GPU, or one asked for it a moment ago (a stream
+    being watched: krevon/gpu_gate.py). Transcription waits for both."""
+    from krevon import gpu_gate
+    return _nvenc_busy() or gpu_gate.encoder_wanted()
+
+
 def _show_language(conn, path: str) -> Optional[str]:
     """The language this file's show is spoken in, once its transcripts
     say so (3+ episodes, 80%+ agreeing) — else None and Whisper detects.
@@ -399,6 +406,127 @@ def load_transcript(uuid: str) -> Optional[Dict[str, Any]]:
             return json.load(f)
     except Exception:  # noqa: BLE001
         return None
+
+
+# ---------------------------------------------------------------------
+# Transcripts of files that are gone
+# ---------------------------------------------------------------------
+# A file that leaves the library takes its index row with it, and its
+# transcript file stayed on disk for ever: nothing named it and nothing
+# removed it (2026-12-20: 139 of 21,362 on one server, each some
+# hundreds of kB). A file that can be brought back (Library Admin's
+# removals, until .Trash is emptied) gets its transcript back with it,
+# so that one is kept until the file is gone for good.
+
+LEFTOVER_AGE = 86400     # a transcript is on disk a moment before its index row
+LEFTOVER_FEW = 20        # more leftovers than this AND most of the folder: a
+#                          problem with the index, not leftovers; left alone
+
+
+def _inside_transcripts(path: str) -> bool:
+    return (os.path.dirname(os.path.realpath(path))
+            == os.path.realpath(TRANSCRIPTS_DIR)
+            and path.endswith(".json"))
+
+
+def remove_files(json_paths) -> int:
+    """Delete these transcript files (index json_path values). Only a
+    .json directly inside the transcripts folder is ever removed; one
+    that is not there is nobody's trouble. How many went."""
+    n = 0
+    for jp in {p for p in (json_paths or []) if p}:
+        if not _inside_transcripts(jp):
+            continue
+        try:
+            os.remove(jp)
+            n += 1
+        except FileNotFoundError:
+            pass
+        except OSError as e:
+            _log.info("transcripts: could not remove %s: %s", jp, e)
+    return n
+
+
+def _kept_for_removed(conn) -> set:
+    """Names of the transcript files that belong to a file taken out of
+    the library that can still be put back: its removal is on record,
+    not undone, and the file is still where it was put (or that cannot
+    be told: a drive that is not mounted hides every file on it)."""
+    import sqlite3
+    try:
+        rows = conn.execute(
+            "SELECT dest, records_json FROM library_retired WHERE "
+            "restored_at IS NULL AND records_json LIKE "
+            "'%transcripts_index%'").fetchall()
+    except sqlite3.OperationalError:
+        return set()
+    from krevon.tidy_up import _Disk
+    disk, keep = _Disk(), set()
+    for dest, text in rows:
+        try:
+            recs = (json.loads(text or "{}") or {}).get("transcripts_index")
+        except (TypeError, ValueError):
+            continue
+        names = {os.path.basename(r.get("json_path") or "")
+                 for r in (recs or []) if isinstance(r, dict)} - {""}
+        if names and not (dest and disk.gone(dest)):
+            keep |= names
+    return keep
+
+
+def leftover_files(conn, now: Optional[float] = None) -> Dict[str, Any]:
+    """{"files": [transcript files nothing can use again], "held": bool,
+    "on_disk": n}. A leftover is a day old, named by no index row and
+    kept for no file that can be put back. held: so many look left over
+    that the index is more likely the trouble (an empty or other
+    database): nothing is offered then."""
+    now = time.time() if now is None else now
+    try:
+        names = sorted(n for n in os.listdir(TRANSCRIPTS_DIR)
+                       if n.endswith(".json"))
+    except OSError:
+        return {"files": [], "held": False, "on_disk": 0}
+    indexed = {os.path.basename(r[0]) for r in conn.execute(
+        "SELECT json_path FROM transcripts_index WHERE json_path IS NOT "
+        "NULL AND json_path != ''")}
+    kept = _kept_for_removed(conn)
+    out = []
+    for name in names:
+        if name in indexed or name in kept:
+            continue
+        p = os.path.join(TRANSCRIPTS_DIR, name)
+        try:
+            # Written in place, never moved: when it was last written.
+            written = os.stat(p).st_mtime
+        except OSError:
+            continue
+        if now - written < LEFTOVER_AGE:
+            continue
+        out.append(p)
+    held = len(out) > LEFTOVER_FEW and len(out) * 2 > len(names)
+    return {"files": [] if held else out, "held": held,
+            "on_disk": len(names)}
+
+
+def sweep_leftovers(apply: bool = True) -> Dict[str, Any]:
+    """Remove the transcripts of files that are gone for good. Runs with
+    the nightly emptying of .Trash (trash_sweep)."""
+    conn = _conn()
+    try:
+        found = leftover_files(conn)
+    finally:
+        conn.close()
+    res = {"leftover": len(found["files"]), "held": found["held"],
+           "on_disk": found["on_disk"], "removed": 0, "applied": apply}
+    if found["held"]:
+        _log.info("transcripts: most of the %d transcript files look left "
+                  "over; the index is more likely the trouble, nothing "
+                  "removed", found["on_disk"])
+    elif apply and found["files"]:
+        res["removed"] = remove_files(found["files"])
+        _log.info("transcripts: removed %d transcript(s) of files that are "
+                  "gone", res["removed"])
+    return res
 
 
 def _errored_before(conn, path: str) -> bool:
@@ -528,6 +656,7 @@ def run_batch(limit: int, *, model_name: str = DEFAULT_MODEL,
     """Transcribe up to `limit` pending episodes. Loads the model
     once, releases everything on exit (this runs in a short-lived
     subprocess). Returns episodes completed."""
+    from krevon import gpu_gate
     _note_batch_start()
     todo = pending_episodes(limit)
     if not todo:
@@ -565,8 +694,9 @@ def run_batch(limit: int, *, model_name: str = DEFAULT_MODEL,
             # file once it's free.
             if time.monotonic() - checked >= 2:
                 checked = time.monotonic()
-                if _nvenc_busy():
+                if _gpu_needed():
                     raise _YieldToEncoder()
+                gpu_gate.still_transcribing()
             seg: Dict[str, Any] = {
                 "start": round(s.start, 2), "end": round(s.end, 2),
                 "text": s.text.strip(),
@@ -594,10 +724,20 @@ def run_batch(limit: int, *, model_name: str = DEFAULT_MODEL,
     queue = list(todo)
     while queue:
         row = queue.pop(0)
-        if _nvenc_busy():
-            _log.info("transcripts: waiting for an NVENC encode to finish")
-            while _nvenc_busy():
-                time.sleep(5)
+        # The GPU is this file's only when no encode has it or wants it:
+        # say "transcribing", then look once more a moment later. An
+        # encode that starts now sees the mark and runs on the CPU; one
+        # that was starting already is seen here (krevon/gpu_gate.py).
+        while True:
+            if _gpu_needed():
+                _log.info("transcripts: waiting for an NVENC encode to finish")
+                while _gpu_needed():
+                    time.sleep(5)
+            gpu_gate.set_transcribing(True)
+            time.sleep(1.0)
+            if not _gpu_needed():
+                break
+            gpu_gate.set_transcribing(False)
         path, uuid = row["realpath"], row["uuid"]
         _note_inflight(path)
         t1 = time.monotonic()
@@ -657,6 +797,7 @@ def run_batch(limit: int, *, model_name: str = DEFAULT_MODEL,
                          status="failed" if final else "error")
         finally:
             conn.close()
+            gpu_gate.set_transcribing(False)
     _note_inflight(None)
     return done
 

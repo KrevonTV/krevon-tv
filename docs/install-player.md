@@ -47,13 +47,20 @@ player is tested on:
   Ubuntu 26.04's GNOME (which has no X11 session left). The player says so
   in one log line at start. Where the login screen still offers an X11
   (Xorg) session, that is the tested one.
-- **Raspberry Pi 5 and other 64-bit ARM boards**: tested on a Pi-like ARM
-  system with Raspberry Pi OS's desktop, not yet on a real board. It needs
-  Raspberry Pi OS "trixie" (64-bit) or newer: `install.sh` stops on older
-  ones such as "bookworm" and says so. The Games channel's emulator cores
-  come in ARM builds. A Raspberry Pi 5 has no hardware H.264 decoding, so
-  it decodes video on its processor. Ordinary shows up to 1080p play fine.
-  A weaker board may stutter, and the built-in web pages need memory.
+- **Raspberry Pi 5** (64-bit): tried on a real Pi 5 with 8 GB and Raspberry
+  Pi OS "trixie" with its desktop: install, first-run setup, pairing, the
+  Guide, and video up to 1080p with no dropped frames, on a 2560x1440
+  screen. It needs Krevon 1.1.0 or newer: older versions show a black
+  screen on a Pi 5 and stop every few minutes during video. H.265 is
+  decoded by the board's own decoder; a Pi 5 has no hardware H.264
+  decoding, so H.264 is decoded on its processor (a 1080p film took about
+  a third of one of its four cores). `install.sh` stops on systems older
+  than "trixie", such as "bookworm", and says so. The Games channel's
+  emulator cores come in ARM builds.
+- **Other Raspberry Pi models and 64-bit ARM boards**: a Raspberry Pi 4
+  has not been tried yet and is expected to work. A Raspberry Pi 3 (1 GB)
+  installs and plays standard-definition video, but has too little memory
+  for the built-in web pages and is not a board to buy for this.
 
 **Not supported.** Nobody has made these work, and the scripts do not help
 you:
@@ -100,11 +107,11 @@ box.
 
 1. Get the code: the release that matches your server, in `~/Krevon`. The
    commands on this page use that path. The server's version is on the
-   portal's **Home** page; for a 1.0.2 server:
+   portal's **Home** page; for a 1.1.0 server:
 
    ```sh
    sudo apt update && sudo apt install -y git
-   git clone --branch v1.0.2 https://github.com/KrevonTV/krevon-tv ~/Krevon
+   git clone --branch v1.1.0 https://github.com/KrevonTV/krevon-tv ~/Krevon
    cd ~/Krevon
    ```
 
@@ -255,7 +262,31 @@ More about pairing:
 After pairing, the player syncs from the server every hour
 (`sync_auto_interval_seconds`). To sync now, open the player's own portal at
 `http://<tv-address>:7978/` (7979 on a TV set up before December 2026) and
-click **Sync**.
+click **Sync**, or click **Sync Now** on the TV's card under **Server**, tab
+**Health**.
+
+### When the server's address changes
+
+If the server gets a new address on your home network (a new router, or the
+router handed out a different address), the TVs find it again by themselves.
+After a few minutes without an answer, a TV tries the server's other
+addresses (home first, then Tailscale and any public address you set up),
+then looks for it on the home network. It uses an address only once the
+server there proves it is the one the TV paired with, so it never sends its
+pairing token to another box. It then restarts there, on the same channel.
+
+This follows the **Address switching** switch on **Server → Features**,
+**Apps & network** tab. Switched off, each TV stays at the address it was
+set up with.
+
+## This TV's settings, from the portal
+
+Each TV's card under **Server**, tab **Health**, has **This TV's settings**:
+severe-weather popups, starting on the last channel, subtitles on by
+default, updating by itself at night (Linux, Windows and Mac players) and
+saying when the server has an update. A change goes to the TV through its
+command channel and takes effect within a few seconds, the same as changing
+it on the TV's own **Settings** screen.
 
 ## Autostart
 
@@ -534,4 +565,4 @@ pairs its TVs. Once the server requires paired TVs, the old Mac's update
 check is refused (**Update error** under Software Update): install the
 current version on it once by hand, from the `.pkg`. When the server
 relays from the release site, an admin can download that installer under
-**Server → Features**, section **Player updates**.
+**Server → Features**, **Apps & network** tab, **Player updates**.

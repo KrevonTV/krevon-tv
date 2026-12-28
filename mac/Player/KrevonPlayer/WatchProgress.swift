@@ -54,6 +54,12 @@ enum WatchProgress {
         return await masterGET("/watch-progress/continue?limit=\(lim)") as? [String: Any]
     }
 
+    /// GET {master}/watch-progress/movies — the movies this person is
+    /// partway through (the Movies hub's Continue watching, 2026-12-12).
+    static func moviesInProgress(limit: Int) async -> [String: Any]? {
+        await masterGET("/watch-progress/movies?limit=\(max(1, min(limit, 100)))") as? [String: Any]
+    }
+
     /// GET /watch-progress/{uuid} — saved position for an entry.
     static func progressFor(uuid: String) async -> [String: Any]? {
         let enc = uuid.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? uuid
@@ -165,6 +171,38 @@ enum WatchProgress {
         } catch {
             NSLog("%@", "[WatchProgress] master continue/remove failed for \(uuid): \(error.localizedDescription)")
             return false
+        }
+    }
+
+    /// POST {master}/watch-progress/bulk — a whole show, or one season,
+    /// marked watched or new (the TV show page's button, 2026-12-15).
+    /// The server's answer, or nil when it couldn't be reached.
+    static func markShow(tag: String, season: Int?, state: String) async -> [String: Any]? {
+        var fields: [String: Any] = ["derived_tag": tag, "state": state]
+        if let season { fields["season"] = season }
+        guard let base = masterBase(),
+              let url = URL(string: base + "/watch-progress/bulk"),
+              let body = try? JSONSerialization.data(withJSONObject: fields)
+        else { return nil }
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        req.timeoutInterval = 15
+        req.cachePolicy = .reloadIgnoringLocalCacheData
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.httpBody = body
+        let secret = authValue()
+        if !secret.isEmpty { req.setValue(secret, forHTTPHeaderField: "X-Krevon-Media-Auth") }
+        do {
+            let (data, resp) = try await URLSession.shared.masterData(for: req)
+            let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
+            guard code == 200 else {
+                NSLog("%@", "[WatchProgress] master bulk mark returned \(code) for \(tag)")
+                return nil
+            }
+            return (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] ?? ["ok": true]
+        } catch {
+            NSLog("%@", "[WatchProgress] master bulk mark failed for \(tag): \(error.localizedDescription)")
+            return nil
         }
     }
 

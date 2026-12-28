@@ -113,6 +113,14 @@ class _Ears:
             "INSERT OR REPLACE INTO commercial_pairs VALUES (?,?,?,?,?,?,?,?)",
             (short, long_, kind, sa, sb, round(score, 3), int(same),
              datetime.datetime.now().isoformat(timespec="seconds")))
+        # Kept at once. The first answer written opened a transaction
+        # that stayed open while every later pair was listened to and
+        # the copies' pictures measured: nothing else could write to
+        # the database until the pass ended. A night after 675
+        # commercials changed size (so every answer about them was
+        # asked again) that was three minutes of "database is locked"
+        # for everything else. Each answer stands by itself.
+        self.conn.commit()
         return same
 
 

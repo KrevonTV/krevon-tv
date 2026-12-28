@@ -180,6 +180,41 @@ def _item_seconds(abs_path: str, start_at: Optional[float],
     return max(0.0, full - float(start_at or 0))
 
 
+def frame_timing(fps: int, end: Optional[float] = None) -> str:
+    """The middle of every Live TV video filter: a steady `fps`, and for
+    an item with an `end`, its last picture held until one frame before
+    that end (2026-12-08).
+
+    mpv's frame-rate filter puts out a file's last frame once and never
+    holds it. A picture that ends before its item does (a commercial
+    whose picture stops 0.7 s before its sound; a clip at one frame a
+    second cut at 518.3 s; any file, by a frame or so) left a hole in
+    the picture's timestamps at a file switch while the sound carried
+    on: a frozen frame in browsers, and a gap Plex and Jellyfin copy as
+    it is. Measured on the demo channel: 1.03 s at a block change;
+    6-13 holes of up to 0.23 s per minute of rapid switching in a real
+    library. tpad repeats the last frame (for at most 2 s, so a file
+    shorter than its listed length doesn't hold longer than that).
+
+    Why stop one frame short: mpv places each new file after the later
+    of the previous file's picture and sound, lined up by whichever of
+    the new file's streams reaches its encoder first, a race between
+    two threads. With the picture held right up to the end, the next
+    file's first frame could land a few milliseconds early, on or
+    before the last one; the muxer refused it ("non monotonically
+    increasing dts", "[encode] Writing packet failed") and the channel
+    stopped (once in ten minutes on the demo). A file's own last frame
+    always left a frame or more of room, as this guard does; what's
+    left of the hole is at most one frame's time, which nobody sees.
+    The trim is the item's own end, so the filter is per item
+    (ChannelBroadcaster._video_filter)."""
+    if end is None:
+        return f"fps={fps}"
+    return (f"tpad=stop_mode=clone:stop_duration=2,"
+            f"fps={fps},"
+            f"trim=end={max(0.0, float(end) - 1.0 / fps):.6f}")
+
+
 _IDLE_REAPER_INTERVAL_SECONDS = 2.0
 _RELEASE_GRACE_SECONDS = 5.0
 
@@ -335,11 +370,23 @@ def _peek_schedule_window(
         emitted_for_block = 0
         block_open_index = len(out)
 
+        # A playlist's one-video block cut short to fit (before a
+        # scheduled show, or a gap before the next block) keeps the
+        # video's whole length in its plan; it played to the end of the
+        # file and ran into what follows (review 2026-12-09). Only the
+        # block's own time is played.
+        try:
+            block_len = (block.end_time - block.start_time).total_seconds()
+        except Exception:  # noqa: BLE001
+            block_len = None
+
         cumulative = 0.0
         for idx, entry in enumerate(plan):
             entry_path = getattr(entry, "path", None)
             entry_skip = float(getattr(entry, "skip", 0) or 0)
             entry_dur = float(getattr(entry, "duration", 0) or 0)
+            if len(plan) == 1 and block_len and 0 < block_len < entry_dur:
+                entry_dur = block_len
             is_stream = bool(getattr(entry, "is_stream", False))
             if not entry_path or entry_dur <= 0 or is_stream:
                 cumulative += entry_dur
@@ -517,37 +564,27 @@ class ChannelBroadcaster:
 
     # ---- lifecycle ----
 
-    def start(self) -> None:
-        """Spawn the mpv+ffmpeg subprocess pair, push initial
-        schedule items via mpv IPC, launch the extender thread."""
-        try:
-            os.umask(0o022)
-        except Exception:
-            pass
-        os.makedirs(self.output_dir, exist_ok=True)
-        try:
-            os.chmod(self.output_dir, 0o755)
-        except OSError:
-            pass
+    def _video_filter(self, end: Optional[float] = None) -> str:
+        """mpv's --vf for this channel's frame (set by _argv): the whole
+        normalising chain, plus, for an item with an `end`, the last
+        picture held to just before it (frame_timing). Without an end
+        it is the channel-wide --vf."""
+        w, h, fps = self._frame
+        return (
+            f"lavfi=["
+            f"scale=iw*sar:ih,"
+            f"scale={w}:{h}:force_original_aspect_ratio=decrease:flags=lanczos,"
+            f"pad={w}:{h}:(ow-iw)/2:(oh-ih)/2:black,"
+            f"setsar=1,"
+            f"{frame_timing(fps, end)},"
+            f"format=yuv420p,"
+            f"setparams=range=tv:colorspace=bt709:color_primaries=bt709:color_trc=bt709"
+            f"]"
+        )
 
-        # Wipe stale segments + manifests + sockets from any prior run
-        # (the socket may be in the temp folder: mpv_ipc.ipc_path).
-        mpv_ipc.clear(self.ipc_socket_path)
-        for f in os.listdir(self.output_dir):
-            full = os.path.join(self.output_dir, f)
-            if f.endswith(".ts") or f.endswith(".m3u8") or f == "mpv.sock":
-                try:
-                    os.unlink(full)
-                except OSError:
-                    pass
-
-        # Sanity: confirm the binaries exist before forking.
-        for tool in ("mpv", "ffmpeg"):
-            if shutil.which(tool) is None:
-                raise RuntimeError(
-                    f"livetv: '{tool}' not on PATH; install via Dockerfile/apt"
-                )
-
+    def _argv(self) -> Tuple[list, list]:
+        """The mpv and ffmpeg command lines for this channel (start()
+        runs them; tests run the mpv one offline)."""
         s = self.settings
         h = int(s.get("livetv_video_height", 720))
         # Per-station aspect override: a sitcom-only channel can
@@ -600,17 +637,7 @@ class ChannelBroadcaster:
         # (BT.601 SD, BT.709 HD, full-range, limited-range, mixed
         # commercials) all reach the encoder with IDENTICAL frame
         # params, init never invalidates, no frames get dropped.
-        vf = (
-            f"lavfi=["
-            f"scale=iw*sar:ih,"
-            f"scale={w}:{h}:force_original_aspect_ratio=decrease:flags=lanczos,"
-            f"pad={w}:{h}:(ow-iw)/2:(oh-ih)/2:black,"
-            f"setsar=1,"
-            f"fps={fps},"
-            f"format=yuv420p,"
-            f"setparams=range=tv:colorspace=bt709:color_primaries=bt709:color_trc=bt709"
-            f"]"
-        )
+        vf = self._video_filter()
 
         # Audio filter chain. Earlier (v3) included `aresample=async=1`
         # to regenerate audio timestamps continuously across file
@@ -783,6 +810,14 @@ class ChannelBroadcaster:
             "-b:a", f"{a_kbps}k",
             "-f", "hls",
             "-hls_time", "2",
+            # Sound goes into each piece as soon as it is encoded, not held
+            # back to fill larger packets (2026-12-08). Held back, a silent
+            # stretch (off-air screen, a quiet card: 13-byte frames) put the
+            # first sound some 70 KB into each piece, past the few KB Plex's
+            # converter reads to learn the stream: "sample rate not set",
+            # "Could not tune channel". With this every piece shows its
+            # sample rate within 16 KB; about 3% more bytes when silent.
+            "-hls_segment_options", "max_delay=0:pes_payload_size=0",
             # 40 s window (was 24 s) so browser players can sit ~16 s
             # behind live — a deeper cushion against a late segment.
             # With ~1-3 s buffered, one slow fetch through the tunnel
@@ -795,6 +830,40 @@ class ChannelBroadcaster:
             "-hls_segment_filename", seg_pattern,
             self.manifest_path,
         ]
+        return mpv_argv, ffmpeg_argv
+
+    def start(self) -> None:
+        """Spawn the mpv+ffmpeg subprocess pair, push initial
+        schedule items via mpv IPC, launch the extender thread."""
+        try:
+            os.umask(0o022)
+        except Exception:
+            pass
+        os.makedirs(self.output_dir, exist_ok=True)
+        try:
+            os.chmod(self.output_dir, 0o755)
+        except OSError:
+            pass
+
+        # Wipe stale segments + manifests + sockets from any prior run
+        # (the socket may be in the temp folder: mpv_ipc.ipc_path).
+        mpv_ipc.clear(self.ipc_socket_path)
+        for f in os.listdir(self.output_dir):
+            full = os.path.join(self.output_dir, f)
+            if f.endswith(".ts") or f.endswith(".m3u8") or f == "mpv.sock":
+                try:
+                    os.unlink(full)
+                except OSError:
+                    pass
+
+        # Sanity: confirm the binaries exist before forking.
+        for tool in ("mpv", "ffmpeg"):
+            if shutil.which(tool) is None:
+                raise RuntimeError(
+                    f"livetv: '{tool}' not on PATH; install via Dockerfile/apt"
+                )
+
+        mpv_argv, ffmpeg_argv = self._argv()
 
         _log.info("ch %d: spawning mpv: %s",
                   self.channel_number, " ".join(mpv_argv[:6]) + " …")
@@ -969,6 +1038,10 @@ class ChannelBroadcaster:
         "Could not initialize encoder",
         "CreateInputBuffer failed",
         "Failed to initialize audio driver",
+        # The muxer refused a packet: mpv keeps running but encodes
+        # nothing more, a silent channel until the viewer left
+        # (2026-12-08). Marked dead, the next fetch starts it again.
+        "[encode] Writing packet failed",
     )
     _encoder_failed: Optional[str] = None
 
@@ -1159,11 +1232,14 @@ class ChannelBroadcaster:
                 opts["start"] = f"{start_at:.3f}"
             if end_at is not None and end_at > 0:
                 opts["end"] = f"{end_at:.3f}"
-            vf = self._squeeze_vf(getattr(item, "squeeze", None))
+            vf = self._squeeze_vf(getattr(item, "squeeze", None), end_at)
             if vf:
                 opts["vf"] = vf
                 # burned-in captions would land on the promo
                 opts["sid"] = "no"
+            elif end_at and getattr(self, "_frame", None):
+                # this item's own filter: its last picture held to its end
+                opts["vf"] = self._video_filter(end_at)
             # mpv 0.34+ loadfile signature:
             #     loadfile <url> [<flags> [<index> [<options>]]]
             # The `<options>` dict is the 4TH positional — ALWAYS.
@@ -1204,7 +1280,8 @@ class ChannelBroadcaster:
                         or block_end > self._last_loaded_block_end):
                     self._last_loaded_block_end = block_end
 
-    def _squeeze_vf(self, sq: Optional[dict]) -> Optional[str]:
+    def _squeeze_vf(self, sq: Optional[dict],
+                    end: Optional[float] = None) -> Optional[str]:
         """The per-file video filter for an end-credits item on a
         squeeze station: the picture in the credits box, the Coming Up
         Next promo around it. Only on a 16:9 frame (the layout is drawn
@@ -1218,7 +1295,7 @@ class ChannelBroadcaster:
         from krevon import livetv_squeeze
         png = livetv_squeeze.panel_for(self.station, sq["boundary"],
                                        sq.get("next_path"), w, h)
-        return livetv_squeeze.vf_for(png, w, h, fps) if png else None
+        return livetv_squeeze.vf_for(png, w, h, fps, end) if png else None
 
     def _load_off_air_fallback(self) -> None:
         # The channel's own Off-air loop when the master has rendered
@@ -1268,6 +1345,45 @@ class ChannelBroadcaster:
 # ---------------------------------------------------------------------
 
 
+def clear_leftovers() -> int:
+    """Remove the channel folders the last run left behind; how many.
+
+    A channel's folder (runtime/livetv/ch_N: the pieces of its stream, the
+    manifest, mpv's socket) is emptied when the channel starts and again
+    when it stops. A server stopped or killed while a channel is being
+    watched does neither, and its last pieces stayed until that same
+    channel was tuned again (7 MB on a test server, 2026-12-16). Called as
+    the server starts and when the registry is first made, before any
+    channel of this run is on, so every folder here is a dead one.
+
+    Only the channels' own folders directly under the root (ch_ and a
+    number): anything else there is left alone, and a link is neither
+    followed nor removed. Never raises; one that can't be removed is said
+    once and left (the channel's next start empties it anyway).
+    """
+    try:
+        with os.scandir(_BROADCAST_ROOT) as found:
+            entries = list(found)
+    except OSError:
+        return 0                        # no folder yet: nothing was left
+    removed = 0
+    for entry in entries:
+        try:
+            if not (entry.name.startswith("ch_") and entry.name[3:].isdigit()):
+                continue
+            if entry.is_symlink() or not entry.is_dir(follow_symlinks=False):
+                continue
+            shutil.rmtree(entry.path)
+            removed += 1
+        except Exception as e:  # noqa: BLE001
+            _log.info("livetv: a channel folder from the last run stays (%s): %s",
+                      entry.name, e)
+    if removed:
+        _log.info("livetv: removed %d channel folder%s the last run left behind",
+                  removed, "" if removed == 1 else "s")
+    return removed
+
+
 class BroadcasterRegistry:
     _instance: Optional["BroadcasterRegistry"] = None
     _instance_lock = threading.Lock()
@@ -1276,6 +1392,7 @@ class BroadcasterRegistry:
     def shared(cls) -> "BroadcasterRegistry":
         with cls._instance_lock:
             if cls._instance is None:
+                clear_leftovers()       # no channel of this run is on yet
                 cls._instance = BroadcasterRegistry()
                 cls._instance._start_reaper()
             return cls._instance

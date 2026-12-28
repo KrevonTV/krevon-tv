@@ -1,6 +1,6 @@
 {
   "station_conf": {
-    "network_name": "New Music Channel",
+    "network_name": "New Music",
     "channel_number": 30,
     "network_type": "music",
     "content_dir": "/app/media/music",

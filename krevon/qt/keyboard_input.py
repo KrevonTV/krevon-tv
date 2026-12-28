@@ -35,6 +35,11 @@ class Action(NamedTuple):
     method: str
     path: str
     repeat_every: Optional[float] = None   # seconds between repeats while held; None: no repeat
+    # What a held key sends in place of `path` (the bridge's hold_path): a
+    # seek key held sends the smaller step, which is also how the Music
+    # channel tells a key held (through the song) from one pressed (the
+    # next song).
+    hold_path: Optional[str] = None
 
 
 _VOL_UP = Action("GET", "/player/volume/up", 0.15)
@@ -42,8 +47,8 @@ _VOL_DOWN = Action("GET", "/player/volume/down", 0.15)
 _MUTE = Action("GET", "/player/volume/mute")
 _TOGGLE = Action("POST", "/player/playback/toggle")
 _STOP = Action("POST", "/player/commands/stop")
-_BACK = Action("POST", "/player/playback/seek/-15", 0.20)
-_FWD = Action("POST", "/player/playback/seek/15", 0.20)
+_BACK = Action("POST", "/player/playback/seek/-15", 0.20, "/player/playback/seek/-10")
+_FWD = Action("POST", "/player/playback/seek/15", 0.20, "/player/playback/seek/10")
 
 # Qt key names (Qt.Key_<name>) → action. The same keys as the Linux
 # bridge's build_keymap(), by Qt's names for them; VolumeDown is extra (a
@@ -102,6 +107,10 @@ def decide(key_name: Optional[str], auto_repeat: bool, typing: bool,
             return Action("", "")          # swallowed: held, but this key does not repeat
         if now - last_fired.get(key_name, 0.0) < action.repeat_every:
             return Action("", "")          # held: not yet time for the next repeat
+        last_fired[key_name] = now
+        if action.hold_path:
+            return Action(action.method, action.hold_path, action.repeat_every)
+        return action
     last_fired[key_name] = now
     return action
 

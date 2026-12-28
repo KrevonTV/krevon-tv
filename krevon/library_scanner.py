@@ -41,6 +41,7 @@ import threading
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional, Tuple
 
+from krevon import show_themes
 from krevon.library_io import LibraryIO
 from krevon.media_path import to_library_path
 from krevon.media_processor import MediaProcessor
@@ -678,6 +679,9 @@ class LibraryScanner:
                 _log.warning("Rename reconciliation failed (non-fatal): %s", e)
 
         orphans_deleted = 0
+        # What the guard keeps, by category, for the Library page to show
+        # and the owner to confirm (krevon/prune_held.py).
+        held_by_cat: Dict[str, List[str]] = {}
         if prune_orphans and walked_categories:
             # Remember which files are about to be pruned so their
             # sequence places go with them (a file deleted by hand used
@@ -696,6 +700,10 @@ class LibraryScanner:
                           "folders", len(pruned_paths) - len(guarded))
             if not force_prune and self._prune_too_big(
                     guarded, walked_categories):
+                guarded_set0 = set(guarded)
+                for p, c in orphan_rows:
+                    if p in guarded_set0:
+                        held_by_cat.setdefault(c, []).append(p)
                 pruned_paths = []
                 walked_categories = []
             elif pruned_paths and _renumber_unsettled():
@@ -717,6 +725,9 @@ class LibraryScanner:
                         lost[c] = lost.get(c, 0) + 1
                 emptied = self._categories_nearly_emptied(
                     lost, walked_categories)
+                for p, c in orphan_rows:
+                    if c in emptied and p in guarded_set:
+                        held_by_cat.setdefault(c, []).append(p)
                 if emptied:
                     walked_categories = [c for c in walked_categories
                                          if c not in emptied]
@@ -724,6 +735,16 @@ class LibraryScanner:
                     skipped_categories = list(skipped_categories) + emptied
                     pruned_paths = [p for p, c in orphan_rows
                                     if c not in emptied]
+        if prune_orphans:
+            # Tell the Library page what was held back; a category pruned
+            # now (walked_categories as it stands) has nothing waiting.
+            try:
+                from krevon import prune_held
+                if held_by_cat:
+                    prune_held.note(held_by_cat, self._category_totals(list(held_by_cat)))
+                prune_held.clear([c for c in walked_categories if c not in held_by_cat])
+            except Exception as e:  # noqa: BLE001
+                _log.info("held-back note skipped: %s", e)
         if prune_orphans and walked_categories:
             try:
                 if categories or skipped_categories:
@@ -816,6 +837,38 @@ class LibraryScanner:
             )
             folder_backfill_summary = {"error": str(e)}
 
+        # Music years for songs added before they were read (unchanged files
+        # take the fast path and are never re-read): one file per album.
+        try:
+            from krevon import music_year
+            scan_summary_years = music_year.fill_missing(self.io.db_path)
+        except Exception as e:  # noqa: BLE001
+            _log.warning("music years fill failed (non-fatal): %s", e)
+            scan_summary_years = {"error": str(e)}
+        # Music genres the same way (krevon/music_genre.py): the radio
+        # channel's dayparts choose by them.
+        try:
+            from krevon import music_genre
+            scan_summary_genres = music_genre.fill_missing(self.io.db_path)
+        except Exception as e:  # noqa: BLE001
+            _log.warning("music genres fill failed (non-fatal): %s", e)
+            scan_summary_genres = {"error": str(e)}
+        try:
+            from krevon import music_loudness
+            music_loudness.nudge()
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            from krevon import music_genre_online
+            music_genre_online.nudge()
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            from krevon import music_lyrics_lookup
+            music_lyrics_lookup.nudge()          # new songs: their lyrics, if the lookup is on
+        except Exception:  # noqa: BLE001
+            pass
+
         try:
             show_identity_summary = self.io.build_show_identities()
             if show_identity_summary.get("tmdb_anchored") or show_identity_summary.get("folder_anchored"):
@@ -833,9 +886,14 @@ class LibraryScanner:
         scan_summary = self._summary(scan_started_at, orphans_deleted=orphans_deleted,
                                      scanned_categories=list(roots_to_scan.keys()))
         scan_summary["reconcile"] = reconcile_summary
+        # Files that look deleted but were kept (the Library page's
+        # "Files that look deleted" card; krevon/prune_held.py).
+        scan_summary["held_back"] = sum(len(v) for v in held_by_cat.values())
         scan_summary["phase1_folders"] = folder_consolidation
         scan_summary["phase1_folder_backfill"] = folder_backfill_summary
         scan_summary["phase1_shows"] = show_identity_summary
+        scan_summary["music_years"] = scan_summary_years
+        scan_summary["music_genres"] = scan_summary_genres
 
         # Post-scan cleanup: sweep stale show entries from genres.json
         # AND repair future liquid_blocks that point at orphaned content.
@@ -904,6 +962,7 @@ class LibraryScanner:
                 "updated": scan_summary.get("updated"),
                 "skipped": scan_summary.get("skipped"),
                 "orphans_deleted": scan_summary.get("orphans_deleted"),
+                "held_back": scan_summary.get("held_back"),
                 "settling": scan_summary.get("settling"),
                 "scanned_categories": scan_summary.get("scanned_categories"),
             })
@@ -997,6 +1056,13 @@ class LibraryScanner:
         # root "not fully walked" — excluded from prune this scan.
         walk_errors: List[str] = []
         media_seen = 0
+        # Converted short clips' originals stay at their place for a day
+        # (transcode_kept) and are not library files any more: indexing one
+        # made a second copy of the clip, airing twice as often, and its row
+        # pointed nowhere once the original was set aside (review
+        # 2026-12-09).
+        from krevon import transcode_kept
+        kept_originals = transcode_kept.kept_paths()
         for dirpath, dirnames, filenames in os.walk(
                 root_abs, onerror=lambda e: walk_errors.append(
                     getattr(e, "filename", None) or str(e))):
@@ -1091,11 +1157,19 @@ class LibraryScanner:
                 media_type = self._media_type_for_ext(ext)
                 if media_type is None:
                     continue  # not a media file we care about
+                # A show's theme music (krevon/show_themes.py): a
+                # theme.mp3 at the top of the show's own folder is played
+                # on the show's page, never an episode or a song.
+                if derived_tag and show_themes.left_alone(category, len(parts), fname):
+                    continue
                 media_seen += 1
                 # Krevon's own in-flight names (a renumber parks files as
                 # ".renumber-PID-N.mkv") and macOS AppleDouble "._" files
                 # are never episodes (review 2026-10-01).
                 if fname.startswith((".renumber-", "._")):
+                    continue
+                if kept_originals and (file_path in kept_originals
+                                       or os.path.realpath(file_path) in kept_originals):
                     continue
                 # Skip transcode artifacts. ffmpeg / handbrake / plex etc.
                 # often leave half-written files named e.g.
@@ -1208,6 +1282,17 @@ class LibraryScanner:
             _log.info("orphan path lookup failed: %s", e)
             return []
 
+    def _category_totals(self, cats: List[str]) -> Dict[str, int]:
+        try:
+            from krevon.db_util import connect_db
+            with connect_db(self.io.db_path) as conn:
+                return dict(conn.execute(
+                    "SELECT category, COUNT(*) FROM library_entries WHERE "
+                    f"category IN ({','.join('?' * len(cats))}) "
+                    "GROUP BY category", cats).fetchall())
+        except Exception:  # noqa: BLE001
+            return {}
+
     PRUNE_GUARD_MIN = 250      # rows — a deliberate folder removal is far less
     PRUNE_GUARD_SHARE = 0.03   # of the walked categories' rows
 
@@ -1291,13 +1376,18 @@ class LibraryScanner:
             n = 0
             for i in range(0, len(gone), self.FORGET_BATCH):
                 batch = gone[i:i + self.FORGET_BATCH]
+                transcripts: List[str] = []
                 with connect_db(self.io.db_path) as conn:
                     left = {r[0] for r in conn.execute(
                         "SELECT realpath FROM library_entries WHERE realpath IN "
                         f"({','.join('?' * len(batch))})", batch)}
                     batch = [p for p in batch if p not in left]
-                    n += forget_paths(conn.cursor(), batch)
+                    n += forget_paths(conn.cursor(), batch, transcripts)
                     conn.commit()
+                # The files are gone from disk: their transcripts go too.
+                if transcripts:
+                    from krevon.transcripts import remove_files
+                    remove_files(transcripts)
             if n:
                 _log.info("Removed %d deleted file(s) from %d sequence(s)",
                           len(gone), n)
@@ -1445,6 +1535,8 @@ class LibraryScanner:
                 # poster, which is vanishingly rare next to an mp3).
                 if music["image_url"]:
                     meta["image_url"] = music["image_url"]
+                if music.get("release_year"):
+                    meta["release_year"] = music["release_year"]
 
             # Stat now (or reuse the stat from the fast-path check
             # above if we got that far). Worth one extra syscall for
@@ -1493,6 +1585,15 @@ class LibraryScanner:
                 has_embedded_sub=has_embedded_sub,
                 folder_id=folder_id_val,
             )
+            if music.get("album_artist_tag") is not None:
+                try:
+                    from krevon.db_util import connect_db as _cdb
+                    with _cdb(self.io.db_path) as _c:
+                        _c.execute("UPDATE library_entries SET album_artist_tag = ? WHERE realpath = ?",
+                                   (music["album_artist_tag"], realpath))
+                        _c.commit()
+                except Exception as e:  # noqa: BLE001 — read again by the next refresh
+                    _log.debug("album artist tag for %s not kept: %s", realpath, e)
             if existed:
                 self._updated += 1
             else:
@@ -1577,6 +1678,20 @@ class LibraryScanner:
             return None
         for field, keys in tag_mappings.items():
             out[field] = _read(keys)
+        # The album's year, original release first (krevon/music_year.py):
+        # albums newest to oldest, and their year shown.
+        try:
+            from krevon import music_year
+            out["release_year"] = music_year.year_of(audio)
+        except Exception:  # noqa: BLE001
+            out["release_year"] = None
+        # The album's artist (krevon/music_album_artist.py): what artists
+        # and albums group by. "" = the file has none.
+        try:
+            from krevon import music_album_artist
+            out["album_artist_tag"] = music_album_artist.tag_of(audio)
+        except Exception:  # noqa: BLE001
+            out["album_artist_tag"] = None
 
         # Track number: TRCK like "3/12" or MP4 "trkn" tuple [(3,12)]
         try:
@@ -1698,15 +1813,12 @@ class LibraryScanner:
 
         if art_bytes:
             try:
-                import hashlib
-                h = hashlib.sha1(os.path.realpath(file_path).encode("utf-8")).hexdigest()
-                art_dir = os.path.join("runtime", "music_art")
-                os.makedirs(art_dir, exist_ok=True)
-                art_path = os.path.join(art_dir, f"{h}{art_ext}")
-                if not os.path.exists(art_path) or os.path.getsize(art_path) != len(art_bytes):
-                    with open(art_path, "wb") as f:
-                        f.write(art_bytes)
-                out["image_url"] = f"/runtime/music_art/{h}{art_ext}"
+                # Kept whole; shown as its middle square when clearly not
+                # square (art taken from a video), or as the album's
+                # choice in the portal (krevon/music_cover.py).
+                from krevon import music_cover
+                out["image_url"] = music_cover.store(file_path, art_bytes, art_ext,
+                                                     album=out.get("album"))
             except Exception as e:  # noqa: BLE001
                 _log.warning("could not write album art for %s: %s", file_path, e)
 
@@ -1875,7 +1987,7 @@ class LibraryScanner:
                 out["description"] = tmdb.get("overview") or None
             if not out["image_url"] and not local_poster:
                 out["image_url"] = tmdb.get("poster_url")
-            # 16:9 landscape backdrop for the on-TV guide top panel
+            # 16:9 landscape backdrop for the Guide top panel
             # (and anywhere else that wants a hero image instead of
             # the portrait poster). Fall back to the poster URL as a
             # last resort when TMDB has no backdrop, so consumers

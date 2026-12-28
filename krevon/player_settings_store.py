@@ -169,3 +169,20 @@ def set_channel_lock_pin(pin: str) -> str:
     data["channel_lock_pin"] = clean
     _write_raw(data)
     return clean
+
+
+def get_profile_id() -> str:
+    """The person this TV's TV Shows, Music and Movies are for (profiles,
+    2026-12-10, docs/profiles-scope.md): chosen the first time one of them
+    opens, kept until switched. Empty: not chosen yet (the household)."""
+    v = _read_raw().get("profile_id")
+    return str(v) if isinstance(v, str) else ""
+
+
+def set_profile_id(user_id: str) -> str:
+    """Choose (or clear, empty) this TV's person. Returns what's stored."""
+    clean = (user_id or "").strip()
+    data = _read_raw()
+    data["profile_id"] = clean
+    _write_raw(data)
+    return clean

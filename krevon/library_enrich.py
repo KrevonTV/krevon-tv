@@ -22,7 +22,10 @@ commercials or bumps.
 
 from __future__ import annotations
 
+import json
 import logging
+import os
+import time
 from typing import Any, Dict, List, Optional
 
 _log = logging.getLogger("Krevon.library_enrich")
@@ -31,8 +34,102 @@ _log = logging.getLogger("Krevon.library_enrich")
 _TMDB_IMG_BASE = "https://image.tmdb.org/t/p/w500"
 
 
+# Seasons TMDB has no poster for, with when that was found
+# ({"<show id>:<season>": unix time}). Skipped for NO_POSTER_DAYS so they
+# don't use up every pass's few requests ahead of seasons that do have
+# one (2026-12-08); asked again after that, or at once from the show's
+# page.
+_NO_POSTER_PATH = os.path.join("runtime", "season_poster_misses.json")
+NO_POSTER_DAYS = 7
+
+
+def _no_poster_load() -> Dict[str, float]:
+    try:
+        with open(_NO_POSTER_PATH) as f:
+            data = json.load(f)
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _no_poster_save(data: Dict[str, float]) -> None:
+    try:
+        os.makedirs(os.path.dirname(_NO_POSTER_PATH), exist_ok=True)
+        tmp = _NO_POSTER_PATH + ".tmp"
+        with open(tmp, "w") as f:
+            json.dump(data, f)
+        os.replace(tmp, _NO_POSTER_PATH)
+    except OSError as e:
+        _log.debug("season poster misses not saved: %s", e)
+
+
+def backfill_posters_tick(server_conf: dict) -> Dict[str, int]:
+    """Every library pass (krevon/library_agent.py), new episodes or not:
+    season and show posters still missing, a few TMDB requests at a time.
+    It used to run only while some episode lacked its details, so once a
+    show was fully described its later seasons never got their posters
+    (Law & Order 15-26, 2026-12-08)."""
+    key = server_conf.get("tmdb_api_key")
+    if not key or not bool(server_conf.get("library_live_tmdb_enabled", True)):
+        return {"season": 0, "show": 0}
+    from krevon.library_io import LibraryIO
+    io = LibraryIO()
+    try:
+        budget = int(server_conf.get("library_live_tmdb_budget_per_scan", 25) or 0)
+    except (TypeError, ValueError):
+        budget = 25
+    if budget <= 0:
+        return {"season": 0, "show": 0}
+    season_budget = max(1, budget // 2)
+    return {"season": _backfill_season_posters(io, key, max_calls=season_budget),
+            "show": _backfill_show_posters(io, key, max_calls=max(1, budget - season_budget))}
+
+
+def fetch_missing_season_posters(derived_tag: str, server_conf: dict) -> Dict[str, int]:
+    """The show page's "Get missing posters": every season of this show
+    still without one, asked now (seasons TMDB had none for included)."""
+    key = server_conf.get("tmdb_api_key")
+    if not key:
+        return {"rows": 0, "missing": 0, "no_key": 1}
+    from krevon.library_io import LibraryIO
+    io = LibraryIO()
+    rows = _backfill_season_posters(io, key, derived_tag=derived_tag, retry_misses=True)
+    left = {int(r["season_number"]) for r in io.list_missing_season_posters(derived_tag=derived_tag)}
+    return {"rows": rows, "missing": len(left)}
+
+
+def season_poster_choices(show_id: int, season: int, api_key: Optional[str]) -> List[Dict[str, str]]:
+    """TMDB's posters for a season (its own first, then the show's), for
+    the show page to choose from: [{"url", "preview"}]."""
+    if not api_key:
+        return []
+    import requests as _requests
+    out: List[Dict[str, str]] = []
+    seen = set()
+    for path in (f"tv/{show_id}/season/{season}/images", f"tv/{show_id}/images"):
+        try:
+            resp = _requests.get(f"https://api.themoviedb.org/3/{path}",
+                                 params={"api_key": api_key,
+                                         "include_image_language": "en,null"}, timeout=8)
+            posters = ((resp.json() or {}).get("posters") or []) if resp.ok else []
+        except Exception as e:  # noqa: BLE001
+            _log.debug("poster choices %s: %s", path, e)
+            posters = []
+        for p in posters:
+            fp = p.get("file_path")
+            if fp and fp not in seen:
+                seen.add(fp)
+                out.append({"url": f"{_TMDB_IMG_BASE}{fp}",
+                            "preview": f"https://image.tmdb.org/t/p/w185{fp}"})
+        if len(out) >= 24:
+            break
+    return out[:40]
+
+
 def _backfill_season_posters(io, api_key: Optional[str],
-                              max_calls: Optional[int] = None) -> int:
+                              max_calls: Optional[int] = None,
+                              derived_tag: Optional[str] = None,
+                              retry_misses: bool = False) -> int:
     """Fetch + write season_poster_url for every library row that has
     show + season identified but no poster yet. Groups by
     (tmdb_show_id, season_number) so a 22-episode season costs ONE
@@ -51,16 +148,22 @@ def _backfill_season_posters(io, api_key: Optional[str],
     """
     if not api_key:
         return 0
-    missing = io.list_missing_season_posters()
+    missing = io.list_missing_season_posters(derived_tag=derived_tag)
     if not missing:
         return 0
     import requests as _requests
 
-    # Group rows by (show_id, season). One TMDB call per group.
+    misses = _no_poster_load()
+    cutoff = time.time() - NO_POSTER_DAYS * 86400
+    # Group rows by (show_id, season). One TMDB call per group; a season
+    # TMDB recently had no poster for waits its turn (unless asked for).
     by_group: Dict[tuple, list] = {}
     for r in missing:
         key = (int(r["tmdb_show_id"]), int(r["season_number"]))
+        if not retry_misses and misses.get(f"{key[0]}:{key[1]}", 0) > cutoff:
+            continue
         by_group.setdefault(key, []).append(r)
+    misses_changed = False
 
     updated_total = 0
     calls_made = 0
@@ -89,7 +192,11 @@ def _backfill_season_posters(io, api_key: Optional[str],
                        show_id, season, e)
             continue
         if not poster_path:
+            misses[f"{show_id}:{season}"] = time.time()
+            misses_changed = True
             continue
+        if misses.pop(f"{show_id}:{season}", None) is not None:
+            misses_changed = True
         url = f"{_TMDB_IMG_BASE}{poster_path}"
         for r in rows:
             try:
@@ -99,6 +206,8 @@ def _backfill_season_posters(io, api_key: Optional[str],
                 _log.warning("season_poster_url write failed for %s: %s",
                              r["realpath"], ue)
 
+    if misses_changed:
+        _no_poster_save(misses)
     if updated_total:
         _log.info("Season poster backfill: updated %d row(s) across %d season(s)",
                   updated_total, len(by_group))
@@ -222,6 +331,32 @@ def enrich_library(*, category: Optional[str] = None,
                    derived_tag: Optional[str] = None,
                    limit: Optional[int] = None,
                    trigger: str = "manual") -> Dict[str, Any]:
+    """The TMDB lookup (`_enrich_library`), then season and episode
+    numbers from the file names for the show rows no lookup will number:
+    all of them with no TMDB key set, else the ones TMDB had no show for
+    (krevon/episode_numbers_from_names.py). The count is the summary's
+    `numbered_from_names`."""
+    summary = _enrich_library(category=category, derived_tag=derived_tag,
+                              limit=limit, trigger=trigger)
+    if category in (None, "shows"):
+        try:
+            from krevon import episode_numbers_from_names
+            from krevon.station_manager import StationManager
+            conf = StationManager().server_conf
+            key_set = (conf.get("tmdb_enabled") is not False
+                       and bool(conf.get("tmdb_api_key")))
+            got = episode_numbers_from_names.fill(tmdb_key_set=key_set)
+            if isinstance(summary, dict):
+                summary["numbered_from_names"] = got.get("numbered", 0)
+        except Exception as e:  # noqa: BLE001
+            _log.warning("Episode numbers from file names failed: %s", e)
+    return summary
+
+
+def _enrich_library(*, category: Optional[str] = None,
+                    derived_tag: Optional[str] = None,
+                    limit: Optional[int] = None,
+                    trigger: str = "manual") -> Dict[str, Any]:
     """Run TMDB enrichment over unenriched feature rows in the library.
 
     `category` (default None = all): restrict to a single

@@ -53,9 +53,15 @@ class Piece:
     source: Optional[dict] = None    # an "around" show's override (else the run's)
 
     @property
+    def span_seconds(self) -> float:
+        """The seconds that really pass in this piece (an hour fewer when
+        the clock springs forward inside it)."""
+        return _room(self.start, self.end)
+
+    @property
     def tail_seconds(self) -> float:
         """Seconds after the episode and its card (the leftover)."""
-        span = (self.end - self.start).total_seconds()
+        span = self.span_seconds
         return max(0.0, span - self.feature_seconds - self.card_seconds)
 
 
@@ -111,8 +117,14 @@ def _close_gap(pieces: List[Piece], t: datetime.datetime, until: datetime.dateti
     episode when it is short, else a Station Break of its own that takes
     the Coming Up card from the episode before it, so the card names the
     show after the break (on that episode it would name the break)."""
-    left = (until - t).total_seconds()
+    left = _room(t, until)
     if left <= 0:
+        return
+    if pieces and pieces[-1].content is None and pieces[-1].end == t:
+        # A Station Break just before: it runs on (a second one after it
+        # put a Coming Up card that named "Station Break" between them;
+        # review 2026-12-09).
+        pieces[-1].end = until
         return
     if pieces and pieces[-1].content is not None and left <= tail_max:
         pieces[-1].end = until
@@ -123,7 +135,7 @@ def _close_gap(pieces: List[Piece], t: datetime.datetime, until: datetime.dateti
         last.card_seconds = 0.0
         t = last.end
     brk = Piece(t, until)
-    if (until - t).total_seconds() > card_seconds:
+    if _room(t, until) > card_seconds:
         brk.card_seconds = card_seconds
     pieces.append(brk)
 
@@ -163,7 +175,11 @@ def lay_out(start: datetime.datetime, hard_end: datetime.datetime,
 
     def place(c, source=None):
         feature = float(math.ceil(float(getattr(c, "duration", 0) or 0)))
-        end = t + datetime.timedelta(seconds=feature + card_seconds)
+        # Real time, as the rest of the schedule is laid: on the
+        # spring-forward night the hour that doesn't exist is skipped
+        # (episodes were laid into 02:00-03:00 and never aired; review
+        # 2026-12-09).
+        end = _end_after(t, feature + card_seconds)
         pieces.append(Piece(t, end, c, feature, card_seconds,
                             getattr(c, "sequence_key", None), source))
         return end
@@ -173,7 +189,7 @@ def lay_out(start: datetime.datetime, hard_end: datetime.datetime,
         return c is not None and 0 < feature and feature + card_seconds <= room
 
     while t < hard_end:
-        room = (hard_end - t).total_seconds()
+        room = _room(t, hard_end)
         if todo and todo[0].at <= t:
             a = todo.pop(0)
             c = a.pick(t, room - card_seconds) if room > card_seconds else None
@@ -198,6 +214,31 @@ def lay_out(start: datetime.datetime, hard_end: datetime.datetime,
         missed.extend(todo)
     _close_gap(pieces, t, hard_end, card_seconds, tail_max)
     return pieces
+
+
+def _end_after(t: datetime.datetime, seconds: float) -> datetime.datetime:
+    """Naive local end of `seconds` from `t`, the DST-aware step the
+    playlist and main generators use (never before t + seconds: the
+    naive timeline holds the repeated fall-back hour once)."""
+    from krevon.dst_utils import advance_local_naive
+    end = advance_local_naive(t, seconds)
+    naive = t + datetime.timedelta(seconds=seconds)
+    return end if end >= naive else naive
+
+
+def _room(t: datetime.datetime, hard_end: datetime.datetime) -> float:
+    """Seconds that really pass from `t` to `hard_end`: an hour fewer
+    across spring-forward; across fall-back the naive count (the
+    repeated hour is held once)."""
+    naive = (hard_end - t).total_seconds()
+    try:
+        from krevon import dst_utils
+        tz = dst_utils._LOCAL_TZ
+        real = (hard_end.replace(tzinfo=tz).astimezone(datetime.timezone.utc)
+                - t.replace(tzinfo=tz).astimezone(datetime.timezone.utc)).total_seconds()
+    except Exception:  # noqa: BLE001
+        return naive
+    return min(naive, real)
 
 
 # ----------------------------------------------------------------------
@@ -304,7 +345,7 @@ def _card_entry(station_conf: dict, piece: Piece) -> dict:
 
 def _plan_for(piece: Piece, *, station_conf: dict, catalog) -> str:
     from krevon.scheduler_v2.generator import _break_reel_plan
-    span = (piece.end - piece.start).total_seconds()
+    span = piece.span_seconds
     if piece.content is None:
         entries = json.loads(_break_reel_plan(catalog, piece.start, span - piece.card_seconds,
                                               "back to back: nothing fits", realpath="", routine=True))
@@ -340,7 +381,7 @@ def _plan_for(piece: Piece, *, station_conf: dict, catalog) -> str:
 def _write_block(cur, *, station_name: str, piece: Piece, title: str, plan_json: str,
                  content_json: str, override_id, slot_seconds: int, decision_id) -> None:
     from krevon.scheduler_v2.types import BlockKind
-    span = int(math.ceil((piece.end - piece.start).total_seconds()))
+    span = int(math.ceil(piece.span_seconds))
     cur.execute(
         """
         INSERT INTO liquid_blocks (
@@ -518,7 +559,7 @@ def apply_run(*, cur, station_conf: dict, station_name: str, slot_dt: datetime.d
         else:
             title = "Station Break"
             content_json = json.dumps([])
-            why = (f"back to back: {int((p.end - p.start).total_seconds()) // 60}m to "
+            why = (f"back to back: {int(p.span_seconds) // 60}m to "
                    f"{p.end:%H:%M} that no episode fits — bumps, the Station ID, the Coming Up card")
         cur.execute(
             "INSERT INTO schedule_decisions (station, slot_start, decision_kind, "
@@ -529,7 +570,7 @@ def apply_run(*, cur, station_conf: dict, station_name: str, slot_dt: datetime.d
                          "feature_seconds": p.feature_seconds,
                          "card_seconds": p.card_seconds,
                          "tail_seconds": p.tail_seconds if p.content is not None
-                         else (p.end - p.start).total_seconds()})))
+                         else p.span_seconds})))
         _write_block(cur, station_name=station_name, piece=p, title=title,
                      plan_json=_plan_for(p, station_conf=station_conf, catalog=catalog),
                      content_json=content_json, override_id=src.get("id"),

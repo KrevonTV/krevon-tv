@@ -66,6 +66,15 @@
     .in-pick { display: flex; gap: 0.4em; align-items: center; margin-top: 0.5em; flex-wrap: wrap; }
     .in-pick select { max-width: 320px; font-size: 0.85em; }
     .in-err { color: var(--p-danger); font-size: 0.85em; margin-top: 0.35em; }
+    .in-pick-label { color: var(--p-text-muted); font-size: 0.9em; margin-right: 0.3em; }
+    .in-pick-named { display: contents; }
+    .in-pick-named[hidden] { display: none; }
+    .in-pick-named input { font-size: 0.85em; }
+    .in-pick-named input[type=number] { width: 3.6em; }
+    .in-pick-named input[type=text] { flex: 1 1 12em; min-width: 9em; max-width: 34em; }
+    /* "Not on the list" is a short choice: its list gives the room to the title, so the row stays one line. */
+    .in-pick.is-named select[data-first] { max-width: 10.5em; }
+    .in-pick-help { color: var(--p-text-muted); font-size: 0.85em; margin-top: 0.45em; flex-basis: 100%; }
     .in-state.approved, .in-state.filing, .in-state.undoing { color: var(--p-accent); }
     .in-state.filed { color: var(--p-success); }
     .in-state.skipped { color: var(--p-text-muted); }
@@ -123,7 +132,9 @@
 </head>
 <body>
 <script src="/static/krevon_client.js"></script>
-<script src="/static/common.js?v=portal81"></script>
+<script src="/static/common.js?v=portal102"></script>
+<script src="/static/help_panel.js"></script>
+<script src="/static/help_topics.js"></script>
 <script>
 document.addEventListener('DOMContentLoaded', async () => {
   const content = `
@@ -137,7 +148,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     <div class="p-page-title">
       <div>
         <h1>Incoming</h1>
-        <p class="desc">Uploads waiting in <code id="in-root">media/incoming</code>. Once a file has finished copying, Krevon works out which episode it is — by its title, its number, and by comparing its soundtrack with what's already in the library — and what filing it would do.</p>
+        <p class="desc">Uploads waiting in <code id="in-root">media/incoming</code> to be filed into the library.<button type="button" class="kh-q" data-help="incoming" aria-label="About incoming" title="About incoming">?</button></p>
       </div>
       <div>
         <button id="in-refresh" class="pure-button" type="button" title="Look at the folder now instead of waiting for the next pass (every 5 minutes).">Check now</button>
@@ -152,13 +163,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         <span id="in-folder-note"></span>
       </div>
     </div>
-    <div class="in-help">
-      <strong>Uploading:</strong> put each show in its own folder (<code>incoming/Psych/…</code>); season folders are optional.
-      Files that are still copying are left alone. <strong>Ready to file</strong> means the title, number and soundtrack all agree
-      and the episode is missing from the library. Anything that would replace or duplicate a library file, or that doesn't add up,
-      waits for you here. Filing moves the file into the show's folder under TMDB numbering and adds it to the show's sequences;
-      <strong>Discard</strong> moves an upload to <code>.Trash</code>. Everything filed or discarded can be undone for a week.
-    </div>
+    <div class="in-help">Put each show in its own folder; files wait here until they add up.<button type="button" class="kh-q" data-help="incoming" aria-label="About uploading" title="About uploading">?</button></div>
     <div class="in-summary" id="in-summary"></div>
     <div id="in-groups"></div>
   `;
@@ -470,20 +475,46 @@ async function decide(id, choice, extra) {
   refresh();
 }
 
-// The picker's second list: "just this episode", or through one of the
-// next few of the same season — a file holding both parts of a
-// two-parter is filed once and listed as each (Outer Limits' 93-min
-// "Final Appeal", 2026-10-04).
+// The picker's second list: all of the episode picked, or through one of
+// the next few of the same season (a file holding both parts of a
+// two-parter is filed once and listed as each: Outer Limits' 93-min
+// "Final Appeal", 2026-10-04), or one part of it (an episode TMDB lists
+// whole that came as two files: a two-hour finale in halves, 2026-12-20).
 const _pickEps = new Map();
+const _pickPart = new Map();
 function throughOptions(box) {
   const first = box.querySelector('select[data-first]');
   const last = box.querySelector('select[data-last]');
-  const eps = _pickEps.get(box.id.replace(/^pick-/, '')) || [];
+  const id = box.id.replace(/^pick-/, '');
+  const eps = _pickEps.get(id) || [];
+  // "Not on the list": the season, number and title are typed instead.
+  const named = first.value === 'other';
+  box.querySelector('[data-named]').hidden = !named;
+  box.classList.toggle('is-named', named);
+  last.hidden = named;
+  box.querySelector('[data-last-label]').hidden = named;
+  if (named) return;
   const [season, episode] = (first.value || '').split(':').map(Number);
+  const cur = eps.find(e => e.season === season && e.episode === episode) || {};
+  const held = cur.parts || [];
   const next = eps.filter(e => e.season === season && e.episode > episode && e.episode <= episode + 5);
-  last.innerHTML = '<option value="">just this episode</option>' + next.map(e =>
-    `<option value="${e.episode}" ${e.in_library ? 'disabled' : ''}>through ${se(e.season, e.episode)} ${esc(e.name)}${e.in_library ? ' (in library)' : ''}</option>`).join('');
-  last.hidden = !next.length;
+  const through = next.map(e =>
+    `<option value="last:${e.episode}" ${e.in_library ? 'disabled' : ''}>through ${se(e.season, e.episode)} ${esc(e.name)}${e.in_library ? ' (in library)' : ''}</option>`).join('');
+  const part = [1, 2, 3, 4].map(n =>
+    `<option value="part:${n}" ${held.includes(n) ? 'disabled' : ''}>only part ${n} of it${held.includes(n) ? ' (in library)' : ''}</option>`).join('');
+  last.innerHTML = `<option value="" ${cur.in_library ? 'disabled' : ''}>all of this episode</option>` +
+    (through ? `<optgroup label="More than one episode in this file">${through}</optgroup>` : '') +
+    `<optgroup label="One part of an episode that came in parts">${part}</optgroup>`;
+  // An episode whose name says it holds the parts, or that the library has
+  // a part of: start on the part this file's name says it is, else the
+  // first part the library has not got.
+  let want = '';
+  if (cur.whole || held.length) {
+    const mine = _pickPart.get(id);
+    const n = (mine && !held.includes(mine)) ? mine : [1, 2, 3, 4].find(x => !held.includes(x));
+    if (n) want = `part:${n}`;
+  }
+  last.value = want;
 }
 
 document.addEventListener('change', ev => {
@@ -500,15 +531,32 @@ async function openPicker(id) {
   try {
     const r = await window.krevonApi.get(`incoming/${id}/episodes`);
     const eps = r.episodes || [];
-    const opt = e => `<option value="${e.season}:${e.episode}" ${e.in_library ? 'disabled' : ''}>${se(e.season, e.episode)} ${esc(e.name)}${e.in_library ? ' (in library)' : ''}</option>`;
-    const missing = eps.filter(e => !e.in_library), have = eps.filter(e => e.in_library);
-    box.innerHTML = `<select class="p-select" data-first="1">
+    // An episode the library has only parts of can still be picked: for its other part.
+    const heldAs = e => (e.parts || []).length ? ` (part ${e.parts.join(' and ')} in library)` : ' (in library)';
+    const opt = e => `<option value="${e.season}:${e.episode}" ${e.in_library && !(e.parts || []).length ? 'disabled' : ''}>${se(e.season, e.episode)} ${esc(e.name)}${e.in_library ? heldAs(e) : ''}</option>`;
+    // An episode the library has a part of is still missing its other part.
+    const partly = e => e.in_library && (e.parts || []).length > 0;
+    const missing = eps.filter(e => !e.in_library || partly(e)), have = eps.filter(e => e.in_library && !partly(e));
+    box.innerHTML = `<span class="in-pick-label">This file is</span>
+      <select class="p-select" data-first="1">
         <optgroup label="Missing from the library">${missing.map(opt).join('')}</optgroup>
         <optgroup label="Already in the library">${have.map(opt).join('')}</optgroup>
+        <option value="other">Not on the list…</option>
       </select>
-      <select class="p-select" data-last="1" title="A file holding more than one episode (both parts of a two-parter): the last one it holds"></select>` +
-      btn('File it', `data-id="${id}" data-pickgo="1"`, true);
+      <span class="in-pick-label" data-last-label="1">and it holds</span>
+      <select class="p-select" data-last="1" title="All of the episode, more than one episode, or one part of an episode"></select>
+      <span class="in-pick-named" data-named="1" hidden>
+        <span class="in-pick-label">season</span><input class="p-input" type="number" min="0" max="99" data-ns="1" aria-label="Season" value="${r.file_season ?? ''}">
+        <span class="in-pick-label">episode</span><input class="p-input" type="number" min="1" max="999" data-ne="1" aria-label="Episode" value="${r.file_episode ?? ''}">
+        <input class="p-input" type="text" maxlength="200" data-nt="1" aria-label="Title" title="The episode’s title" placeholder="The episode’s title" value="${esc(r.file_title || '')}">
+      </span>` +
+      btn('File it', `data-id="${id}" data-pickgo="1"`, true) +
+      `<div class="in-pick-help">Filing renames the file to what you pick here. Two episodes in one double-length file: pick the first one it holds, then the last. Half of an episode that is listed whole (a two-hour finale that came as two files): pick the episode, then which part this file is. An episode that is not on the list at all: “Not on the list…”, then its season, number and title, which it keeps. If it turns out wrong, the show’s page has “Wrong episode?” on every episode.</div>`;
     _pickEps.set(String(id), eps);
+    _pickPart.set(String(id), r.file_part || 0);
+    // A file whose own season the list has nothing of starts on "Not on the list".
+    const first = box.querySelector('select[data-first]');
+    if (r.file_season != null && r.file_episode != null && !eps.some(e => e.season === r.file_season)) first.value = 'other';
     throughOptions(box);
   } catch (e) {
     box.innerHTML = `<span class="in-err">${esc(errText(e))}</span>`;
@@ -528,12 +576,25 @@ document.addEventListener('click', async ev => {
   if (b.dataset.pickgo) {
     const sel = document.querySelector(`#pick-${b.dataset.id} select[data-first]`);
     const through = document.querySelector(`#pick-${b.dataset.id} select[data-last]`);
-    const [season, episode] = (sel.value || '').split(':').map(Number);
     if (!sel.value) return;
+    if (sel.value === 'other') {
+      const box = document.getElementById(`pick-${b.dataset.id}`);
+      const ns = box.querySelector('input[data-ns]'), ne = box.querySelector('input[data-ne]'), nt = box.querySelector('input[data-nt]');
+      const title = nt.value.trim();
+      // Whatever is missing is shown where it is missing, not sent.
+      const empty = ns.value === '' ? ns : ne.value === '' ? ne : !title ? nt : null;
+      if (empty) { empty.focus(); return; }
+      b.disabled = true;
+      _picking = 0;
+      return decide(b.dataset.id, 'episode', { season: Number(ns.value), episode: Number(ne.value), title });
+    }
+    const [season, episode] = sel.value.split(':').map(Number);
     b.disabled = true;
     _picking = 0;
     const extra = { season, episode };
-    if (through && through.value) extra.last_episode = Number(through.value);
+    const [kind, n] = ((through && through.value) || '').split(':');
+    if (kind === 'last') extra.last_episode = Number(n);
+    if (kind === 'part') extra.part = Number(n);
     return decide(b.dataset.id, 'episode', extra);
   }
   if (b.dataset.undo) {

@@ -1107,7 +1107,10 @@
         // to same-origin requests.
         try {
             const info = await fetchJSON('/stations/server-info');
-            if (info && info.role === 'player' && info.master_url) {
+            // A Mac player passes these on itself (relays_games): its web
+            // view's own requests to the server say nothing of which TV
+            // is asking, and the server refuses them.
+            if (info && info.role === 'player' && info.master_url && !info.relays_games) {
                 MASTER_BASE = String(info.master_url).replace(/\/+$/, '');
             }
         } catch (e) {

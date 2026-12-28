@@ -1,14 +1,14 @@
 """Exports — downloadable artifacts generated from master state.
 
-First inhabitant: the printable guide M1-M3 — `GET /export/tvguide`. See
-`krevon/exports/tvguide.py` for the data pipeline and
+First inhabitant: the Program Guide M1-M3 — `GET /export/program-guide`. See
+`krevon/exports/program_guide.py` for the data pipeline and
 `docs/Krevon-Print-Guide-Kickoff.md` for the v1 design spec.
 
 Endpoints under /export:
-  * GET /export/tvguide        — render the guide (html / json / pdf)
-  * GET /export/tvguide/list   — inventory of cached PDFs
-  * GET /export/tvguide/file/{filename} — download a cached PDF
-  * DELETE /export/tvguide/file/{filename} — drop a cached PDF
+  * GET /export/program-guide        — render the guide (html / json / pdf)
+  * GET /export/program-guide/list   — inventory of cached PDFs
+  * GET /export/program-guide/file/{filename} — download a cached PDF
+  * DELETE /export/program-guide/file/{filename} — drop a cached PDF
 """
 from __future__ import annotations
 
@@ -24,7 +24,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request, status
 from fastapi.responses import FileResponse, HTMLResponse, Response
 
 from krevon.auth import require_capability
-from krevon.exports import tvguide as _tvguide
+from krevon.exports import program_guide as _program_guide
 from krevon.server.api.role_guard import require_master
 
 _log = logging.getLogger("Krevon.server.api.exports")
@@ -43,7 +43,7 @@ _pdf_tasks_lock = threading.Lock()
 _PDF_TASK_TTL_S = 3600
 
 
-_PDF_ABANDONED_TTL_S = 1800  # 30 min — a printable Guide render shouldn't take longer
+_PDF_ABANDONED_TTL_S = 1800  # 30 min — a Program Guide render shouldn't take longer
 
 
 def _evict_old_pdf_tasks() -> None:
@@ -203,9 +203,9 @@ def _safe_filename(raw: str) -> str:
     return raw
 
 
-@router.get("/tvguide")
-def export_tvguide(request: Request):
-    """Printable guide — HTML preview / JSON shape / PDF download.
+@router.get("/program-guide")
+def export_program_guide(request: Request):
+    """Program Guide — HTML preview / JSON shape / PDF download.
 
     Query params:
       * `start`   (YYYY-MM-DD, optional — defaults to today)
@@ -216,25 +216,25 @@ def export_tvguide(request: Request):
 
     PDFs are written to ``runtime/exports/`` keyed by params so a
     re-fire of the same query overwrites instead of accumulating.
-    Inventory + per-file download/delete live at /export/tvguide/list
-    + /export/tvguide/file/{filename}.
+    Inventory + per-file download/delete live at /export/program-guide/list
+    + /export/program-guide/file/{filename}.
     """
     require_master()
     qp = request.query_params
     start = _parse_start_date(qp.get("start"))
     days = _parse_days(qp.get("days"))
     fmt = (qp.get("format") or "html").lower()
-    edition = (qp.get("edition") or _tvguide.DEFAULT_EDITION_NAME).strip() \
-        or _tvguide.DEFAULT_EDITION_NAME
+    edition = (qp.get("edition") or _program_guide.DEFAULT_EDITION_NAME).strip() \
+        or _program_guide.DEFAULT_EDITION_NAME
     volume = (qp.get("volume") or "").strip() or None
     issue  = (qp.get("issue")  or "").strip() or None
-    mode = (qp.get("mode") or _tvguide.RENDER_MODE_SINGLE).lower()
-    if mode not in _tvguide.VALID_RENDER_MODES:
+    mode = (qp.get("mode") or _program_guide.RENDER_MODE_SINGLE).lower()
+    if mode not in _program_guide.VALID_RENDER_MODES:
         raise HTTPException(
             status_code=400,
             detail=(
                 f"Unsupported mode {mode!r}. "
-                f"Use one of {sorted(_tvguide.VALID_RENDER_MODES)}."
+                f"Use one of {sorted(_program_guide.VALID_RENDER_MODES)}."
             ),
         )
 
@@ -244,7 +244,7 @@ def export_tvguide(request: Request):
     # interacted poorly with weasyprint's signal-using internals
     # (PDFs that rendered in 9s standalone would hang 60+s under
     # asyncio.to_thread). Sync def threadpool dispatch sidesteps it.
-    schedule = _tvguide.pull_schedule(start, days)
+    schedule = _program_guide.pull_schedule(start, days)
 
     if fmt == "json":
         return schedule.to_dict()
@@ -254,7 +254,7 @@ def export_tvguide(request: Request):
         # actually re-renders instead of serving the stale file.
         force = (qp.get("force") or "").lower() in ("1", "true", "yes")
         if force:
-            stale = _tvguide.cached_pdf_path(
+            stale = _program_guide.cached_pdf_path(
                 start, days, mode, edition, volume=volume, issue=issue,
             )
             try:
@@ -264,22 +264,22 @@ def export_tvguide(request: Request):
                 pass
             except OSError as e:
                 _log.warning("PDF cache invalidate failed for %s: %s", stale, e)
-        html_doc = _tvguide.render_listings_html(
+        html_doc = _program_guide.render_listings_html(
             schedule, edition, mode, volume=volume, issue=issue,
         )
         return HTMLResponse(html_doc)
     if fmt == "pdf":
         force = (qp.get("force") or "").lower() in ("1", "true", "yes")
         async_mode = (qp.get("async") or "").lower() in ("1", "true", "yes")
-        os.makedirs(_tvguide.PDF_EXPORT_DIR, exist_ok=True)
-        cached = _tvguide.cached_pdf_path(
+        os.makedirs(_program_guide.PDF_EXPORT_DIR, exist_ok=True)
+        cached = _program_guide.cached_pdf_path(
             start, days, mode, edition, volume=volume, issue=issue,
         )
 
         # Async mode: kick a background thread that renders + writes
         # to the per-params cache path, return a task_id immediately.
-        # Admin page polls /export/tvguide/status/<task_id> until
-        # status=done, then downloads via /export/tvguide/file/<filename>.
+        # Admin page polls /export/program-guide/status/<task_id> until
+        # status=done, then downloads via /export/program-guide/file/<filename>.
         # Without this path a 7-day booklet on a busy prod can take
         # 3-10 minutes and any client timeout aborts the visible
         # progress.
@@ -290,14 +290,14 @@ def export_tvguide(request: Request):
             }
             # Cache short-circuit even in async mode — if a fresh
             # render is on disk, return done immediately.
-            if not force and _tvguide.cached_pdf_fresh(cached):
+            if not force and _program_guide.cached_pdf_fresh(cached):
                 tid = _pdf_task_start(params_key)
                 _pdf_task_finish(tid, filename=os.path.basename(cached),
                                  size_bytes=os.path.getsize(cached))
                 return {"task_id": tid, "status": "done",
                         "filename": os.path.basename(cached),
                         "size_bytes": os.path.getsize(cached),
-                        "status_url": f"/export/tvguide/status/{tid}"}
+                        "status_url": f"/export/program-guide/status/{tid}"}
             # In-flight de-dup: if another worker is already rendering
             # the same params, return its task_id with `deduped=true`
             # rather than spawning a second worker that would race
@@ -308,7 +308,7 @@ def export_tvguide(request: Request):
                     "task_id": existing_tid,
                     "status": "running",
                     "deduped": True,
-                    "status_url": f"/export/tvguide/status/{existing_tid}",
+                    "status_url": f"/export/program-guide/status/{existing_tid}",
                 }
             task_id = _pdf_task_start(params_key)
 
@@ -321,14 +321,14 @@ def export_tvguide(request: Request):
                 # 'running' tag during a multi-minute render.
                 try:
                     _pdf_task_stage(tid, "preparing")
-                    sched = _tvguide.pull_schedule(start, days)
+                    sched = _program_guide.pull_schedule(start, days)
 
                     # Render the HTML first so we can move into the
                     # WeasyPrint stage with the doc text already
                     # materialized — gives the operator a clearer
                     # signal that the slow part is WeasyPrint itself.
                     _pdf_task_stage(tid, "rendering")
-                    html_doc = _tvguide.render_listings_html(
+                    html_doc = _program_guide.render_listings_html(
                         sched, edition_name=edition, mode=mode,
                         volume=volume, issue=issue,
                     )
@@ -338,14 +338,14 @@ def export_tvguide(request: Request):
                     pango_libs.prepare()
                     from weasyprint import HTML  # type: ignore
                     digest_pdf = HTML(
-                        string=html_doc, base_url=_tvguide.LOCAL_BASE,
-                        url_fetcher=_tvguide._make_cached_url_fetcher(),
+                        string=html_doc, base_url=_program_guide.LOCAL_BASE,
+                        url_fetcher=_program_guide._make_cached_url_fetcher(),
                     ).write_pdf()
 
-                    if mode == _tvguide.RENDER_MODE_BOOKLET:
+                    if mode == _program_guide.RENDER_MODE_BOOKLET:
                         _pdf_task_stage(tid, "imposing")
                         try:
-                            pdf_bytes = _tvguide._impose_booklet_pdf(digest_pdf)
+                            pdf_bytes = _program_guide._impose_booklet_pdf(digest_pdf)
                         except Exception as ie:
                             _log.warning("booklet imposition failed: %s", ie)
                             pdf_bytes = digest_pdf
@@ -367,17 +367,17 @@ def export_tvguide(request: Request):
 
             threading.Thread(
                 target=_worker, args=(task_id, cached),
-                name=f"krevon-tvguide-pdf-{task_id[:8]}", daemon=True,
+                name=f"krevon-program_guide-pdf-{task_id[:8]}", daemon=True,
             ).start()
             return {"task_id": task_id, "status": "running",
-                    "status_url": f"/export/tvguide/status/{task_id}"}
+                    "status_url": f"/export/program-guide/status/{task_id}"}
 
         # Short-circuit: if the same params already produced a PDF,
         # return it. WeasyPrint font-subsetting is expensive (10-60s
         # per render even warm on modest hardware), and re-running
         # the same export shouldn't ever require re-rendering. Pass
         # ?force=true to bypass the cache and re-render.
-        if not force and _tvguide.cached_pdf_fresh(cached):
+        if not force and _program_guide.cached_pdf_fresh(cached):
             try:
                 with open(cached, "rb") as fp:
                     pdf_bytes = fp.read()
@@ -396,7 +396,7 @@ def export_tvguide(request: Request):
                              cached, e)
 
         try:
-            pdf_bytes = _tvguide.render_listings_pdf(
+            pdf_bytes = _program_guide.render_listings_pdf(
                 schedule, edition, mode, volume=volume, issue=issue,
             )
         except RuntimeError as e:
@@ -427,8 +427,8 @@ def export_tvguide(request: Request):
     )
 
 
-@router.get("/tvguide/status/{task_id}")
-def export_tvguide_status(task_id: str):
+@router.get("/program-guide/status/{task_id}")
+def export_program_guide_status(task_id: str):
     """Async PDF render status. Returns the task snapshot or 404
     if the task_id isn't known (already evicted or never created)."""
     require_master()
@@ -438,19 +438,19 @@ def export_tvguide_status(task_id: str):
     return t
 
 
-@router.get("/tvguide/list")
-def export_tvguide_list():
+@router.get("/program-guide/list")
+def export_program_guide_list():
     """Inventory of cached PDFs for the admin page history list."""
     require_master()
-    return {"files": _tvguide.list_cached_pdfs()}
+    return {"files": _program_guide.list_cached_pdfs()}
 
 
-@router.get("/tvguide/file/{filename}")
-def export_tvguide_file(filename: str):
+@router.get("/program-guide/file/{filename}")
+def export_program_guide_file(filename: str):
     """Re-download a previously generated PDF without re-rendering."""
     require_master()
     safe = _safe_filename(filename)
-    path = os.path.join(_tvguide.PDF_EXPORT_DIR, safe)
+    path = os.path.join(_program_guide.PDF_EXPORT_DIR, safe)
     if not os.path.isfile(path):
         raise HTTPException(status_code=404, detail="File not found.")
     return FileResponse(
@@ -460,12 +460,12 @@ def export_tvguide_file(filename: str):
     )
 
 
-@router.delete("/tvguide/file/{filename}", status_code=status.HTTP_200_OK)
-def export_tvguide_delete(filename: str):
+@router.delete("/program-guide/file/{filename}", status_code=status.HTTP_200_OK)
+def export_program_guide_delete(filename: str):
     """Drop a cached PDF (operator cleanup from the admin page)."""
     require_master()
     safe = _safe_filename(filename)
-    path = os.path.join(_tvguide.PDF_EXPORT_DIR, safe)
+    path = os.path.join(_program_guide.PDF_EXPORT_DIR, safe)
     if not os.path.isfile(path):
         raise HTTPException(status_code=404, detail="File not found.")
     try:

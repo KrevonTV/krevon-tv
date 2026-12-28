@@ -164,6 +164,10 @@ class MasterCommandPoller:
         try:
             if verb == "sync_from_master":
                 result = self._run_sync_from_master()
+            elif verb == "set_tv_settings":
+                # The server's TVs page (krevon/tv_settings.py).
+                from krevon import tv_settings
+                result = {"ok": True, "tv_settings": tv_settings.apply(params)}
             else:
                 self._post_result(cid, error=f"unknown command: {verb}")
                 return

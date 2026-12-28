@@ -292,15 +292,27 @@ def remove_from_sequences(conn, realpath: str) -> int:
     return n
 
 
-def forget_paths(cur, realpaths) -> int:
+def forget_paths(cur, realpaths, transcripts: Optional[list] = None) -> int:
     """Everything keyed to files that have left the library: their
     sequence places (each sequence keeps its next-up episode) and their
     per-file records (transcripts index, pins, segments, verdicts…).
     Used by retire() and by the scan when files vanish from disk.
-    Returns how many sequence entries were removed."""
+    Returns how many sequence entries were removed.
+
+    transcripts: a list that is given the transcript files of the rows
+    forgotten here. Rows are not files: the caller removes them
+    (krevon.transcripts.remove_files) once its transaction is in, and
+    only when the file cannot be brought back with its records."""
     from krevon.library_io import _REALPATH_KEYED, _RELPATH_KEYED
     seqs = 0
     for rp in realpaths:
+        if transcripts is not None:
+            try:
+                transcripts += [r[0] for r in cur.execute(
+                    "SELECT json_path FROM transcripts_index WHERE path = ?"
+                    " AND json_path IS NOT NULL AND json_path != ''", (rp,))]
+            except sqlite3.OperationalError:
+                pass
         seqs += remove_from_sequences(cur, rp)
         for table, col in _REALPATH_KEYED:
             if (table, col) in (("sequence_entries", "fpath"),
@@ -587,7 +599,8 @@ def retire(realpath: str, *, dest: Optional[str] = None,
             cur.execute("DELETE FROM library_entries WHERE realpath = ?",
                         (realpath,))
             rows = cur.rowcount
-            seqs = forget_paths(cur, [realpath])
+            transcripts: List[str] = []
+            seqs = forget_paths(cur, [realpath], transcripts)
             moves = move_with_sidecars(realpath, dest)
             retired_id = None
             if record_by is not None:
@@ -609,6 +622,16 @@ def retire(realpath: str, *, dest: Optional[str] = None,
             raise
     finally:
         conn.close()
+    if record_by is None and transcripts:
+        # No record of this removal is kept, so nothing can bring the
+        # file back with its transcript: the transcript goes now. A
+        # removal on record keeps it for a restore; the nightly sweep
+        # takes it once the file is gone from .Trash.
+        try:
+            from krevon.transcripts import remove_files
+            remove_files(transcripts)
+        except Exception as e:  # noqa: BLE001
+            _log.info("transcript of %s not removed: %s", realpath, e)
     repaired = None
     if blocks and repair_blocks:
         try:

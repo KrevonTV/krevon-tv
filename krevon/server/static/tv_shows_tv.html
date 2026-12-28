@@ -41,6 +41,21 @@ html,body{margin:0;height:100%;background:#05070c;overflow:hidden}
 .ktv-clock{display:flex;align-items:center;gap:0.9vh}
 .ktv-stack{padding:3vh 3.7vh 4vh;min-height:50vh}
 .rail{margin-bottom:2vh}
+/* Today's pick (2026-12-10): the show's backdrop, why it was picked or when
+   it airs tonight, its logo or name, Play and More info. */
+.hero{position:relative;height:50vh;margin:-3vh -3.7vh 2vh;overflow:hidden}
+.hero-bd{position:absolute;inset:0}
+.hero-bd img{width:100%;height:100%;object-fit:cover;object-position:center 25%}
+.hero-scrim{position:absolute;inset:0;background:linear-gradient(90deg,rgba(12,17,28,.95) 0%,rgba(12,17,28,.55) 45%,rgba(12,17,28,.05) 75%),linear-gradient(0deg,rgba(12,17,28,1) 0%,rgba(12,17,28,0) 40%)}
+.hero-in{position:absolute;left:3.7vh;bottom:4vh;max-width:80vh}
+.hero-kick{font-size:1.9vh;font-weight:800;letter-spacing:.14em;text-transform:uppercase;color:#f2c14e;margin-bottom:1.2vh}
+.hero-logo{max-width:52vh;max-height:14vh;object-fit:contain;object-position:left bottom;display:block;margin-bottom:1.4vh}
+.hero-title{font-size:6vh;font-weight:700;line-height:1.02;margin-bottom:1.2vh}
+.hero-meta{font-size:2.3vh;color:#c4cbd8;margin-bottom:2.2vh}
+.hero-btns{display:flex;gap:1.6vh}
+.hero-btn{display:inline-flex;align-items:center;gap:1vh;padding:1.7vh 3.2vh;border-radius:0.9vh;font-size:2.6vh;font-weight:600;background:rgba(255,255,255,.16);color:var(--txt);border:none;font-family:inherit;cursor:pointer}
+.hero-btn.play{background:#eef2f8;color:#0e1422}
+.hero-btn.foc{box-shadow:0 0 0 0.37vh var(--acc),0 0 0 1.111vh rgba(70,182,232,.28)}
 .rail-h{font-size:2.7vh;font-weight:500;margin:0 0 0.3vh;color:var(--txt)}
 .rail-track{position:relative;display:flex;gap:2vh;overflow:visible;padding:2.8vh 0.9vh 1.8vh;will-change:transform;transition:transform .25s ease}
 .cell{flex:0 0 auto;cursor:pointer;border:none;background:none;padding:0;text-align:left;color:inherit;transition:transform .14s ease}
@@ -51,6 +66,10 @@ html,body{margin:0;height:100%;background:#05070c;overflow:hidden}
 .still{width:30.5vh;height:17.2vh}
 .poster{width:19.5vh;height:29.1vh}
 .art-word{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;text-align:center;padding:1.1vh;font-weight:500;font-size:2.6vh;line-height:1.2;color:rgba(255,255,255,.92);text-shadow:0 0.093vh 0.556vh rgba(0,0,0,.5)}
+/* No poster: a title card (2026-12-10), its name large with the K, as the
+   Krevon mixes' tiles. The picture, when it loads, covers it. */
+.poster .art-word{align-items:flex-end;justify-content:flex-start;text-align:left;padding:1.8vh;font-weight:800;font-size:3.1vh;line-height:1.08;background:linear-gradient(160deg,rgba(255,255,255,.10),rgba(0,0,0,.35))}
+.poster .art-word:before{content:"K";position:absolute;top:1.3vh;right:1.3vh;width:3vh;height:3vh;border-radius:0.5vh;background:var(--acc);color:#06101f;font-size:2vh;font-weight:900;display:flex;align-items:center;justify-content:center}
 .cell .pbar{position:absolute;left:0;bottom:0;height:0.7vh;background:var(--acc);z-index:2}
 .cell .gloss{position:absolute;inset:0;background:linear-gradient(0deg,rgba(0,0,0,.34),rgba(0,0,0,0) 60%);z-index:1}
 .c-meta{padding:1.1vh 0.2vh 0;max-width:30.5vh}
@@ -66,6 +85,11 @@ html,body{margin:0;height:100%;background:#05070c;overflow:hidden}
 .ktv-toast.on{opacity:1}
 /* Search pill: Play/Pause opens it too (its key shown first) */
 .ktv-pill-key{color:var(--acc);font-weight:600;letter-spacing:-0.1em}
+/* The play sign in Krevon's own typeface (2026-12-12): from the system's
+   fonts a Linux TV took it from its emoji font, an orange square in the
+   Search pill, on Play and on "Up next". Music draws its own for the same
+   reason. */
+.ktv-pill-key,.hero-btn,.c-left.c-next{font-family:'Inter',var(--font-sans)}
 .ktv-pill.foc .ktv-pill-key{color:#06222f}
 /* Search pill focus (reached by pressing Up from the top rail) */
 .ktv-pill.foc{background:var(--acc);color:#06222f;border-color:var(--acc);box-shadow:0 0 0 0.28vh rgba(70,182,232,.4)}
@@ -103,6 +127,7 @@ html,body{margin:0;height:100%;background:#05070c;overflow:hidden}
   </div>
 </div>
 <script src="/static/krevon_keyboard.js"></script>
+<script src="/static/profile_picker.js"></script>
 <script>
 (function(){
   var PAL=['#23415f','#5a3550','#3a5a3f','#6b5a2e','#2e4a6b','#4a2e6b','#5a3a2e','#2e5a55'];
@@ -184,6 +209,18 @@ html,body{margin:0;height:100%;background:#05070c;overflow:hidden}
     catch(e){ return null; }
   }
 
+  function heroHtml(s, h){
+    var a=h.airs, kick=a?(a.when+' on CH '+a.channel+' '+a.station):(h.reason||'');
+    var meta=[s.years,(s.genres||[]).slice(0,2).join(' · '),s.season_count?s.season_count+' season'+(s.season_count===1?'':'s'):'']
+      .filter(function(x){return x;}).join(' · ');
+    var name=esc(s.show_title||s.derived_tag||'');
+    return '<div class="hero"><div class="hero-bd"><img src="'+esc(s.backdrop_url)+'" alt=""></div><div class="hero-scrim"></div>'
+      +'<div class="hero-in"><div class="hero-kick">'+esc(kick)+'</div>'
+      +(s.logo_url?'<img class="hero-logo" src="'+esc(s.logo_url)+'" alt="'+name+'">':'<div class="hero-title">'+name+'</div>')
+      +'<div class="hero-meta">'+esc(meta)+'</div>'
+      +'<div class="hero-btns"><button class="hero-btn play" data-hero="play" data-tag="'+esc(s.derived_tag)+'" data-label="Play — '+name+'">▶ Play</button>'
+      +'<button class="hero-btn" data-hero="info" data-tag="'+esc(s.derived_tag)+'" data-label="'+name+'">More info</button></div></div></div>';
+  }
   function rail(title,cells){
     return '<div class="rail"><div class="rail-h">'+esc(title)+'</div><div class="rail-track">'+cells+'</div></div>';
   }
@@ -204,15 +241,28 @@ html,body{margin:0;height:100%;background:#05070c;overflow:hidden}
 
   async function load(){
     var contData = await getJSON('/watch-progress/continue?limit=12');   // null if 401/offline
+    var listData = await getJSON('/library/tv-shows/my-list');            // this person's My List
+    var fyData = await getJSON('/library/tv-shows/for-you');              // today's pick, Because you watched
     var showList = null;
     try{ showList = await fetchAllShows(); }catch(e){ showList = null; }
     var showData = showList ? {shows: showList} : null;
     var html='';
     var cont=(contData&&contData.items)||[];
     if(cont.length){
-      html+=rail('Continue watching', cont.map(continueCard).join(''));
+      // "Up next" (2026-12-10: the streaming apps' name; it holds the next
+      // episode too).
+      html+=rail('Up next', cont.map(continueCard).join(''));
     }
     var shows=(showData&&showData.shows)||[];
+    var byTag={}; shows.forEach(function(s){ byTag[s.derived_tag]=s; });
+    var mine=((listData&&listData.shows)||[]).map(function(t){return byTag[t];}).filter(Boolean);
+    if(mine.length){ html+=rail('My List', mine.map(posterCell).join('')); }
+    ((fyData&&fyData.rows)||[]).forEach(function(row){
+      var list=(row.shows||[]).map(function(t){return byTag[t];}).filter(Boolean);
+      if(list.length>=3) html+=rail(row.title, list.map(posterCell).join(''));
+    });
+    var pick=fyData&&fyData.hero&&byTag[fyData.hero.derived_tag];
+    if(pick&&pick.backdrop_url) html=heroHtml(pick, fyData.hero)+html;
     ALLSHOWS=shows;   // full list for the search overlay's instant filter
     // "Recently added" rail: shows whose newest episode row landed in the
     // last 30 days (covers new shows AND new seasons of old ones), newest
@@ -261,6 +311,8 @@ html,body{margin:0;height:100%;background:#05070c;overflow:hidden}
 
   function buildRows(){
     rows=[];
+    var hb=Array.prototype.slice.call(document.querySelectorAll('.hero-btn'));
+    if(hb.length) rows.push(hb);
     Array.prototype.slice.call(document.querySelectorAll('.rail-track')).forEach(function(rt){
       rows.push(Array.prototype.slice.call(rt.querySelectorAll('.cell')));
     });
@@ -311,6 +363,15 @@ html,body{margin:0;height:100%;background:#05070c;overflow:hidden}
     var el=rows[r][c];
     var tag=el.getAttribute('data-tag'); var uuid=el.getAttribute('data-uuid');
     if(!tag) return;
+    if(el.getAttribute('data-hero')==='play'){
+      // The episode the show's page would play: resume, the next, or the first.
+      getJSON('/watch-progress/show/'+encodeURIComponent(tag)).then(function(p){
+        var n=p&&p.next;
+        location.href='show_tv.html?show='+encodeURIComponent(tag)+(n?'&play='+encodeURIComponent(n.entry_uuid):'');
+      });
+      say('Opening '+(el.getAttribute('data-label')||''));
+      return;
+    }
     var url='show_tv.html?show='+encodeURIComponent(tag)+(uuid?'&play='+encodeURIComponent(uuid):'');
     say('Opening '+(el.getAttribute('data-label')||''));
     location.href=url;
@@ -319,9 +380,19 @@ html,body{margin:0;height:100%;background:#05070c;overflow:hidden}
   // ---------------- Header (Search pill) focus ----------------
   // Reached by pressing Up from the top rail (the pill lives in the bar).
   var searchPill=document.getElementById('ktv-search-pill');
+  // Who this TV's TV Shows are for (profiles, 2026-12-10): beside Search;
+  // Right from Search reaches it, OK switches.
+  var personChip=window.KrevonProfile?window.KrevonProfile.chip('ktv-pill'):null;
+  if(personChip&&searchPill) searchPill.parentNode.insertBefore(personChip,searchPill.nextSibling);
+  var headAt=0;   // 0 Search, 1 the person
+  function paintHead(){
+    if(searchPill) searchPill.classList.toggle('foc',headFocus&&headAt===0);
+    if(personChip) personChip.classList.toggle('foc',headFocus&&headAt===1);
+  }
   function setHead(on){
     headFocus=on;
-    if(searchPill) searchPill.classList.toggle('foc',on);
+    if(!on) headAt=0;
+    paintHead();
     if(on){
       rows.forEach(function(row){row.forEach(function(el){el.classList.remove('foc');});});
       scroller.scrollTo({top:0,behavior:'smooth'});
@@ -436,6 +507,9 @@ html,body{margin:0;height:100%;background:#05070c;overflow:hidden}
     if(srOpen){ srKey(e); e.preventDefault(); return; }
     if(headFocus){
       if(k==='ArrowDown'){ setHead(false); r=0;c=0;want=0;first=false; paint(); }
+      else if(k==='ArrowRight'&&personChip&&personChip.style.display!=='none'){ headAt=1; paintHead(); }
+      else if(k==='ArrowLeft'){ headAt=0; paintHead(); }
+      else if((k==='Enter'||k===' ')&&headAt===1){ window.KrevonProfile.open(); }
       else if(k==='Enter'||k===' '){ openSearch(); }
       else if(k==='Escape'){ setHead(false); paint(); }
       else { return; }
@@ -453,7 +527,8 @@ html,body{margin:0;height:100%;background:#05070c;overflow:hidden}
     e.preventDefault();
   });
 
-  load();
+  // The TV's person first (asked the first time), then their rows.
+  if(window.KrevonProfile) window.KrevonProfile.ready().then(load); else load();
 })();
 </script>
 </body>

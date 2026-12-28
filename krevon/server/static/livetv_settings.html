@@ -154,10 +154,14 @@
         .pill-pending {
             color: #e07b39;
         }
-    </style>
+            .config-group { margin: 1.4em 0 0.3em; font-size: 0.95em; color: var(--p-text-muted);
+            text-transform: uppercase; letter-spacing: 0.06em; }
+</style>
 </head>
 <body>
-    <script src="/static/common.js?v=portal81"></script>
+    <script src="/static/common.js?v=portal102"></script>
+    <script src="/static/help_panel.js"></script>
+    <script src="/static/help_topics.js"></script>
     <script src="/static/krevon_client.js"></script>
     <script>
         // Tier presets for the one-click row. Same data the admin
@@ -173,6 +177,20 @@
                     livetv_video_fps: 24, livetv_video_bitrate_kbps: 1500,
                     livetv_max_concurrent_channels: 2,
                     livetv_x264_preset: "ultrafast",
+                },
+            },
+            {
+                // Measured on a Raspberry Pi 5 (8 GB), 2026-12-11: one
+                // stream from a 1080p H.265 film held real time at about
+                // 2.5 of its 4 cores. A second stream does not fit.
+                id: "pi5",
+                title: "Raspberry Pi 5",
+                detail: "720p25 · 2000 kbps · cap 1",
+                values: {
+                    livetv_video_width: 1280, livetv_video_height: 720,
+                    livetv_video_fps: 25, livetv_video_bitrate_kbps: 2000,
+                    livetv_max_concurrent_channels: 1,
+                    livetv_x264_preset: "veryfast",
                 },
             },
             {
@@ -246,7 +264,8 @@
             const content = `
                 <nav class="p-subnav" aria-label="Stream Settings sections">
                     <a href="/static/livetv_settings.html" class="p-subnav-link active">Live TV</a>
-                    <a href="/static/ppv_stream_settings.html" class="p-subnav-link">PPV</a>
+                    <a href="/static/ppv_stream_settings.html" class="p-subnav-link">Movies</a>
+                    <a href="/static/tuner_settings.html" class="p-subnav-link">Plex &amp; Jellyfin</a>
                 </nav>
                 <div class="p-page-title">
                     <div>
@@ -261,10 +280,17 @@
                      so the two tabs feel visually identical. -->
                 <div class="config-card">
                     <h2>Live TV channel encoder</h2>
-                    <p class="config-help">Settings for HLS sessions spawned when a viewer tunes a Live TV channel. The encoder shuts down a configurable interval after the last viewer leaves. Changes here apply to <em>newly started</em> streams — already-running ones keep their current resolution and bitrate until they idle out.</p>
+                    <p class="config-help">How a channel is made for a browser. Changes apply to streams started afterwards.<button type="button" class="kh-q" data-help="livetv_streams" aria-label="About Live TV streams" title="About Live TV streams">?</button></p>
                 </div>
 
                 <div id="banner" class="banner" style="display:none;"></div>
+
+                <div class="config-card">
+                    <h2>Live status</h2>
+                    <div id="statusBody">
+                        <div class="empty">Loading…</div>
+                    </div>
+                </div>
 
                 <div class="config-card">
                     <h2>One-click presets</h2>
@@ -278,14 +304,15 @@
                     <h2>Configuration</h2>
                     <div class="config-row">
                         <div>
-                            <div class="config-label">Enabled</div>
-                            <div class="config-help">When off, viewers can't start Live TV streams and the channel picker is empty.</div>
+                            <div class="config-label">Live TV in a browser</div>
+                            <div class="config-help">On or off under <a href="/static/features.html#playback">Server › Features</a>.</div>
                         </div>
-                        <label class="toggle-switch">
+                        <label class="toggle-switch" style="display:none">
                             <input type="checkbox" id="enabledToggle">
                             <span class="toggle-slider"></span>
                         </label>
                     </div>
+                    <h3 class="config-group">Picture</h3>
                     <div class="config-row">
                         <div>
                             <div class="config-label">Resolution</div>
@@ -336,20 +363,6 @@
                     </div>
                     <div class="config-row">
                         <div>
-                            <div class="config-label">Audio bitrate</div>
-                            <div class="config-help">96 kbps is plenty for stereo retro TV; 128 for music-heavy content.</div>
-                        </div>
-                        <div class="config-control">
-                            <select id="audioBitrate">
-                                <option value="64">64 kbps</option>
-                                <option value="96">96 kbps</option>
-                                <option value="128">128 kbps</option>
-                                <option value="192">192 kbps</option>
-                            </select>
-                        </div>
-                    </div>
-                    <div class="config-row">
-                        <div>
                             <div class="config-label">x264 preset</div>
                             <div class="config-help">Faster = less CPU, slightly worse compression efficiency. <strong>ultrafast</strong> is the right pick for low-end NAS hardware.</div>
                         </div>
@@ -364,6 +377,31 @@
                             </select>
                         </div>
                     </div>
+                    <h3 class="config-group">Sound</h3>
+                    <div class="config-row">
+                        <div>
+                            <div class="config-label">Audio bitrate</div>
+                            <div class="config-help">96 kbps is plenty for stereo retro TV; 128 for music-heavy content.</div>
+                        </div>
+                        <div class="config-control">
+                            <select id="audioBitrate">
+                                <option value="64">64 kbps</option>
+                                <option value="96">96 kbps</option>
+                                <option value="128">128 kbps</option>
+                                <option value="192">192 kbps</option>
+                            </select>
+                        </div>
+                    </div>
+                    <div class="config-row">
+                        <div>
+                            <div class="config-label">Loudness target</div>
+                            <div class="config-help">The level the house's loudness leveling aims for (−24 is the broadcast standard).<button type="button" class="kh-q" data-help="loudness_target" aria-label="About the loudness target" title="About the loudness target">?</button></div>
+                        </div>
+                        <div class="config-control">
+                            <input type="number" id="loudnessTarget" min="-31" max="-16" step="1"> LUFS
+                        </div>
+                    </div>
+                    <h3 class="config-group">Channels and streams</h3>
                     <div class="config-row">
                         <div>
                             <div class="config-label">Concurrent channel cap</div>
@@ -385,7 +423,7 @@
                     <div class="config-row">
                         <div>
                             <div class="config-label">Burn in subtitles</div>
-                            <div class="config-help">Off (default) = embedded subs in source files don't appear in the browser stream. On = the first subtitle track is burned into the video for everyone watching. Per-viewer subtitle toggling isn't supported yet.</div>
+                            <div class="config-help">Shows the first subtitle track in the browser stream.<button type="button" class="kh-q" data-help="burn_subs" aria-label="About Burn in subtitles" title="About Burn in subtitles">?</button></div>
                         </div>
                         <label class="toggle-switch">
                             <input type="checkbox" id="subtitleBurnIn">
@@ -395,33 +433,18 @@
                     <div class="config-row">
                         <div>
                             <div class="config-label">Multi-aspect streams (default)</div>
-                            <div class="config-help">On: runs 16:9 and 4:3 encoders side-by-side so a channel that mixes a widescreen show with 4:3 commercials doesn't show stacked letterbox bars. Costs roughly 2× encoder CPU per active channel. Each station can override this on its own settings page.</div>
+                            <div class="config-help">Keeps a 4:3 commercial in a widescreen channel free of extra bars; about twice the processor.<button type="button" class="kh-q" data-help="multi_aspect" aria-label="About multi-aspect streams" title="About multi-aspect streams">?</button></div>
                         </div>
                         <label class="toggle-switch">
                             <input type="checkbox" id="multiAspectDefault">
                             <span class="toggle-slider"></span>
                         </label>
                     </div>
-                    <div class="config-row">
-                        <div>
-                            <div class="config-label">Loudness target</div>
-                            <div class="config-help">Integrated loudness target in LUFS for the whole house's loudness leveling (browser + TVs). −24 is the US broadcast standard (CALM Act / ATSC A/85) — the same level real cable channels target. Lower (more negative) = quieter overall; higher = hotter. Range −31 to −16. <strong>Enable/disable loudness leveling on the Features page.</strong></div>
-                        </div>
-                        <div class="config-control">
-                            <input type="number" id="loudnessTarget" min="-31" max="-16" step="1"> LUFS
-                        </div>
-                    </div>
                     <div class="save-row">
                         <button class="p-btn p-btn-primary" onclick="saveConfig()" id="saveBtn">Save</button>
                     </div>
                 </div>
 
-                <div class="config-card">
-                    <h2>Live status</h2>
-                    <div id="statusBody">
-                        <div class="empty">Loading…</div>
-                    </div>
-                </div>
             `;
             document.body.innerHTML = await window.krevonCommon.createPageLayout("Stream Settings", content);
 

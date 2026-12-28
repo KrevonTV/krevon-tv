@@ -1,0 +1,298 @@
+/* Music on Watch, in a browser (static/music_app.js, 2026-12-16). The
+   portal's own colours and type (themes/portal.css): the page reads as
+   part of Watch, laid out as the TV's and the phone's Music are. */
+
+.mx { --mx-card: 168px; }
+.mx h1 { font-size: 1.9em; margin: 0.2em 0 0.4em; }
+.mx h2 { font-size: 1.2em; margin: 1.6em 0 0.7em; }
+.mx-note { color: var(--p-text-muted); padding: 1.2em 0; max-width: 46em; }
+.mx-count { color: var(--p-text-muted); font-size: 0.9em; margin: -0.2em 0 1.1em; }
+
+/* ---- the top: its places and the search ---- */
+.mx-top {
+    display: flex; flex-wrap: wrap; align-items: center; gap: 0.7em 1.2em;
+    margin-bottom: 1.2em;
+}
+.mx-nav { display: flex; flex-wrap: wrap; gap: 0.35em; flex: 1 1 auto; }
+.mx-nav a {
+    color: var(--p-text-muted); text-decoration: none; font-weight: 600;
+    padding: 0.4em 0.95em; border-radius: var(--p-radius-pill);
+    border: 1px solid transparent;
+}
+.mx-nav a:hover { color: var(--p-text); background: var(--p-surface); }
+.mx-nav a.on { color: var(--p-accent-fg); background: var(--p-accent); }
+/* At a phone's width the eight places are two even lines of four (with
+   Podcasts added, 2026-12-17, they had run to a third). */
+@media (max-width: 560px) {
+    .mx-nav { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 0.25em; }
+    .mx-nav a { text-align: center; padding-left: 0.2em; padding-right: 0.2em; font-size: 0.92em;
+                overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+}
+.mx-search { flex: 0 1 20em; }
+.mx-search input, .mx-input {
+    width: 100%; box-sizing: border-box;
+    background: var(--p-surface); color: var(--p-text);
+    border: 1px solid var(--p-border-strong); border-radius: var(--p-radius-pill);
+    padding: 0.5em 1em; font: inherit;
+}
+.mx-search input:focus, .mx-input:focus { outline: 2px solid var(--p-accent-ring); border-color: var(--p-accent); }
+.mx-input { border-radius: var(--p-radius); }
+
+/* ---- buttons ---- */
+.mx-btns { display: flex; flex-wrap: wrap; align-items: center; gap: 0.6em; margin-top: 1em; }
+/* Liked's kinds (All, Songs, Playlists, Albums, Artists): one line at any
+   width, sharing it on a narrow screen rather than running onto a second. */
+.mx-kinds { flex-wrap: nowrap; max-width: 34em; }
+.mx-kinds .mx-btn { flex: 0 1 auto; min-width: 0; padding-left: 0.5em; padding-right: 0.5em; text-align: center;
+                    justify-content: center; white-space: nowrap; overflow: hidden; text-overflow: clip; }
+@media (max-width: 480px) { .mx-kinds { gap: 0.3em; } .mx-kinds .mx-btn { font-size: 0.86em; } }
+.mx-btn {
+    display: inline-flex; align-items: center; gap: 0.4em;
+    background: var(--p-accent); color: var(--p-accent-fg);
+    border: 1px solid var(--p-accent); border-radius: var(--p-radius-pill);
+    padding: 0.5em 1.2em; font: inherit; font-weight: 700; cursor: pointer; text-decoration: none;
+}
+.mx-btn:hover { background: var(--p-accent-hover); border-color: var(--p-accent-hover); color: var(--p-accent-fg); text-decoration: none; }
+.mx-btn.sec { background: var(--p-surface-2); color: var(--p-text); border-color: var(--p-border-strong); font-weight: 600; }
+.mx-btn.sec:hover { border-color: var(--p-accent); background: var(--p-surface-3); color: var(--p-text); }
+
+/* ---- covers ---- */
+.mx-art {
+    display: block; position: relative; overflow: hidden;
+    aspect-ratio: 1 / 1; border-radius: var(--p-radius-lg);
+    background: var(--p-surface-2);
+}
+.mx-art.round { border-radius: 50%; }
+.mx-art img { width: 100%; height: 100%; object-fit: cover; display: block; }
+/* A cover's place while there is none: one of eight quiet colours. */
+.mx-art.b0, .collage .b0 { background: linear-gradient(135deg, #2b3d5c, #1b2740); }
+.mx-art.b1, .collage .b1 { background: linear-gradient(135deg, #46324f, #2a1f33); }
+.mx-art.b2, .collage .b2 { background: linear-gradient(135deg, #1f4a52, #153037); }
+.mx-art.b3, .collage .b3 { background: linear-gradient(135deg, #523a2b, #33241b); }
+.mx-art.b4, .collage .b4 { background: linear-gradient(135deg, #2f4a37, #1c2f23); }
+.mx-art.b5, .collage .b5 { background: linear-gradient(135deg, #4b2f3a, #2e1d25); }
+.mx-art.b6, .collage .b6 { background: linear-gradient(135deg, #34365a, #20223a); }
+.mx-art.b7, .collage .b7 { background: linear-gradient(135deg, #4a4630, #2e2b1d); }
+.mx-art.sign {
+    display: flex; align-items: center; justify-content: center;
+    background: var(--p-accent-soft); color: var(--p-accent);
+    font-size: 2.6em; font-weight: 700;
+}
+
+/* ---- cards, rows of them, walls of them ---- */
+.mx-card {
+    display: flex; flex-direction: column; gap: 0.3em;
+    width: var(--mx-card); flex: none;
+    color: var(--p-text); text-decoration: none;
+}
+.mx-card:hover { text-decoration: none; color: var(--p-text); }
+.mx-cardart { position: relative; display: block; transition: transform 0.12s var(--p-easing, ease); }
+.mx-card:hover .mx-cardart { transform: translateY(-3px); }
+.mx-card .t {
+    font-weight: 600; font-size: 0.95em; margin-top: 0.35em;
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.mx-card .m {
+    color: var(--p-text-muted); font-size: 0.83em;
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.mx-card.rnd .t, .mx-card.rnd .m { text-align: center; }
+.mx-cardplay {
+    position: absolute; right: 0.5em; bottom: 0.5em;
+    width: 2.6em; height: 2.6em; border-radius: 50%;
+    background: var(--p-accent); color: var(--p-accent-fg); border: none;
+    font-size: 1em; cursor: pointer; padding: 0 0 0 0.15em;
+    box-shadow: var(--p-shadow); opacity: 0; transform: translateY(4px);
+    transition: opacity 0.12s, transform 0.12s;
+}
+.mx-card:hover .mx-cardplay, .mx-cardplay:focus-visible { opacity: 1; transform: none; }
+.mx-cardplay:hover { background: var(--p-accent-hover); }
+@media (hover: none) { .mx-cardplay { opacity: 1; transform: none; } }
+
+.mx-rail { margin: 1.7em 0 0; }
+.mx-rail-h { display: flex; align-items: baseline; justify-content: space-between; gap: 1em; margin-bottom: 0.7em; }
+.mx-rail-h h2 { margin: 0; }
+.mx-rail-h a, .mx-morelink { color: var(--p-text-muted); font-size: 0.9em; text-decoration: none; font-weight: 600; }
+.mx-rail-h a:hover, .mx-morelink:hover { color: var(--p-accent); }
+.mx-morelink { display: inline-block; margin-top: 0.5em; }
+/* One line of cards, as many as fit: the rest are cut off, and "See all"
+   leads to them (it scrolled sideways, with a scroll bar under each row). */
+.mx-rail-track {
+    display: grid; gap: 0 1.1em; overflow: hidden; padding: 4px 2px 0;
+    grid-template-columns: repeat(auto-fill, minmax(var(--mx-card), 1fr));
+    grid-template-rows: auto; grid-auto-rows: 0;
+}
+.mx-rail-track .mx-card { width: auto; }
+.mx-rail-h a[hidden] { display: none; }
+.mx-grid {
+    display: grid; gap: 1.4em 1.1em;
+    grid-template-columns: repeat(auto-fill, minmax(var(--mx-card), 1fr));
+}
+.mx-grid .mx-card { width: auto; }
+
+/* A Krevon mix: four covers, its number, the K, its name. */
+.mx-art.collage { display: grid; grid-template-columns: 1fr 1fr; grid-template-rows: 1fr 1fr; }
+.collage > span { position: relative; overflow: hidden; }
+.collage > span img { position: absolute; inset: 0; }
+.collage::after {
+    content: ""; position: absolute; inset: 0;
+    background: linear-gradient(to top, rgba(6,12,24,0.92), rgba(6,12,24,0.25) 55%, rgba(6,12,24,0.35));
+}
+.collage em, .collage b { position: absolute; z-index: 1; font-style: normal; }
+.collage .ch {
+    left: 0.6em; top: 0.6em; font-size: 0.68em; font-weight: 800; letter-spacing: 0.12em;
+    color: var(--p-accent); background: rgba(6,12,24,0.75); padding: 0.2em 0.55em; border-radius: 5px;
+}
+.collage .km {
+    right: 0.6em; top: 0.6em; width: 1.5em; height: 1.5em; border-radius: 5px;
+    background: var(--p-accent); color: var(--p-accent-fg); font-weight: 800; font-size: 0.8em;
+    display: flex; align-items: center; justify-content: center;
+}
+.collage b { left: 0.7em; right: 0.7em; bottom: 0.6em; font-size: 1.02em; line-height: 1.2; color: #fff; }
+
+/* ---- Home's top: pick up where you left off ---- */
+.mx-hero {
+    position: relative; overflow: hidden; border-radius: var(--p-radius-xl);
+    border: 1px solid var(--p-border); background: var(--p-surface);
+}
+.mx-hero .bd {
+    position: absolute; inset: -40px; background-size: cover; background-position: center;
+    filter: blur(38px) saturate(1.3); opacity: 0.55;
+}
+.mx-hero .scrim { position: absolute; inset: 0; background: linear-gradient(90deg, rgba(14,20,34,0.82), rgba(14,20,34,0.45)); }
+.mx-hero .in { position: relative; display: flex; align-items: center; gap: 1.6em; padding: 1.5em 1.7em; }
+.mx-hero .mx-art { width: 11em; flex: none; box-shadow: var(--p-shadow-lg); }
+.mx-hero .w { min-width: 0; }
+.mx-hero .k, .mx-head .k {
+    color: var(--p-accent); font-size: 0.75em; font-weight: 800; letter-spacing: 0.14em; text-transform: uppercase;
+}
+.mx-hero .t { font-size: 1.9em; font-weight: 800; line-height: 1.15; margin-top: 0.15em; }
+.mx-hero .m { color: var(--p-text-muted); margin-top: 0.2em; }
+
+/* ---- an artist's, an album's, a playlist's, a mix's page ---- */
+.mx-head { display: flex; align-items: flex-end; gap: 1.8em; margin: 0.4em 0 1.6em; }
+.mx-head > .mx-art { width: 13.5em; flex: none; box-shadow: var(--p-shadow-lg); }
+.mx-head .i { min-width: 0; }
+.mx-head h1 { font-size: 2.4em; line-height: 1.1; margin: 0.1em 0 0.25em; }
+.mx-head .s { color: var(--p-text-muted); }
+.mx-head .s a { color: var(--p-text); text-decoration: none; font-weight: 600; }
+.mx-head .s a:hover { color: var(--p-accent); }
+.mx-head .a {
+    color: var(--p-text-muted); max-width: 52em; margin: 0.7em 0 0;
+    display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; overflow: hidden;
+}
+
+/* ---- songs ---- */
+.mx-songs { display: flex; flex-direction: column; }
+.mx-song {
+    display: flex; align-items: center; gap: 0.9em;
+    padding: 0.42em 0.6em; border-radius: var(--p-radius); cursor: pointer;
+}
+.mx-song:hover, .mx-song:focus-visible { background: var(--p-surface); outline: none; }
+.mx-song.off { opacity: 0.45; cursor: default; }
+.mx-song .n { width: 1.8em; text-align: right; color: var(--p-text-muted); font-variant-numeric: tabular-nums; flex: none; }
+.mx-song .c { width: 2.7em; flex: none; }
+.mx-song .c .mx-art { border-radius: 5px; }
+.mx-song .w { min-width: 0; flex: 1; display: flex; flex-direction: column; }
+.mx-song .t, .mx-song .s { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mx-song .s { color: var(--p-text-muted); font-size: 0.86em; }
+.mx-song .d, .mx-song .p { color: var(--p-text-muted); font-size: 0.86em; font-variant-numeric: tabular-nums; flex: none; }
+.mx-song.now .t, .mx-song.now .n { color: var(--p-accent); font-weight: 700; }
+.mx-song.now { background: var(--p-accent-soft); }
+.mx-more {
+    background: none; border: none; color: var(--p-text-muted); cursor: pointer;
+    font-size: 1.25em; line-height: 1; padding: 0.15em 0.5em; border-radius: 6px; flex: none;
+}
+.mx-more:hover { background: var(--p-surface-3); color: var(--p-text); }
+.mx-menu {
+    position: fixed; z-index: 950; min-width: 13em;
+    background: var(--p-popover); border: 1px solid var(--p-border-strong);
+    border-radius: var(--p-radius-lg); box-shadow: var(--p-shadow-lg); padding: 0.3em;
+    display: flex; flex-direction: column;
+}
+.mx-menu button {
+    background: none; border: none; color: var(--p-text); font: inherit; text-align: left;
+    padding: 0.5em 0.8em; border-radius: var(--p-radius); cursor: pointer;
+}
+.mx-menu button:hover { background: var(--p-accent-soft); }
+
+/* ---- lists by letter ---- */
+.mx-letters { display: flex; flex-wrap: wrap; gap: 0.2em; margin-bottom: 1.2em; }
+.mx-letters button {
+    background: var(--p-surface); border: 1px solid var(--p-border); color: var(--p-text-muted);
+    border-radius: 6px; min-width: 2em; padding: 0.25em 0; font: inherit; font-weight: 700; cursor: pointer;
+}
+.mx-letters button:hover { color: var(--p-accent); border-color: var(--p-accent); }
+.mx-grid .mx-card[id^="mx-l-"] { scroll-margin-top: 5em; }
+
+/* ---- never picked ---- */
+.mx-nevers { display: flex; flex-direction: column; max-width: 34em; }
+.mx-never {
+    display: flex; align-items: center; justify-content: space-between; gap: 1em;
+    padding: 0.45em 0.6em; border-bottom: 1px solid var(--p-border);
+}
+
+/* ---- windows over the page ---- */
+.mx-back {
+    position: fixed; inset: 0; z-index: 960; background: rgba(4,8,16,0.6);
+    display: flex; align-items: center; justify-content: center; padding: 1em;
+}
+.mx-dialog {
+    background: var(--p-popover); border: 1px solid var(--p-border-strong);
+    border-radius: var(--p-radius-xl); box-shadow: var(--p-shadow-lg);
+    width: min(30em, 100%); max-height: 80vh; overflow-y: auto; padding: 1.3em 1.4em;
+    display: flex; flex-direction: column; gap: 0.35em;
+}
+.mx-dialog h2 { margin: 0 0 0.6em; font-size: 1.15em; }
+.mx-dialog form { display: flex; flex-direction: column; gap: 0.9em; }
+.mx-row-end { display: flex; justify-content: flex-end; gap: 0.6em; }
+.mx-pick {
+    display: flex; align-items: baseline; justify-content: space-between; gap: 1em;
+    background: var(--p-surface-2); border: 1px solid var(--p-border); color: var(--p-text);
+    border-radius: var(--p-radius); padding: 0.6em 0.9em; font: inherit; font-weight: 600;
+    cursor: pointer; text-align: left;
+}
+.mx-pick:hover { border-color: var(--p-accent); background: var(--p-surface-3); }
+.mx-pick .n { color: var(--p-text-muted); font-weight: 400; font-size: 0.88em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+#mx-toast {
+    position: fixed; left: 50%; bottom: 6.5em; transform: translate(-50%, 12px);
+    z-index: 970; background: var(--p-popover); color: var(--p-text);
+    border: 1px solid var(--p-border-strong); border-radius: var(--p-radius-pill);
+    padding: 0.55em 1.2em; box-shadow: var(--p-shadow-lg);
+    opacity: 0; pointer-events: none; transition: opacity 0.18s, transform 0.18s; max-width: 90vw;
+}
+#mx-toast.on { opacity: 1; transform: translate(-50%, 0); }
+
+@media (max-width: 700px) {
+    .mx { --mx-card: 132px; }
+    .mx-head { flex-direction: column; align-items: flex-start; gap: 1em; }
+    .mx-head > .mx-art { width: 9.5em; }
+    .mx-head h1 { font-size: 1.7em; }
+    .mx-hero .in { flex-direction: column; align-items: flex-start; gap: 1em; padding: 1.1em; }
+    .mx-hero .mx-art { width: 7.5em; }
+    .mx-hero .t { font-size: 1.4em; }
+    .mx-search { flex: 1 1 100%; }
+    .mx-song .p { display: none; }
+}
+
+/* Podcasts (2026-12-17): an episode's row (its show's picture when the list
+   is of several shows, its title, when and how long, a bar for one part way
+   through, and Played / Not played), and the field on Find a show. */
+.mx-eps { display: flex; flex-direction: column; gap: 0.2em; margin: 0.4em 0 1.6em; max-width: 62em; }
+.mx-pods > .mx-btns, .mx-podfind > .mx-btns { margin-bottom: 1.4em; }
+.mx-ep { display: flex; align-items: center; gap: 0.9em; padding: 0.55em 0.6em; border-radius: 10px; }
+.mx-ep:hover { background: var(--p-surface-2); }
+.mx-ep .mx-art { width: 3.4em; height: 3.4em; flex: none; border-radius: 8px; }
+.mx-ep-main { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 0.15em; text-align: left;
+    background: none; border: none; color: inherit; font: inherit; padding: 0; cursor: pointer; }
+div.mx-ep-main { cursor: default; }
+.mx-ep-main .sh { color: var(--p-accent); font-size: 0.8em; font-weight: 600; }
+.mx-ep-main .t { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mx-ep-main .m { color: var(--p-text-muted); font-size: 0.85em; }
+.mx-ep.played .mx-ep-main .t { color: var(--p-text-muted); font-weight: 500; }
+.mx-ep-bar { display: block; height: 3px; border-radius: 2px; background: var(--p-surface-3); margin-top: 0.3em; max-width: 30em; }
+.mx-ep-bar span { display: block; height: 100%; border-radius: 2px; background: var(--p-accent); }
+.mx-ep-mark { flex: none; font-size: 0.85em; padding: 0.35em 0.8em; }
+.mx-podq { flex-wrap: nowrap; max-width: 40em; }
+.mx-podq input { flex: 1 1 auto; min-width: 0; }

@@ -709,6 +709,25 @@ def bumper_rel_path(station_name: str, boundary_time) -> str:
 
 SILENT_MARKER = ".refreshed-2026-12-07"
 
+# The names this module renders: <YYYYMMDDTHHMMSS>.mp4, its .key, and the
+# .tmp.mp4 written on the way. Only those are ever deleted here: the
+# Coming Up folder can be set to any folder, and the purges removed every
+# .mp4 (or every file) in it (review 2026-12-09).
+_CARD_RE = re.compile(r"^\d{8}T\d{6}\.mp4(\.key|\.tmp\.mp4)?$")
+
+
+def is_card_file(name: str) -> bool:
+    return bool(_CARD_RE.match(name or ""))
+
+
+def _station_dirs(root: str):
+    """The station folders under the Coming Up root, never through a link."""
+    for st in os.listdir(root):
+        d = os.path.join(root, st)
+        if st.startswith(".") or os.path.islink(d) or not os.path.isdir(d):
+            continue
+        yield d
+
 
 def purge_cards_with_music_once() -> int:
     """The cards rendered before 2026-12-07 still carry the music and the
@@ -724,12 +743,9 @@ def purge_cards_with_music_once() -> int:
     if os.path.exists(marker):
         return 0
     n = 0
-    for st in os.listdir(root):
-        d = os.path.join(root, st)
-        if st.startswith(".") or not os.path.isdir(d):
-            continue
+    for d in _station_dirs(root):
         for name in os.listdir(d):
-            if name.endswith((".mp4", ".mp4.key")):
+            if is_card_file(name) and not os.path.islink(os.path.join(d, name)):
                 try:
                     os.remove(os.path.join(d, name))
                     n += 1
@@ -765,7 +781,7 @@ def purge_station_bumpers(station_name: str, remove_dir: bool = False) -> int:
     if not root:
         return 0
     sdir = os.path.join(root, _safe_token(station_name))
-    if not os.path.isdir(sdir):
+    if os.path.islink(sdir) or not os.path.isdir(sdir):
         return 0
     n = 0
     try:
@@ -774,8 +790,10 @@ def purge_station_bumpers(station_name: str, remove_dir: bool = False) -> int:
         return 0
     for name in names:
         fp = os.path.join(sdir, name)
+        if not is_card_file(name):
+            continue        # not a card this module made: never ours to delete
         try:
-            if os.path.isfile(fp):
+            if os.path.isfile(fp) and not os.path.islink(fp):
                 os.remove(fp)
                 n += 1
         except OSError as e:  # noqa: PERF203

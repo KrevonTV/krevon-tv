@@ -8,6 +8,163 @@ at that release.
 
 The running server reports its version and build at `GET /version`.
 
+## 1.1.0 — 2026-12-28
+
+Music and movies grow into places of their own, watching in a browser gets
+its own front door, your TVs can reach the server from anywhere, and each
+person in the house has their own lists. With new builds of the Mac and
+Windows players.
+
+**Before you update**
+
+- **Update the server first, then every TV.** The server now answers only
+  devices and people it knows. A TV still on 1.0.2 keeps playing its
+  channels, but its Games page and channel logos stay empty until it is
+  updated, and on a Mac the Guide and Weather too. TVs update by
+  themselves at night, or at once from Settings → Software Update.
+- **Going back.** The database's format changes (schema version 17).
+  `./krevon-server rollback` puts back 1.0.2 with the database from just
+  before the update; what was watched or changed since is not in it.
+- **A script or a home-automation hub that calls the server needs a key**
+  now: Server → Users → Access keys. A key can do what its account can.
+- **Plex and Jellyfin:** channels have new ids in the guide. Refresh the
+  guide there; if a channel shows none, map it again by number.
+- **`.Trash` empties itself.** Files the server sets aside are deleted
+  after 30 days. What is in it today has 30 days from the update.
+- **A TV not heard from in 45 days is unpaired** and shows a pairing code
+  when it comes back. Only days the server was on count, starting now.
+- **Loop channels become Playlist channels** at the first start. The
+  previous station file is kept beside the new one as `.bak`.
+- **New Web and Streaming channels can't be made.** Existing ones stay.
+- **Station names are 16 characters at most.** A longer one still works,
+  and asks for a shorter name the next time it is edited.
+- **The YouTube import and Adult channels are switches** under
+  Server → Features, off on a new server. A server that already used one
+  keeps it on. yt-dlp no longer ships with Krevon: the Commercial Vault
+  downloads it when you first set up the YouTube import.
+
+**Music**
+
+- **A new Music channel.** What was playing across the top, then rows:
+  recently played, mixes, just added, your most played, artists,
+  playlists, decades, kinds of music. The whole library is listed, with
+  letters to jump by. On air has a big cover, lyrics, and what is coming up.
+- **Krevon mixes and Krevon radio.** Mixes made each day from your own
+  library: New arrivals, Heavy rotation, Back catalogue, Never aired, one
+  for each decade and kind of music. Radio plays songs like an artist, an
+  album or a song, and keeps the music going when a queue ends. You can
+  also ask in words ("90s punk", "something mellow").
+- **Liked, playlists and history for each person.** Mark a song, an album,
+  an artist or a playlist as liked. Take things out of your listening
+  history, or say an artist should never be picked for you.
+- **Radio stations.** A channel that plays your songs by the time of day,
+  the same second on every TV, with no gaps on Linux and Windows TVs. It
+  can play its own station IDs, and it is in the Guide.
+- **Podcasts.** Find a show by name or paste its feed; your place in each
+  episode is kept on the server.
+- **Lyrics** from a `.lrc` file or the song's own tags, line by line when
+  they are timed. **Lyrics lookup** can find missing ones at LRCLIB (off
+  unless turned on).
+- **Better order.** Albums go by the album's artist, with their year;
+  singles and EPs are apart from albums; covers are square; every song
+  plays at one level. Search ignores accents and puts the best match first.
+- **Artist bios** from Wikipedia, and genres from MusicBrainz for songs
+  with none.
+
+**Movies and TV shows**
+
+- **Movies without rentals.** Channel 3 can be a Movies hub where
+  everything plays, or the PPV channel with credits as before. Server →
+  Features has both switches.
+- **Who's watching?** TV Shows, Movies and Music ask once on each TV, and
+  each person has their own place, My List and suggestions ("Because you
+  watched …"). A person can have a photo.
+- **Richer pages.** Backdrops and logos, when a show airs next on your
+  channels, more like this, a season marked watched in one go.
+- **A show's theme music** plays quietly on its page when its folder has a
+  `theme.mp3`. The server and each TV can turn it off.
+
+**Watching in a browser**
+
+- **Watch and Admin are two places.** Watch is for watching: guide, live
+  TV, shows, movies, music and games. Admin (`/admin`) is for looking
+  after the server. Accounts are admin, manager or watcher, and the server
+  itself holds each to what it may do. Existing accounts are sorted once:
+  one that managed something is a manager, the rest are watchers. An
+  account whose only extra was the Library page is a watcher now.
+- **Movies, TV Shows, Music and Games** in a browser have what the TVs
+  have. Music plays there and carries on from page to page, a rented movie
+  resumes where it was left, and a rented game can be put on a TV.
+
+**Away from home** (the first three are off unless turned on, under
+Server → Features)
+
+- **Away from home.** Your TVs reach the server from anywhere through your
+  own free Tailscale account. Paste one token; nothing is opened on the
+  router. A TV that has never been home joins with an invite.
+- **Portal from anywhere** opens Admin on any computer at a public
+  address. Nothing plays there.
+- **Direct address.** Watch in a browser at a domain name of your own, for
+  someone willing to send one router port to the server. The certificate
+  is seen to by the server.
+- **TVs follow the server** when its address changes.
+
+**Channels and schedules**
+
+- **Your channels in Plex, Jellyfin, Emby and Channels DVR,** as a TV
+  tuner with seven days of guide. Off until switched on. See
+  `docs/plex-jellyfin.md`.
+- **Playlist channels are scheduled,** so every TV shows the same video:
+  shuffled, or in order. Their bumps play now.
+- **Break points by hand.** Drag markers on a bar, with the picture and
+  sound at each. Files that missed detection are caught up by themselves.
+- **Bumps** play only on the channel their folder belongs to and never two
+  in a row. A channel with none uses its Station ID.
+- **Studio** sets where breaks go, the Coming Up card and the mid-show
+  promo.
+
+**The library**
+
+- **"Wrong episode?"** on a show's Admin page says which episode a file
+  really is, or that it holds several.
+- **Incoming understands more:** halves of a long episode, two episodes in
+  one file, an episode TMDB doesn't list, more ways of writing a name.
+- **Convert keeps subtitles, and re-encodes only when it must.** In 1.0.2,
+  re-encoding an MP4 that had a subtitle track to MKV failed every time.
+  **Automatic** copies a picture that is already H.264 or H.265 as it is.
+- **Subtitles written as web code** ("&gt;&gt;" for ">>") show as they
+  should on TVs, and Convert can clean the files.
+- **Season posters** fill in by themselves, or choose your own.
+- **Health** shows whether the background jobs run, how old the newest
+  backup is, and records left by files long gone, with a button to clear
+  them.
+- **Shows with no TMDB match** get their season and episode numbers from
+  their file names.
+
+**The portal and the server**
+
+- **Every switch in one place.** Features is in tabs, with search, and a
+  "?" opens help beside the page. A TV's own settings can be changed from
+  the TVs page. The portal fits a phone.
+- **Set-up asks where you are,** for the Weather channel.
+- **Live TV in a browser** no longer freezes for a moment between files.
+  On a server with an NVIDIA card, a stream no longer stops a
+  transcription.
+- **Captions for a stream** are there in a second or two, not after the
+  whole file has been read.
+- **Raspberry Pi 5.** The Linux player runs on one, with H.265 on the
+  board's own decoder, and a server on one starts with Live TV at
+  1280x720.
+- **Windows player** updates are surer: one that hangs while closing is no
+  longer in the way.
+- **Security updates:** Pillow 13 (12.3 for a Linux player on Python 3.10)
+  and opentelemetry-api 1.45.3. Wrong PINs from outside the house share a
+  small hourly budget, and anyone probing a public address for other
+  software is shut out for a day.
+
+PRIVACY.md lists every outside service, what it is sent and how to turn it
+off.
+
 ## 1.0.2 — 2026-12-08
 
 Stations without commercials, folders of shows, the Krevon keyboard on

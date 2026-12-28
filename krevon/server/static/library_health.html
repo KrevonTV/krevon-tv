@@ -36,13 +36,21 @@
     ul.lh-items li.acked .d { opacity: 0.5; }
     ul.lh-items li .since { color: var(--p-text-muted); white-space: nowrap; }
     ul.lh-items .pure-button { font-size: 0.78em; padding: 0.25em 0.7em; }
+    .lh-left { max-width: 1100px; margin-top: 2em; }
+    .lh-left h2 { font-size: 1.1em; margin: 0 0 0.2em; }
+    .lh-left > p { color: var(--p-text-muted); font-size: 0.9em; margin: 0 0 0.9em; }
+    details.lh-group > summary .grow { flex: 1; }
+    details.lh-group > summary .pure-button { font-size: 0.8em; padding: 0.3em 0.9em; }
+    .lh-about { padding: 0 1.1em 0.7em; color: var(--p-text-muted); font-size: 0.86em; }
     .lh-empty { padding: 1.6em; color: var(--p-text-muted); text-align: center; max-width: 1100px;
       background: var(--p-surface); border: 1px dashed var(--p-border); border-radius: 6px; }
   </style>
 </head>
 <body>
 <script src="/static/krevon_client.js"></script>
-<script src="/static/common.js?v=portal81"></script>
+<script src="/static/common.js?v=portal102"></script>
+<script src="/static/help_panel.js"></script>
+<script src="/static/help_topics.js"></script>
 <script>
 document.addEventListener('DOMContentLoaded', async () => {
   const content = `
@@ -56,9 +64,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     <div class="p-page-title">
       <div>
         <h1>Library Health</h1>
-        <p class="desc">Every night Krevon checks the TV library against the disk, TMDB and the schedule: files the library lost track of,
-          numbering that disagrees, sequences out of order, upcoming blocks that would play a missing file, the same episode under two names,
-          subtitles from another episode, and files that stop before their end. Nothing is changed here — this is the list of what to look at.</p>
+        <p class="desc">What the nightly check of the TV library found, and the leftovers the server can clear.<button type="button" class="kh-q" data-help="library_health" aria-label="About Library Health" title="About Library Health">?</button></p>
       </div>
       <div>
         <button id="lh-run" class="pure-button" type="button" title="Run the checks now (the decode check stays nightly)">Check now</button>
@@ -66,6 +72,11 @@ document.addEventListener('DOMContentLoaded', async () => {
     </div>
     <div class="lh-status" id="lh-status"></div>
     <div id="lh-groups"></div>
+    <div class="lh-left">
+      <h2>Leftovers</h2>
+      <p>Records the server still keeps about things that are gone. Clearing removes the records only: no file is touched, and nothing about a file or a show the library still has.</p>
+      <div id="lh-left"></div>
+    </div>
   `;
   if (window.krevonCommon && window.krevonCommon.createPageLayout) {
     document.body.innerHTML = await window.krevonCommon.createPageLayout('Library Health', content);
@@ -74,6 +85,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   }
   document.getElementById('lh-run').addEventListener('click', runNow);
   refresh();
+  leftovers();
 });
 
 let _poll = null;
@@ -144,7 +156,47 @@ function render(r) {
   }).join('');
 }
 
+// Leftovers (krevon/tidy_up.py): each kind with how many records would go
+// and which; Clear asks first, and clears only what was shown.
+async function leftovers(note) {
+  const box = document.getElementById('lh-left');
+  if (!box.innerHTML) box.innerHTML = `<div class="lh-empty">Looking…</div>`;
+  let r;
+  try { r = await window.krevonApi.get('library-health/leftovers'); }
+  catch (e) { box.innerHTML = `<div class="lh-empty">Couldn't look: ${esc(errText(e))}</div>`; return; }
+  const kinds = r.kinds || [];
+  const total = kinds.reduce((n, k) => n + k.count, 0);
+  const held = kinds.flatMap(k => k.held || []);
+  const said = note ? `<div class="lh-about" style="padding-left:0">${esc(note)}</div>` : '';
+  const heldNote = held.length
+    ? `<div class="lh-about" style="padding-left:0">Left alone, because more than half looked gone (a drive that is not connected?): ${esc(held.join(', '))}.</div>` : '';
+  if (!total) { box.innerHTML = said + `<div class="lh-empty">Nothing left over.</div>` + heldNote; return; }
+  box.innerHTML = said + kinds.filter(k => k.count).map(k => `
+    <details class="lh-group info">
+      <summary><span class="n">${k.count}</span><span class="grow">${esc(k.title)}</span>
+        <button class="pure-button" type="button" data-clear="${esc(k.key)}" data-count="${k.count}" data-title="${esc(k.title)}">Clear</button></summary>
+      <div class="lh-about">${esc(k.about)}${(k.parts || []).length
+        ? ' ' + esc(k.parts.map(p => `${p.count} ${p.what}`).join(', ')) + '.' : ''}</div>
+      <ul class="lh-items">${(k.sample || []).map(x => `<li><span class="d">${esc(x)}</span></li>`).join('')}
+        ${k.sample && k.count > k.sample.length && !(k.parts || []).length ? `<li><span class="since">and ${k.count - k.sample.length} more</span></li>` : ''}</ul>
+    </details>`).join('') + heldNote;
+}
+
 document.addEventListener('click', async ev => {
+  const c = ev.target.closest('button[data-clear]');
+  if (c) {
+    ev.preventDefault();
+    const n = Number(c.dataset.count);
+    if (!confirm(`Clear ${n} record${n === 1 ? '' : 's'}?\n\n${c.dataset.title}. Only the records go; no file is touched. This can't be undone.`)) return;
+    c.disabled = true; c.textContent = 'Clearing…';
+    let note = '';
+    try {
+      const done = await window.krevonApi.post(`library-health/leftovers/${c.dataset.clear}/clear`, { expect: n });
+      note = `Cleared ${done.removed} record${done.removed === 1 ? '' : 's'}.`;
+    } catch (e) { note = errText(e); }
+    leftovers(note);
+    return;
+  }
   const b = ev.target.closest('button[data-id]');
   if (!b) return;
   b.disabled = true;

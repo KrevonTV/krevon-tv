@@ -55,9 +55,12 @@ def box_px(w: int, h: int) -> tuple:
     return bx, by, bw, bh
 
 
-def vf_for(png_path: str, w: int, h: int, fps: int) -> str:
+def vf_for(png_path: str, w: int, h: int, fps: int,
+           end: Optional[float] = None) -> str:
     """The credits item's mpv video filter: the broadcaster's normalising
-    chain, with the picture fitted into the box and the promo on top."""
+    chain, with the picture fitted into the box and the promo on top;
+    `end` is the item's end (frame_timing holds the last picture to it)."""
+    from krevon.livetv_broadcaster import frame_timing
     bx, by, bw, bh = box_px(w, h)
     png = png_path.replace("\\", "/").replace(":", "\\:").replace(",", "\\,")
     return (
@@ -69,7 +72,7 @@ def vf_for(png_path: str, w: int, h: int, fps: int) -> str:
         f"pad={w}:{h}:{bx}:{by}:black[sq_v];"
         f"movie={png},format=rgba[sq_p];"
         "[sq_v][sq_p]overlay=0:0:eof_action=repeat:format=auto,"
-        f"fps={fps},"
+        f"{frame_timing(fps, end)},"
         "format=yuv420p,"
         "setparams=range=tv:colorspace=bt709:color_primaries=bt709:color_trc=bt709"
         "]"

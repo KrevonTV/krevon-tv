@@ -76,6 +76,7 @@ def swap_in_transcoded(
     converted_realpath: str,
     timing_kept: bool = False,
     keep_original: bool = False,
+    original_to_trash: bool = False,
 ) -> Dict[str, Any]:
     """Atomic swap. ``timing_kept``: the new file has the old one's
     timestamps (a copy into a new container, no re-encode), so chapter
@@ -87,6 +88,15 @@ def swap_in_transcoded(
     (krevon/transcode_kept.py) instead of going to the quarantine now, so
     a TV playing it, or holding an older copy of the schedule, still
     finds it.
+
+    ``original_to_trash`` (the subtitle clean-up, 2026-12-08): the
+    original goes to media/.Trash (the server empties it after 30 days, trash_sweep)
+    rather than the conversions' quarantine (swept after 30 days).
+
+    A new file of the same name as the original (MKV to MKV): the
+    original is moved aside in its folder first, then the new file takes
+    the name, then the original goes on to the quarantine (or .Trash).
+    Before 2026-12-08 such a swap was refused (the name was taken).
 
     Order of operations (revised 2026-05-14 evening after a
     correctness review flagged the post-commit FS-move window as
@@ -117,7 +127,7 @@ def swap_in_transcoded(
         raise SwapTargetMissing(f"converted not on disk: {converted_realpath}")
 
     final_realpath = _compute_final_realpath(source_realpath, converted_realpath)
-    if final_realpath != converted_realpath and os.path.exists(final_realpath):
+    if final_realpath not in (converted_realpath, source_realpath) and os.path.exists(final_realpath):
         raise SwapTargetConflict(
             f"final destination already exists, refusing to overwrite: {final_realpath}"
         )
@@ -151,6 +161,8 @@ def swap_in_transcoded(
         "tables_updated": {},
     }
     fs_renamed = False
+    same_name = final_realpath == source_realpath
+    held_original: Optional[str] = None
     with connect_db(db_path) as conn:
         conn.row_factory = sqlite3.Row
         cur = conn.cursor()
@@ -214,8 +226,23 @@ def swap_in_transcoded(
             # error. If it succeeds and the commit then fails (rare
             # but possible — disk full / IO error mid-COMMIT), we
             # attempt to rollback the FS rename below.
+            if same_name:
+                held_original = _aside_path(source_realpath)
+                os.rename(source_realpath, held_original)
             if final_realpath != converted_realpath:
-                os.rename(converted_realpath, final_realpath)
+                if final_realpath == source_realpath:
+                    # Same name: the original was just moved aside.
+                    os.rename(converted_realpath, final_realpath)
+                else:
+                    # Never over a file that arrived at that name since
+                    # the check above (a download, a copy over the
+                    # network): the swap rolls back and both files stay
+                    # (review 2026-12-09).
+                    from krevon.safe_place import move_no_clobber
+                    if not move_no_clobber(converted_realpath, final_realpath):
+                        raise SwapTargetConflict(
+                            f"final destination appeared during the swap, refusing "
+                            f"to overwrite: {final_realpath}")
                 fs_renamed = True
                 summary["renamed_converted_to_final"] = True
 
@@ -236,15 +263,29 @@ def swap_in_transcoded(
                         "swap rollback could NOT restore %s → %s after commit failure: %s",
                         final_realpath, converted_realpath, e,
                     )
+            if held_original and not os.path.exists(source_realpath):
+                try:
+                    os.rename(held_original, source_realpath)
+                except OSError as e:
+                    _log.error("swap rollback could NOT put the original back %s → %s: %s",
+                               held_original, source_realpath, e)
             raise
+
+    # The original as it now sits (moved aside when the new file took
+    # its name).
+    original_now = held_original or source_realpath
 
     # ----- Quarantine move (post-commit, recoverable) ------------------
     # DB now points at final_realpath, which contains the new file.
     # Moving the original to quarantine is best-effort — if it fails,
     # the swap is still correct on disk + in DB; the original just sits
     # as an orphan at source_realpath until the operator cleans it up.
-    quarantine_dest = _quarantine_path(source_realpath, media_root)
-    if keep_original:
+    if original_to_trash:
+        from krevon.library_retire import trash_path
+        quarantine_dest = trash_path(source_realpath)
+    else:
+        quarantine_dest = _quarantine_path(source_realpath, media_root)
+    if keep_original and not same_name:
         from krevon import transcode_kept
         summary["original_kept_until"] = transcode_kept.keep(source_realpath, quarantine_dest)
         _log.info("swap done: dbid=%s %s -> %s (original kept until %s)",
@@ -252,13 +293,13 @@ def swap_in_transcoded(
         return summary
     try:
         os.makedirs(os.path.dirname(quarantine_dest), exist_ok=True)
-        shutil.move(source_realpath, quarantine_dest)
+        shutil.move(original_now, quarantine_dest)
         summary["quarantined_to"] = quarantine_dest
     except (OSError, shutil.Error) as e:
         _log.warning(
             "swap quarantine move failed (DB + new file are correct; "
             "original left at %s as orphan): %s",
-            source_realpath, e,
+            original_now, e,
         )
         summary["quarantine_error"] = str(e)
 
@@ -273,6 +314,18 @@ def swap_in_transcoded(
 # ---------------------------------------------------------------------------
 # Internals
 # ---------------------------------------------------------------------------
+
+
+def _aside_path(realpath: str) -> str:
+    """Where the original waits while a new file of its name moves in:
+    its folder, a name the library scan skips ("." first)."""
+    d, base = os.path.split(realpath)
+    dest = os.path.join(d, f".{base}.original")
+    n = 2
+    while os.path.exists(dest):
+        dest = os.path.join(d, f".{base}.original{n}")
+        n += 1
+    return dest
 
 
 def _detect_media_root(any_path: str) -> str:
@@ -307,10 +360,18 @@ def _compute_final_realpath(source_realpath: str, converted_realpath: str) -> st
 
 
 def _quarantine_path(source_realpath: str, media_root: str) -> str:
+    """<media>/.transcode_quarantine/<today>/<name>, never one already
+    there: "<name> (2)" and so on (review 2026-12-09: two originals of the
+    same name swapped the same day, "S01E01.mkv" or "intro.mp4" from two
+    folders, shared one path and the second overwrote the first)."""
     today = datetime.date.today().isoformat()
-    return os.path.join(
-        media_root, ".transcode_quarantine", today, os.path.basename(source_realpath),
-    )
+    dest = os.path.join(media_root, ".transcode_quarantine", today, os.path.basename(source_realpath))
+    stem, ext = os.path.splitext(dest)
+    n = 2
+    while os.path.lexists(dest):
+        dest = f"{stem} ({n}){ext}"
+        n += 1
+    return dest
 
 
 def _schedule_now() -> str:
@@ -320,6 +381,29 @@ def _schedule_now() -> str:
     ended, so a file anywhere in today's schedule counted as on the air
     all day (2026-12-07)."""
     return datetime.datetime.now().isoformat(sep=" ")
+
+
+def _plan_patterns(*paths: str) -> list:
+    """LIKE patterns for paths as a block's plan_json holds them: as
+    written, and as json.dumps writes them (non-ASCII escaped, "é" ->
+    "\\u00e9"). Review 2026-12-09: only the raw form was tried, so a file
+    named with an accent or a curly quote never matched its blocks: the
+    swap didn't wait for it to go off the air and its future blocks kept
+    the old path (dead air once it was set aside). library_post_scan
+    already matched both."""
+    import json as _json
+    forms = []
+    for p in paths:
+        if not p:
+            continue
+        for f in (p, _json.dumps(p)[1:-1]):
+            if f not in forms:
+                forms.append(f)
+    return [f"%{f}%" for f in forms]
+
+
+def _like_any(patterns: list) -> str:
+    return "(" + " OR ".join(["plan_json LIKE ?"] * len(patterns)) + ")"
 
 
 def _find_currently_airing(db_path: str, source_realpath: str,
@@ -352,12 +436,13 @@ def _find_currently_airing_with_cursor(
     # Two LIKE prefilters (one for realpath, one for relative path) —
     # plan_json stores the relative form in practice but be defensive
     # about both.
+    pats = _plan_patterns(source_realpath, source_path_rel)
+    if not pats:
+        return None
     cur.execute(
         "SELECT station FROM liquid_blocks "
-        "WHERE start_time <= ? AND end_time > ? "
-        "  AND (plan_json LIKE ? OR plan_json LIKE ?) "
-        "LIMIT 1",
-        (now_iso, now_iso, f"%{source_realpath}%", f"%{source_path_rel}%"),
+        "WHERE start_time <= ? AND end_time > ? AND " + _like_any(pats) + " LIMIT 1",
+        (now_iso, now_iso, *pats),
     )
     row = cur.fetchone()
     return row[0] if row else None
@@ -372,10 +457,11 @@ def on_the_air_until(source_realpath: str, db_path: Optional[str] = None):
     rel = _relative_to_media_root(source_realpath, media_root)
     now_iso = _schedule_now()
     with connect_db(db_path) as conn:
+        pats = _plan_patterns(source_realpath, rel)
         row = conn.execute(
             "SELECT station, MAX(end_time) FROM liquid_blocks "
-            "WHERE start_time <= ? AND end_time > ? AND (plan_json LIKE ? OR plan_json LIKE ?)",
-            (now_iso, now_iso, f"%{source_realpath}%", f"%{rel}%")).fetchone()
+            "WHERE start_time <= ? AND end_time > ? AND " + _like_any(pats),
+            (now_iso, now_iso, *pats)).fetchone()
     return (row[0], row[1]) if row and row[1] else None
 
 
@@ -386,6 +472,34 @@ def _lookup_library_id(cur, source_realpath: str) -> Optional[int]:
     )
     row = cur.fetchone()
     return row["id"] if row else None
+
+
+def settle_same_name(source_realpath: str, timing_kept: bool, db_path: Optional[str] = None) -> bool:
+    """A same-name swap whose files were moved but whose transaction may
+    not have committed (the server stopped in between): what the
+    transaction does for a same-name swap, done again — the row's file
+    details refreshed and, for a re-encode, the timestamp-derived records
+    dropped. Paths don't change in a same-name swap, so this is all of it
+    (review 2026-12-09: recovery marked such a job done with the old
+    file's details). True when the row was found."""
+    db_path = db_path or StationManager().server_conf.get("db_path")
+    try:
+        st = os.stat(source_realpath)
+    except OSError:
+        return False
+    media_root = _detect_media_root(source_realpath)
+    rel = _relative_to_media_root(source_realpath, media_root)
+    with connect_db(db_path) as conn:
+        conn.row_factory = sqlite3.Row
+        cur = conn.cursor()
+        dbid = _lookup_library_id(cur, source_realpath)
+        if dbid is None:
+            return False
+        _update_library_entries(cur, dbid, source_realpath, rel, int(st.st_size), float(st.st_mtime))
+        if not timing_kept:
+            _delete_metadata_keyed_by_path(cur, source_realpath, rel, timing_kept=False)
+        conn.commit()
+    return True
 
 
 def _update_library_entries(
@@ -477,15 +591,16 @@ def _rewrite_plan_json(
         rename_map[source_path_rel] = final_path_rel
     if source_realpath and final_realpath and source_realpath not in rename_map:
         rename_map[source_realpath] = final_realpath
+    # A same-name swap changes no path: nothing to rewrite (it scanned and
+    # rewrote every block of the file, under the write lock, for nothing;
+    # review 2026-12-09).
+    rename_map = {old: new for old, new in rename_map.items() if old != new}
     if not rename_map:
         return 0
 
     candidate_ids: set = set()
-    for old in rename_map.keys():
-        cur.execute(
-            "SELECT id FROM liquid_blocks WHERE plan_json LIKE ?",
-            (f"%{old}%",),
-        )
+    for pat in _plan_patterns(*rename_map.keys()):
+        cur.execute("SELECT id FROM liquid_blocks WHERE plan_json LIKE ?", (pat,))
         for (bid,) in cur.fetchall():
             candidate_ids.add(bid)
     if not candidate_ids:

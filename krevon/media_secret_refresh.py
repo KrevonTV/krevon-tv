@@ -95,6 +95,47 @@ def _persist(master_url: str, secret: str, path: str = DEFAULT_SECRET_PATH) -> N
         _log.warning("media_secret: failed to persist to %s: %s", path, e)
 
 
+def in_hand(server_conf: dict, secret_path: str = DEFAULT_SECRET_PATH) -> str:
+    """The library key this TV holds for its server, without asking for
+    one: the key in these settings, else the key on disk when this server
+    issued it (and then into the settings, for whoever reads them next).
+    "" when the TV holds none.
+
+    The player fetches the key at start into its own settings and then
+    starts the API process. Where that process begins as a copy of the
+    player (Linux) the key comes along. Where it begins fresh (Windows,
+    macOS) it reads the settings file, which never holds the key, so
+    everything in it that reads the settings alone went without: a Windows
+    TV was refused its server's list of people at every sync
+    (2026-12-13). The file on disk is what both processes share.
+    """
+    held = (server_conf.get("cached_media_secret") or "").strip()
+    if held:
+        return held
+    master_url = (server_conf.get("master_url") or "").strip()
+    if not master_url:
+        return ""
+    cached_url, cached_secret = _load_cached(secret_path)
+    if (not cached_secret or cached_url is None
+            or _normalize_master_url(cached_url) != _normalize_master_url(master_url)):
+        return ""        # none, or another server's: never sent to this one
+    server_conf["cached_media_secret"] = cached_secret
+    return cached_secret
+
+
+def for_a_request(server_conf: dict, secret_path: str = DEFAULT_SECRET_PATH) -> str:
+    """The key for a request this TV is about to make of its server: the
+    one in hand (in_hand), else a fresh one, asked for now. For a caller
+    that has just talked to the server and so knows it answers (the sync);
+    a fetch waits on the network."""
+    held = in_hand(server_conf, secret_path)
+    if held:
+        return held
+    if not (server_conf.get("master_url") or "").strip():
+        return ""
+    return (refresh_into_server_conf(server_conf, secret_path) or "").strip()
+
+
 # True when the last fetch was refused because this TV isn't paired yet
 # (an expected state while an admin approves it — not a fault to shout about).
 _last_fetch_unpaired = False

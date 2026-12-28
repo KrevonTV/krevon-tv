@@ -35,6 +35,11 @@
 #define AppName "Krevon Player"
 #define AppExe "KrevonPlayer.exe"
 #define RuleName "Krevon Player"
+; Away from home: the program that joins the owner's Tailscale network
+; (krevon/away_player.py). Devices there reach each other directly when
+; this rule lets their packets in; without it Windows asks on the TV.
+#define AwayExe "_internal\away\bin\krevon-away.exe"
+#define AwayRuleName "Krevon Player (away from home)"
 
 [Setup]
 ; The AppId identifies this app to Windows across versions. Never change it.
@@ -100,6 +105,8 @@ Name: "{autodesktop}\{#AppName}"; Filename: "{app}\{#AppExe}"; Tasks: desktopico
 ; The firewall rule: removed first, so a reinstall or update never doubles it.
 Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall delete rule name=""{#RuleName}"""; Flags: runhidden; StatusMsg: "Letting Krevon Player reach your network..."
 Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall add rule name=""{#RuleName}"" dir=in action=allow program=""{app}\{#AppExe}"" enable=yes profile=any remoteip=localsubnet"; Flags: runhidden
+Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall delete rule name=""{#AwayRuleName}"""; Flags: runhidden
+Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall add rule name=""{#AwayRuleName}"" dir=in action=allow program=""{app}\{#AwayExe}"" enable=yes profile=any protocol=UDP"; Flags: runhidden
 Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile -NonInteractive -ExecutionPolicy Bypass -File ""{app}\updater\register-tasks.ps1"" -App ""{app}"""; Flags: runhidden; StatusMsg: "Setting up updates..."
 Filename: "{app}\{#AppExe}"; Description: "Start Krevon Player"; Flags: nowait postinstall skipifsilent runasoriginaluser
 
@@ -110,6 +117,7 @@ Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: 
 
 [UninstallRun]
 Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall delete rule name=""{#RuleName}"""; Flags: runhidden; RunOnceId: "RemoveFirewallRule"
+Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall delete rule name=""{#AwayRuleName}"""; Flags: runhidden; RunOnceId: "RemoveAwayFirewallRule"
 Filename: "{sys}\schtasks.exe"; Parameters: "/Delete /TN ""Krevon Player Update"" /F"; Flags: runhidden; RunOnceId: "RemoveUpdateTask"
 Filename: "{sys}\schtasks.exe"; Parameters: "/Delete /TN ""Krevon Player Start"" /F"; Flags: runhidden; RunOnceId: "RemoveStartTask"
 Filename: "{sys}\schtasks.exe"; Parameters: "/Delete /TN ""Krevon Player Keep Running"" /F"; Flags: runhidden; RunOnceId: "RemoveKeepRunningTask"

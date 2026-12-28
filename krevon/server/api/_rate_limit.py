@@ -269,6 +269,39 @@ def via_tunnel(request) -> bool:
         return False
 
 
+def from_outside(request) -> bool:
+    """True when the request came from the internet: through a tunnel, at
+    the public address (Portal from anywhere) or at the Direct address.
+    All of those arrive from a program on this machine, so every caller
+    from outside shares one socket address, and a limit kept per address
+    is one limit for all of them: five PIN tries a minute, a four-digit
+    PIN in a day and a half. A PIN's check gives callers from outside a
+    shared hourly budget as well (`outside_pin_budget`); a TV in the house
+    never touches it, so nobody outside can lock the couch out. The marks
+    are the ones those doors put on a request (krevon/public_portal.py,
+    krevon/direct_door.py): one sent from anywhere else only limits its
+    sender."""
+    if via_tunnel(request):
+        return True
+    try:
+        from krevon import direct_door, public_portal
+        return (public_portal.is_public(request.headers)
+                or direct_door.is_direct(request.headers))
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def outside_pin_budget(name: str) -> "AttemptLimiter":
+    """The shared budget of wrong PINs for callers from outside (see
+    `from_outside`): ten in an hour, for all of them together, kept under
+    the one key OUTSIDE."""
+    return AttemptLimiter(max_failures=10, window_seconds=3600,
+                          lockout_seconds=3600, name=name)
+
+
+OUTSIDE = "outside"
+
+
 def client_ip(request) -> str:
     """Best-effort client-IP extraction shared by the handlers.
 

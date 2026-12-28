@@ -23,6 +23,7 @@ clean-room ``chapter_detector.detect_chapters`` pass.
 
 from __future__ import annotations
 
+import json
 import logging
 import os
 import sqlite3
@@ -41,6 +42,70 @@ _log = logging.getLogger("CHAPTER_WORKER")
 # Categories we run derivation on. Bumps/commercials are too short to
 # need internal break points; music/games aren't video shows.
 TARGET_CATEGORIES = ("shows", "movies")
+
+# The catch-up (2026-12-08). Detection used to get one try per file: the
+# hourly pass took only the files its own scan had added, Incoming the
+# files it filed. A file that missed it never got another: one whose
+# detection a server restart cut off, one a conversion re-encoded (its
+# chapters are dropped to be found again on the new file), one added
+# while another pass was busy. 129 files on a real library. So every
+# library pass also takes a few files that still have none, whatever
+# their age (CATCH_UP_PER_PASS, main_config chapter_detection
+# .catch_up_per_pass), newest first. A file tried MAX_TRIES times
+# without a result is set aside and tried again a week later (the
+# Detect Chapters button still takes it at once).
+CATCH_UP_PER_PASS = 4
+MAX_TRIES = 3
+SET_ASIDE_DAYS = 7
+_TRIES_PATH = os.path.join("runtime", "chapter_tries.json")
+_tries_lock = threading.Lock()
+
+
+def _tries_load() -> Dict[str, Dict]:
+    try:
+        with open(_TRIES_PATH, encoding="utf-8") as f:
+            data = json.load(f)
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _tries_save(data: Dict[str, Dict]) -> None:
+    try:
+        os.makedirs(os.path.dirname(_TRIES_PATH), exist_ok=True)
+        tmp = _TRIES_PATH + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(data, f)
+        os.replace(tmp, _TRIES_PATH)
+    except OSError as e:
+        _log.info("chapter tries not saved: %s", e)
+
+
+def _try_started(path: str) -> None:
+    """Count a try before it runs: a try a restart cuts off counts too."""
+    with _tries_lock:
+        data = _tries_load()
+        rec = data.get(path) or {}
+        data[path] = {"n": int(rec.get("n", 0)) + 1, "last": time.time()}
+        _tries_save(data)
+
+
+def _try_finished(path: str) -> None:
+    """The file has its record now: forget its tries."""
+    with _tries_lock:
+        data = _tries_load()
+        if data.pop(path, None) is not None:
+            _tries_save(data)
+
+
+def set_aside() -> List[str]:
+    """Files tried MAX_TRIES times without a result in the last
+    SET_ASIDE_DAYS: the catch-up leaves them alone until then."""
+    cutoff = time.time() - SET_ASIDE_DAYS * 86400
+    with _tries_lock:
+        data = _tries_load()
+    return [p for p, r in data.items()
+            if int(r.get("n", 0)) >= MAX_TRIES and float(r.get("last", 0)) > cutoff]
 
 
 def _ensure_schema() -> None:
@@ -64,6 +129,26 @@ def _ensure_schema() -> None:
 # ---------------------------------------------------------------------------
 
 
+# Files being detected right now, by a pass or by derive_soon: neither
+# takes one the other has (review 2026-12-09: two ffmpegs on one file,
+# racing writes, and its tries counted twice).
+_in_flight: set = set()
+_in_flight_lock = threading.Lock()
+
+
+def _claim(path: str) -> bool:
+    with _in_flight_lock:
+        if path in _in_flight:
+            return False
+        _in_flight.add(path)
+        return True
+
+
+def _release(path: str) -> None:
+    with _in_flight_lock:
+        _in_flight.discard(path)
+
+
 def run_pass(
     force: bool = False,
     trigger: str = "auto",
@@ -71,6 +156,8 @@ def run_pass(
     only_added_since: Optional[str] = None,
     _state_already_started: bool = False,
     stop_at: Optional[float] = None,
+    limit: Optional[int] = None,
+    leave_set_aside: bool = False,
 ) -> Dict[str, int]:
     """Enumerate target files and derive chapters for those needing it.
 
@@ -93,6 +180,10 @@ def run_pass(
     passed — the end of the night window when chapter detection is set
     to run overnight only (krevon/overnight.py). The files left over are
     picked up the next night.
+
+    ``limit``: at most this many files, newest first (the catch-up).
+    ``leave_set_aside``: skip the files tried MAX_TRIES times lately
+    (the automatic passes; the button takes them).
     """
     _ensure_schema()
     candidates = _enumerate_candidates(
@@ -100,6 +191,11 @@ def run_pass(
         categories=categories,
         only_added_since=only_added_since,
     )
+    if leave_set_aside:
+        aside = set(set_aside())
+        candidates = [c for c in candidates if c[0] not in aside]
+    if limit is not None:
+        candidates = candidates[:max(0, int(limit))]
     progress = chapter_progress.get()
 
     if _state_already_started:
@@ -132,9 +228,14 @@ def run_pass(
                           "window after %d files; the rest waits for the "
                           "next night", summary["processed"])
                 break
+            if not _claim(path):
+                continue            # derive_soon has it
             progress.file_started(path)
+            _try_started(path)
             try:
                 result = _process_one(path, duration, force=force)
+                if result == "skipped" or _read_record(path) is not None:
+                    _try_finished(path)
                 summary["processed"] += 1
                 if result == "intrinsic":
                     summary["intrinsic"] += 1
@@ -149,6 +250,8 @@ def run_pass(
                 summary["errors"] += 1
                 _log.exception("Chapter detection failed for %s: %s", path, e)
                 progress.file_errored(path, repr(e))
+            finally:
+                _release(path)
         if cancelled:
             summary["cancelled"] = True
         progress.finish_pass(summary=summary)
@@ -166,6 +269,8 @@ def run_pass_async(
     categories: Optional[List[str]] = None,
     only_added_since: Optional[str] = None,
     stop_at: Optional[float] = None,
+    limit: Optional[int] = None,
+    leave_set_aside: bool = False,
 ) -> bool:
     """Fire-and-forget thread wrapper around ``run_pass``.
 
@@ -196,6 +301,8 @@ def run_pass_async(
             "only_added_since": only_added_since,
             "_state_already_started": True,
             "stop_at": stop_at,
+            "limit": limit,
+            "leave_set_aside": leave_set_aside,
         },
         name="chapter-derive-{}".format(trigger),
         daemon=True,
@@ -239,6 +346,92 @@ def derive_one(
     return derived
 
 
+def derive_soon(realpath: str) -> bool:
+    """Chapters for one show or movie file, in the background (a file a
+    conversion has just re-encoded). False when the file isn't one
+    (bumps, music: no chapters) or already has its record."""
+    db_path = StationManager().server_conf["db_path"]
+    conn = connect_db(db_path)
+    try:
+        row = conn.execute("SELECT category FROM library_entries WHERE realpath = ?",
+                           (realpath,)).fetchone()
+    finally:
+        conn.close()
+    if not row or row[0] not in TARGET_CATEGORIES:
+        return False
+    _ensure_schema()
+    if _read_record(realpath) is not None:
+        return False
+
+    if not _claim(realpath):
+        return False                # a pass is on it now
+
+    def _go():
+        try:
+            _try_started(realpath)
+            try:
+                derive_one(realpath)
+            except Exception as e:  # noqa: BLE001 — the catch-up tries again
+                _log.info("chapters for %s not found yet: %s", realpath, e)
+                return
+            if _read_record(realpath) is not None:
+                _try_finished(realpath)
+        finally:
+            _release(realpath)
+
+    threading.Thread(target=_go, name="chapter-derive-one", daemon=True).start()
+    return True
+
+
+#: Break points edited by hand (the Library's edit window): the places
+#: the operator left a file to break at, kept through every later
+#: detection pass. Its breaks are chosen from them and no others, and
+#: none of them is moved or turned down (liquid_blocks.make_plan).
+MANUAL_SOURCE = "manual"
+#: The most breaks one file takes by hand, and how close to the file's
+#: ends or to each other they may be (a typing slip, not a rule of taste).
+MANUAL_MAX_BREAKS = 30
+MANUAL_MIN_GAP_S = 5.0
+
+
+def manual_segments(breaks: List[float], duration: float) -> List[Dict]:
+    """The file as segments cut at `breaks` (seconds), each flagged
+    manual. No breaks: one segment, the show plays through. Raises
+    ValueError for a list that cannot be used, saying why."""
+    try:
+        times = sorted(float(t) for t in breaks)
+    except (TypeError, ValueError):
+        raise ValueError("Each break is a time in seconds.")
+    if len(times) > MANUAL_MAX_BREAKS:
+        raise ValueError(f"At most {MANUAL_MAX_BREAKS} breaks in one file.")
+    bounds = [0.0] + times + [float(duration)]
+    for a, b in zip(bounds, bounds[1:]):
+        if b - a < MANUAL_MIN_GAP_S:
+            if a == 0.0 and b == times[0]:
+                raise ValueError("A break needs at least "
+                                 f"{int(MANUAL_MIN_GAP_S)} seconds of the programme before it.")
+            if b == float(duration):
+                raise ValueError("A break needs at least "
+                                 f"{int(MANUAL_MIN_GAP_S)} seconds of the programme after it "
+                                 "(this one is at or past the end).")
+            raise ValueError("Two breaks are less than "
+                             f"{int(MANUAL_MIN_GAP_S)} seconds apart.")
+    return [{"chapter_start": a, "chapter_end": b, "segment_duration": b - a,
+             "boundary_confidence": 1.0, "manual": True}
+            for a, b in zip(bounds, bounds[1:])]
+
+
+def set_manual(realpath: str, breaks: List[float]) -> Optional[Dict]:
+    """Store hand-set break points for one file. None when its length is
+    not known (never scanned); ValueError for a list that cannot be used."""
+    _ensure_schema()
+    duration = _lookup_duration(realpath)
+    if duration is None:
+        return None
+    _store(realpath, manual_segments(breaks, duration), source=MANUAL_SOURCE)
+    return _read_record(realpath)
+
+
 def reset_to_intrinsic(realpath: str) -> Optional[Dict]:
     """Re-probe intrinsic chapters and overwrite whatever's cached.
 
@@ -278,7 +471,7 @@ def _process_one(path: str, duration: float, *, force: bool) -> str:
     if existing is not None and force:
         # Force pass: only redo derived rows. Intrinsic + override
         # are sacred (operator-trusted).
-        if existing["source"] in ("intrinsic", "manual_override"):
+        if existing["source"] in ("intrinsic", "manual_override", MANUAL_SOURCE):
             return "skipped"
 
     # First, intrinsic probe (cheap — ffprobe is fast)
@@ -318,10 +511,15 @@ def _derive_and_store(path: str, duration: float, *, source: str) -> Optional[Di
         _log.exception("Derivation failed on %s: %s", path, e)
         return None
 
-    # detect_chapters may return None (hard error) or [] (ran cleanly,
-    # no usable break points). Persist [] so we don't keep re-trying.
-    points = derived if derived is not None else []
-    _store(path, points, source=source)
+    # detect_chapters returns [] when it ran and found no break points
+    # (kept, so the file isn't tried again) and None when it failed (a
+    # timeout, ffmpeg missing): nothing is kept then, and the tries and
+    # the week's rest decide when it is tried again. A failure was kept
+    # as "no chapters" for good (review 2026-12-09).
+    if derived is None:
+        _log.info("chapters for %s not found this time (detection failed); tried again later", path)
+        return None
+    _store(path, derived, source=source)
     return _read_record(path)
 
 
@@ -425,6 +623,7 @@ def _enumerate_candidates(
           LEFT JOIN chapter_points cp ON cp.path = le.realpath
          WHERE le.category IN ({cats})
            AND {extras}
+         ORDER BY le.created_at DESC
     """.format(
         cats=cats_placeholders,
         extras=" AND ".join(where_extras),
@@ -487,7 +686,8 @@ def _stats_inner() -> Dict[str, int]:
             """.format(cats=",".join("?" * len(TARGET_CATEGORIES))),
             TARGET_CATEGORIES,
         )
-        by_source = {"intrinsic": 0, "derived": 0, "manual_override": 0, "empty": 0}
+        by_source = {"intrinsic": 0, "derived": 0, "manual_override": 0,
+                     MANUAL_SOURCE: 0, "empty": 0}
         # We can't easily group_by "empty?" + source via SQLite without
         # JSON extension, so we hand-classify in Python instead. Re-query
         # with a simpler grouping.
@@ -521,6 +721,8 @@ def _stats_inner() -> Dict[str, int]:
         "intrinsic": by_source.get("intrinsic", 0),
         "derived": by_source.get("derived", 0),
         "manual_override": by_source.get("manual_override", 0),
+        "manual": by_source.get(MANUAL_SOURCE, 0),
         "empty": by_source.get("empty", 0),
         "unscanned": max(0, total_targets - scanned),
+        "set_aside": len(set_aside()),
     }

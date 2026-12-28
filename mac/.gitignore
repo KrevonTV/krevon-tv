@@ -74,3 +74,7 @@ TV/TVSHOWS_SPEC.md
 TV/PPV_SPEC.md
 TV/MUSIC_SPEC.md
 TV/STUDIO_SPEC.md
+
+# Away from home inside the apps: built by tools/build-away.sh (the header is kept)
+Vendor/Away/*/libkrevonaway.a
+Vendor/Away/.built-from

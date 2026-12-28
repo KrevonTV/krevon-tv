@@ -90,6 +90,8 @@ class Decision(BaseModel):
     season: Optional[int] = None
     episode: Optional[int] = None
     last_episode: Optional[int] = None
+    part: Optional[int] = None
+    title: Optional[str] = None
 
 
 @router.post("/{item_id}/decide", dependencies=[Depends(require_admin)])
@@ -98,7 +100,8 @@ def decide_item(item_id: int, body: Decision, request: Request):
     try:
         item = incoming_apply.decide(item_id, body.choice, user=_user(request),
                                      season=body.season, episode=body.episode,
-                                     last_episode=body.last_episode)
+                                     last_episode=body.last_episode,
+                                     part=body.part, title=body.title)
     except incoming_apply.DecisionError as e:
         raise HTTPException(status_code=400, detail=str(e))
     _file_soon()

@@ -449,6 +449,46 @@ def _is_metadata_name(name: str) -> bool:
     return name in _METADATA_NAMES
 
 
+@router.get("/weather-search")
+def weather_search(q: str = "", count: int = 6):
+    """Places by name for the wizard's weather step ("Where are you?"),
+    while the server is being set up: nobody is signed in yet, and the
+    Features page's own search asks for a sign-in. The same list, by the
+    same lookup (krevon/server/api/weather.search_places)."""
+    if not setup_state.is_setup_required():
+        raise HTTPException(status_code=409, detail="setup already complete")
+    q = (q or "").strip()[:80]
+    if len(q) < 2:
+        return {"ok": True, "results": []}
+    from krevon.server.api import weather
+    try:
+        return {"ok": True, "results": weather.search_places(q, max(1, min(10, int(count))))}
+    except Exception as e:  # noqa: BLE001 (no internet yet, or the lookup is down: the step can be skipped)
+        _log.info("setup weather search failed: %s", type(e).__name__)
+        raise HTTPException(status_code=502, detail=(
+            "Couldn't look places up just now. You can skip this and set it later "
+            "under Server, Features."))
+
+
+def _weather_place(raw) -> Optional[dict]:
+    """The wizard's chosen place as main_config's weather block, or None
+    when none was chosen. 400 when it isn't a place."""
+    if raw in (None, "", {}):
+        return None
+    try:
+        lat, lon = float(raw["latitude"]), float(raw["longitude"])
+        label = str(raw.get("label") or "").strip()[:120]
+    except (KeyError, TypeError, ValueError):
+        raise HTTPException(status_code=400, detail="weather: pick a place from the list, or skip the step.")
+    if not (-90 <= lat <= 90 and -180 <= lon <= 180) or not label:
+        raise HTTPException(status_code=400, detail="weather: pick a place from the list, or skip the step.")
+    place = {"latitude": lat, "longitude": lon, "label": label}
+    cc = str(raw.get("country_code") or "").strip().upper()
+    if len(cc) == 2 and cc.isalpha():
+        place["country_code"] = cc          # the units follow the country
+    return place
+
+
 @router.get("/token")
 def get_setup_token(request: Request):
     """Return the live setup token. Localhost-only so a remote
@@ -547,13 +587,53 @@ async def save_setup(request: Request):
         raise HTTPException(status_code=400, detail=f"unknown mode {mode!r}; expected 'master' or 'player'")
 
     if mode == "master":
-        return _save_master(payload)
+        out = _save_master(payload)
+        # The person who just made the admin account is that admin: they
+        # are signed in from here (the wizard goes on to watch the library
+        # being indexed, and a new server answers only people and devices
+        # it knows; "Open the portal" then opens it, with nothing to type
+        # again). The session is on disk, so it outlives the restart.
+        session = out.pop("_session", None)
+        if session:
+            from fastapi.responses import JSONResponse
+            from krevon.server.api.auth import _set_session_cookie
+            resp = JSONResponse(out)
+            _set_session_cookie(resp, session, request)
+            return resp
+        return out
     return _save_player(payload)
 
 
 # ---------------------------------------------------------------------
 # Player-mode save (existing flow)
 # ---------------------------------------------------------------------
+
+@router.post("/invite")
+async def setup_invite(request: Request):
+    """A TV being set up away from its server's home network: the person
+    at the set-up page pastes the invite the server's owner sent
+    (krevon/away_invite.py). The TV joins the owner's network with it and
+    is paired; its server is then the door on this TV, and the rest of the
+    set-up carries on with that as the server's address. Only while this
+    TV is not set up, and with the code on its screen (the set-up token)."""
+    if not setup_state.is_setup_required():
+        raise HTTPException(status_code=409, detail="This TV is set up already.")
+    if install_kind.is_server_app():
+        raise HTTPException(status_code=400, detail="An invite is for a TV, not for a server.")
+    _require_setup_token(request)
+    try:
+        payload = await request.json()
+    except Exception:
+        raise HTTPException(status_code=400, detail="invalid JSON body")
+    import asyncio
+    from krevon import away_invite, away_player
+    try:
+        out = await asyncio.to_thread(away_player.use_invite, str((payload or {}).get("code") or ""),
+                                      str((payload or {}).get("name") or ""))
+    except away_invite.Problem as e:
+        raise HTTPException(status_code=getattr(e, "status", 400), detail=str(e))
+    return {"ok": True, **out}
+
 
 def _save_player(payload: dict) -> dict:
     """Write a player-shape main_config.json + schedule a Qt-aware
@@ -697,13 +777,25 @@ def _save_master(payload: dict) -> dict:
         else:
             new_keys["adult_pin"] = adult_pin
 
+    # Where the Weather channel is for (the wizard's "Where are you?"
+    # step, optional): without it the channel shows a built-in place until
+    # someone finds the Features page.
+    place = _weather_place(payload.get("weather"))
+    if place:
+        new_keys["weather"] = place
+
+    session = None
     if need_admin:
         from krevon import auth as kauth
         try:
-            kauth.create_user(admin_username, admin_password, role="admin",
-                              capabilities=[])
+            made = kauth.create_user(admin_username, admin_password, role="admin",
+                                     capabilities=[])
         except ValueError as e:
             raise HTTPException(status_code=400, detail=f"Admin account: {e}")
+        try:
+            session = kauth.create_session(made.id)
+        except Exception as e:  # noqa: BLE001 (they can still sign in by hand)
+            _log.info("setup/save: the new admin was not signed in (%s)", type(e).__name__)
 
     # A small server (a NAS, few cores, little memory, no hardware
     # encoder) starts with its heavy background work limited — here,
@@ -733,7 +825,10 @@ def _save_master(payload: dict) -> dict:
             _log.warning("setup/save: IGDB credentials persist failed (non-fatal): %s", e)
 
     _docker_restart()
-    return {"ok": True, "restart": True, "role": "master", "config_path": setup_state.CONFIG_PATH}
+    out = {"ok": True, "restart": True, "role": "master", "config_path": setup_state.CONFIG_PATH}
+    if session:
+        out["_session"] = session
+    return out
 
 
 def _light_profile_keys(new_keys: dict) -> dict:

@@ -132,6 +132,18 @@ if [ "$DEV" = 0 ]; then
         echo "ERROR: no tesseract in $TESSERACT_DIR: run build-tesseract.sh (or set TESSERACT_DIR)" >&2; exit 1; }
     echo "==> [app] tesseract ($TESSERACT_DIR)"
     ditto "$TESSERACT_DIR" "$APP/Contents/Resources/tools"
+    # Away from home (krevon/away_net.py): the program that puts the server
+    # on its owner's Tailscale network, built from the server code's away/
+    # (a plain Go program; needs Go on this Mac) for this architecture, on
+    # the server's PATH beside ffmpeg; and beside it the copies the server
+    # hands its Linux TVs (away-tv/linux-amd64, away-tv/linux-arm64).
+    echo "==> [app] Away from home (krevon-away)"
+    command -v go > /dev/null || { echo "ERROR: Go is not on the PATH (krevon-away is built with it)" >&2; exit 1; }
+    GOARCH_AWAY=arm64; [ "$ARCH" = x86_64 ] && GOARCH_AWAY=amd64
+    GOOS=darwin GOARCH="$GOARCH_AWAY" sh "$CODE/away/build.sh" "$APP/Contents/Resources/tools/bin/krevon-away" > /dev/null
+    sh "$CODE/away/build.sh" tvs "$APP/Contents/Resources/tools/bin/away-tv" > /dev/null
+    [ -x "$APP/Contents/Resources/tools/bin/krevon-away" ] && [ -f "$APP/Contents/Resources/tools/bin/away-tv/linux-arm64/krevon-away" ] || {
+        echo "ERROR: krevon-away was not built" >&2; exit 1; }
 fi
 
 if [ "$DEV" = 0 ]; then

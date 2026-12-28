@@ -28,6 +28,7 @@ const ALL_STEPS = {
     admin:        { title: 'Admin Account' },
     library:      { title: 'Media Library' },
     clock:        { title: 'Server Clock' },
+    weather:      { title: 'Weather' },
     'tmdb':       { title: 'TMDB Key' },
     'igdb':       { title: 'IGDB' },
     'adult-pin':  { title: 'Adult PIN' },
@@ -39,7 +40,7 @@ const PLAYER_FLOW = ['welcome', 'mode', 'server-url', 'identity', 'options', 're
 // adult-pin is conditionally inserted by currentFlow() below — only
 // when the operator mapped a library_roots.adult path. The TMDB +
 // IGDB steps are always present (skippable in-step).
-const MASTER_BASE_FLOW = ['welcome', 'mode', 'master-identity', 'admin', 'library', 'clock', 'tmdb', 'igdb', 'review'];
+const MASTER_BASE_FLOW = ['welcome', 'mode', 'master-identity', 'admin', 'library', 'clock', 'weather', 'tmdb', 'igdb', 'review'];
 const PRE_MODE_FLOW = ['welcome', 'mode'];  // when state.mode is unset
 
 // One possible role (a Windows or Mac player): no "What is this box?"
@@ -96,6 +97,11 @@ const state = {
     libraryRoots: {},            // {category: subdir-path or ''}
     serverClock: null,           // from /status: {zone, utc_offset_minutes}
     tmdbKey: '',                 // optional; blank → skip persistence
+    // The Weather channel's place (optional): {label, latitude, longitude,
+    // country_code} picked from the wizard's search, or null to skip.
+    weather: null,
+    weatherQuery: '',
+    weatherResults: null,        // the last search's places (null: none made)
     igdbClientId: '',            // optional pair; both required to save
     igdbClientSecret: '',
     adultPin: '',                // 4-digit; only persisted if adult mapped
@@ -333,6 +339,37 @@ async function validateStep(id) {
     }
     if (id === 'server-url') {
         const input = document.getElementById('master-url').value.trim();
+        // An invite (krevon/away_invite.py): the TV joins its owner's
+        // network with it and is paired; its server is then a door on
+        // the TV itself, which this browser can't check and needn't.
+        const typedInvite = /^\s*(krevon:\/\/invite\/)?krv1-/i.test(input) ? input : '';
+        const invite = (document.getElementById('invite-code').value.trim() || typedInvite);
+        if (invite && (!input || typedInvite)) {
+            if (state.inviteUsed === invite && state.masterURL) return true;      // back and Next again
+            showAlert('master-alert', 'info', 'Joining with your invite… this takes a few seconds.');
+            try {
+                const headers = {'Content-Type': 'application/json'};
+                if (state.setupToken) headers['X-Krevon-Setup-Token'] = state.setupToken;
+                const resp = await fetch('/system/setup/invite', {method: 'POST', headers,
+                    body: JSON.stringify({code: invite, name: state.bonjourName || ''}), signal: timeoutSignal(120000)});
+                const got = await resp.json().catch(() => ({}));
+                if (!resp.ok) {
+                    showAlert('master-alert', 'error', got.detail || `The invite could not be used (HTTP ${resp.status}).`);
+                    return false;
+                }
+                state.masterURL = got.master_url;
+                state.inviteUsed = invite;
+                state.inviteCode = '';
+                state.masterValidated = true;
+                return true;
+            } catch (e) {
+                showAlert('master-alert', 'error', `The invite could not be used: ${e.message || e}`);
+                return false;
+            }
+        }
+        // Set up with an invite already: the server is the door on this
+        // TV, which this browser can't reach (and needn't).
+        if (state.inviteUsed && (!input || input === state.masterURL)) return true;
         if (!input) {
             showAlert('master-alert', 'error', 'Server URL is required.');
             return false;
@@ -342,6 +379,7 @@ async function validateStep(id) {
             return false;
         }
         state.masterURL = input.replace(/\/$/, '');
+        state.inviteUsed = '';
         showAlert('master-alert', 'info', 'Checking server…');
         try {
             const resp = await fetch(`${state.masterURL}/system/health`, { signal: timeoutSignal(5000) });
@@ -594,11 +632,18 @@ const STEP_RENDERERS = {
                 <div style="display:flex; gap:8px;">
                     <input type="url" id="master-url" placeholder="http://192.168.x.x:7979"
                         style="flex:1"
-                        value="${escapeAttr(state.masterURL)}"
+                        value="${escapeAttr(state.inviteUsed ? '' : state.masterURL)}"
                         onchange="state.masterURL = this.value.trim()">
                     <button type="button" class="btn" id="browse-btn" onclick="discoverMasters()">Browse</button>
                 </div>
                 <div class="field-hint">Next checks that the server answers.</div>
+            </div>
+            <div class="field">
+                <label for="invite-code">Not on the server's home network?</label>
+                <textarea id="invite-code" rows="3" placeholder="Paste the invite its owner sent you (it starts with KRV1-)"
+                    style="resize:vertical; word-break:break-all;"
+                    onchange="state.inviteCode = this.value.trim()">${escapeHtml(state.inviteCode || '')}</textarea>
+                <div class="field-hint">${state.inviteUsed ? 'This TV joined with your invite and is paired with its server. Press Next.' : 'With an invite, this TV finds the server by itself: leave the Server URL empty and press Next. It takes a few seconds.'}</div>
             </div>
             <div id="discovered" class="discovered-list"></div>
             <div id="master-alert" style="display:none"></div>
@@ -803,6 +848,31 @@ const STEP_RENDERERS = {
         `;
     },
 
+    weather: () => `
+        <div class="step">
+            <h2>Weather <span style="font-weight:400; color:var(--p-text-muted); font-size:0.7em;">(optional)</span></h2>
+            <p class="help">
+                Channel 2 is a weather channel: the forecast, the radar and
+                any warnings for where you live. Type your town and pick it
+                from the list. You can skip this and set it later in the
+                portal under <b>Server → Features</b>.
+            </p>
+            <div class="field">
+                <label for="wx-q">Town or city</label>
+                <div style="display:flex; gap:0.5em;">
+                    <input type="text" id="wx-q" autocomplete="off" spellcheck="false" style="flex:1;"
+                        placeholder="leave blank to skip"
+                        value="${escapeAttr(state.weatherQuery)}"
+                        oninput="state.weatherQuery = this.value"
+                        onkeydown="if (event.key === 'Enter') { event.preventDefault(); weatherSearch(); }">
+                    <button type="button" class="btn" onclick="weatherSearch()">Find</button>
+                </div>
+            </div>
+            <div id="wx-alert" style="display:none"></div>
+            <div id="wx-results">${weatherResultsHtml()}</div>
+        </div>
+    `,
+
     tmdb: () => `
         <div class="step">
             <h2>TMDB API Key <span style="font-weight:400; color:var(--p-text-muted); font-size:0.7em;">(optional)</span></h2>
@@ -1005,6 +1075,9 @@ const STEP_RENDERERS = {
             const tmdbRow = state.tmdbKey
                 ? `<tr><td>TMDB key</td><td>${'•'.repeat(8)} (${state.tmdbKey.length} chars)</td></tr>`
                 : `<tr><td>TMDB key</td><td><em style="color:var(--p-text-muted)">— skip —</em></td></tr>`;
+            const weatherRow = state.weather
+                ? `<tr><td>Weather for</td><td>${escapeHtml(state.weather.label)}</td></tr>`
+                : `<tr><td>Weather for</td><td><em style="color:var(--p-text-muted)">— skip —</em></td></tr>`;
             const igdbRow = (state.igdbClientId && state.igdbClientSecret)
                 ? `<tr><td>IGDB credentials</td><td>${'•'.repeat(8)} / ${'•'.repeat(8)}</td></tr>`
                 : `<tr><td>IGDB credentials</td><td><em style="color:var(--p-text-muted)">— skip —</em></td></tr>`;
@@ -1026,6 +1099,7 @@ const STEP_RENDERERS = {
                         <tr><td>HTTP port</td><td>${state.serverPort}</td></tr>
                         <tr><td>Bonjour</td><td>${state.bonjourEnabled ? 'Enabled' : 'Disabled'}</td></tr>
                         <tr><td>Server time zone</td><td>${escapeHtml(state.serverClock ? state.serverClock.zone : (isApp() ? "the computer's time zone" : 'set by TZ in .env'))}</td></tr>
+                        ${weatherRow}
                         ${tmdbRow}
                         ${igdbRow}
                         ${adultRow}
@@ -1048,7 +1122,7 @@ const STEP_RENDERERS = {
                 </p>
                 <table class="review-table">
                     <tr><td>Mode</td><td>Player</td></tr>
-                    <tr><td>Server URL</td><td>${escapeHtml(state.masterURL)}</td></tr>
+                    <tr><td>Server URL</td><td>${state.inviteUsed ? 'Your server, through the invite (this TV is paired)' : escapeHtml(state.masterURL)}</td></tr>
                     <tr><td>Display name</td><td>${escapeHtml(state.bonjourName)}</td></tr>
                     <tr><td>Bonjour</td><td>${state.bonjourEnabled ? 'Enabled' : 'Disabled'}</td></tr>
                     <tr><td>HTTP port</td><td>${state.serverPort}</td></tr>
@@ -1129,6 +1203,7 @@ async function submitSetup() {
             payload.adminUsername = state.adminUsername;
             payload.adminPassword = state.adminPassword;
         }
+        if (state.weather) payload.weather = state.weather;
         if (state.tmdbKey) payload.tmdbKey = state.tmdbKey;
         if (state.igdbClientId && state.igdbClientSecret) {
             payload.igdbClientId = state.igdbClientId;
@@ -1410,7 +1485,7 @@ function renderProgressPanel({phase, snap, errorMsg}) {
                 <div style="margin-top:0.8em; padding-top:0.6em; border-top:1px solid var(--p-border); font-size:0.85em; color:var(--p-text-muted);">
                     <strong>Please keep this page open</strong> until indexing finishes —
                     the server isn't fully ready until then. Schedules, station pages,
-                    and the on-TV guide all depend on this scan completing.
+                    and the Guide all depend on this scan completing.
                 </div>
             </div>
         `;
@@ -1423,11 +1498,26 @@ function renderProgressPanel({phase, snap, errorMsg}) {
         const enrLine = tvEnr.enriched
             ? `<div style="font-size:0.88em; color:var(--p-text-muted); margin-top:0.2em;">+ ${tvEnr.enriched} TV episodes enriched from TMDB</div>`
             : '';
+        // What happens next, said plainly (2026-12-15): the files are in,
+        // but posters, episode names and descriptions are looked up
+        // afterwards (library_agent: the whole library after a first scan),
+        // and a new owner opening the portal straight away saw bare file
+        // names with nothing to say why.
+        const lookupsLine = state.tmdbKey
+            ? `<div style="font-size:0.88em; color:var(--p-text-muted); margin-top:0.5em;">
+                   Posters, episode names and descriptions are being looked up now, in the background:
+                   a large library takes a while to fill in. <b>Library Admin</b> shows how far it has got.
+               </div>`
+            : `<div style="font-size:0.88em; color:var(--p-text-muted); margin-top:0.5em;">
+                   No TMDB key was given, so shows and movies keep their file names for now.
+                   Add one under <b>Server → API Keys</b> for posters and descriptions.
+               </div>`;
         return `
             <div class="alert success" style="margin:0;">
                 <div style="font-weight:600; margin-bottom:0.4em;">Library indexed ✓</div>
                 <div>${totalEntries.toLocaleString()} entries indexed${added !== '' ? ` (${added.toLocaleString()} new)` : ''}.</div>
                 ${enrLine}
+                ${lookupsLine}
                 <div style="margin-top:0.6em;">${cta}</div>
             </div>
         `;
@@ -1489,6 +1579,59 @@ function spinnerDots() {
 }
 
 // ----- Utilities ------------------------------------------------------
+
+// ----- The weather step: find a place by name, pick it -----------------
+
+function weatherResultsHtml() {
+    const picked = state.weather
+        ? `<div class="alert success" style="display:block">
+               Weather for <b>${escapeHtml(state.weather.label)}</b>.
+               <a href="#" onclick="weatherPick(-1); return false;">Clear</a>
+           </div>` : '';
+    const found = state.weatherResults;
+    if (found === null) return picked;
+    if (!found.length) {
+        return picked + `<p class="help">No place by that name. Try the nearest larger town.</p>`;
+    }
+    const rows = found.map((r, i) => {
+        const on = state.weather && state.weather.latitude === r.latitude && state.weather.longitude === r.longitude;
+        return `<button type="button" class="btn${on ? ' primary' : ''}"
+                    style="display:block; width:100%; text-align:left; margin-bottom:0.35em;"
+                    onclick="weatherPick(${i})">${escapeHtml(r.label)}</button>`;
+    }).join('');
+    return picked + rows;
+}
+
+async function weatherSearch() {
+    const q = (document.getElementById('wx-q')?.value || '').trim();
+    state.weatherQuery = q;
+    const alert = document.getElementById('wx-alert');
+    if (alert) alert.style.display = 'none';
+    if (q.length < 2) { state.weatherResults = null; renderWeatherResults(); return; }
+    try {
+        const r = await fetch('/system/setup/weather-search?q=' + encodeURIComponent(q),
+                              { signal: timeoutSignal(12000) });
+        const body = await r.json().catch(() => ({}));
+        if (!r.ok) throw new Error(body.detail || `HTTP ${r.status}`);
+        state.weatherResults = body.results || [];
+    } catch (e) {
+        state.weatherResults = null;
+        showAlert('wx-alert', 'error', e.message || "Couldn't look places up just now. You can skip this step.");
+    }
+    renderWeatherResults();
+}
+
+function weatherPick(i) {
+    const r = i >= 0 && state.weatherResults ? state.weatherResults[i] : null;
+    state.weather = r ? { label: r.label, latitude: r.latitude, longitude: r.longitude,
+                          country_code: r.country_code || '' } : null;
+    renderWeatherResults();
+}
+
+function renderWeatherResults() {
+    const el = document.getElementById('wx-results');
+    if (el) el.innerHTML = weatherResultsHtml();
+}
 
 function escapeHtml(s) {
     return String(s ?? '')

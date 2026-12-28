@@ -19,7 +19,7 @@ from . import (
     tags,            # global tags: editing and resolving
     housekeeping,    # cross-cutting maintenance sweeps
     weather, credits_admin,
-    exports,         # the printable guide and other downloads
+    exports,         # the Program Guide and other downloads
     transcode,       # media conversion jobs (admin)
     commercials,     # era-aware commercial sourcing (admin)
     incoming,        # uploads identified before filing (admin)
@@ -29,6 +29,9 @@ from . import (
     web_playback,    # /library/entries/{uuid}/playable, /stream, /web-copy
     mac_updates,     # what the Mac players are offered (Features page)
     server_update,   # is there a newer Krevon for this server (banner, TV notice)
+    tuner,           # Krevon as a tuner for Plex, Jellyfin and other TV apps
+    radio,           # what a radio channel plays now (the On air screen)
+    podcasts,        # shows a person follows, their episodes and places (2026-12-17)
 )
 
 routers = [
@@ -84,4 +87,8 @@ routers = [
     web_playback.router,
     mac_updates.router,
     server_update.router,
+    tuner.router,
+    tuner.admin_router,
+    radio.router,          # added 2026-12-10 (radio channels' On air)
+    podcasts.router,       # added 2026-12-17 (podcasts, a place inside Music)
 ]

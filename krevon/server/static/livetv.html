@@ -6,7 +6,10 @@
     <title>Live TV - Krevon</title>
     <link rel="stylesheet" href="/static/vendor/pure-min.css">
     <link rel="stylesheet" id="theme-css" href="/static/themes/default.css?v=portal7">
-    <script src="/static/vendor/hls.min.js"></script>
+    <!-- defer: the page is drawn while this (the biggest file the page
+         has) comes down; the player asks for it itself if it is not here
+         by the first channel. -->
+    <script defer src="/static/vendor/hls.min.js"></script>
     <link rel="stylesheet" href="/static/krevon-web-player.css?v=portal73">
     <script src="/static/krevon-web-player.js?v=portal77"></script>
     <style>
@@ -165,7 +168,7 @@
 </head>
 <body>
     <script src="/static/krevon_client.js"></script>
-    <script src="/static/common.js?v=portal81"></script>
+    <script src="/static/common.js?v=portal102"></script>
     <script>
         document.addEventListener('DOMContentLoaded', async function startLiveTv() {
             window.krevonCommon.initTheme();
@@ -465,7 +468,23 @@
                     // /livetv/channels and 404. ltvUrl resolves to
                     // master's absolute URL on player, plain '/livetv/
                     // channels' on master/standalone.
-                    const r = await fetch(ltvUrl('/livetv/channels'), { credentials: 'omit' });
+                    //
+                    // The sign-in goes with the request when it is this
+                    // same server being asked (2026-12-16). It was left
+                    // out always, for the TV box's case; at home the
+                    // server still answered (a device on the home network),
+                    // but a browser away from home is nobody without its
+                    // sign-in: at the Direct address the list was refused
+                    // (401) and the page said it could not reach the server.
+                    const r = await fetch(ltvUrl('/livetv/channels'),
+                                          { credentials: LIVETV_BASE ? 'omit' : 'same-origin' });
+                    if (r.status === 401 || r.status === 403) {
+                        // Refused, which is not "could not reach".
+                        pickerList.innerHTML = `<div id="picker-empty">${r.status === 401
+                            ? 'The server didn’t accept your sign-in. Sign in again to watch Live TV.'
+                            : 'Live TV isn’t part of your account.'}</div>`;
+                        return;
+                    }
                     if (!r.ok) throw new Error('HTTP ' + r.status);
                     const resp = await r.json();
                     if (!resp.enabled) {

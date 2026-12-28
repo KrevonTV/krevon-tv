@@ -114,7 +114,7 @@
     </style>
 </head>
 <body>
-    <script src="/static/common.js?v=portal81"></script>
+    <script src="/static/common.js?v=portal102"></script>
     <script src="/static/krevon_client.js"></script>
     <script>
         let currentConfig = null;
@@ -153,10 +153,10 @@
                     <h2>Configuration</h2>
                     <div class="config-row">
                         <div>
-                            <div class="config-label">Enabled</div>
-                            <div class="config-help">When off, schedules won't be auto-extended.</div>
+                            <div class="config-label">Schedules extend themselves</div>
+                            <div class="config-help">On or off under <a href="/static/features.html#schedules">Server › Features</a>.</div>
                         </div>
-                        <label class="toggle-switch">
+                        <label class="toggle-switch" style="display:none">
                             <input type="checkbox" id="enabledToggle">
                             <span class="toggle-slider"></span>
                         </label>

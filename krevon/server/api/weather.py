@@ -23,7 +23,7 @@ from pydantic import BaseModel, Field
 from krevon.auth import require_capability
 from krevon.station_io import StationIO
 from krevon.server.api.watch_progress import _is_player, _master_base
-from krevon.weather.snapshot import get_snapshot, invalidate as invalidate_snapshot
+from krevon.weather.snapshot import WeatherOff, get_snapshot, invalidate as invalidate_snapshot
 from krevon.weather.units import resolve_units as _resolve_units
 from krevon import USER_AGENT
 
@@ -63,6 +63,8 @@ async def weather_snapshot():
                       "computing locally", type(e).__name__)
     try:
         return await get_snapshot()
+    except WeatherOff as e:
+        raise HTTPException(status_code=503, detail=str(e))
     except Exception as e:
         _log.exception("weather snapshot failed: %s", e)
         raise HTTPException(status_code=500, detail=f"weather snapshot failed: {e}")
@@ -98,6 +100,8 @@ async def weather_active_alerts():
                       "computing locally", type(e).__name__)
     try:
         snap = await get_snapshot()
+    except WeatherOff:
+        return {"alerts": []}            # switched off: no alerts, nothing logged
     except Exception as e:  # noqa: BLE001
         _log.info("active-alerts: snapshot unavailable (%s); no alerts",
                   type(e).__name__)
@@ -174,22 +178,30 @@ def geocode_city(
     `label` is a pre-built display string for the dropdown.
     """
     try:
-        resp = _requests.get(
-            "https://geocoding-api.open-meteo.com/v1/search",
-            params={
-                "name": q,
-                "count": count,
-                "language": "en",
-                "format": "json",
-            },
-            headers={"User-Agent": USER_AGENT},
-            timeout=8.0,
-        )
-        resp.raise_for_status()
-        data = resp.json()
+        return {"ok": True, "results": search_places(q, count)}
     except _requests.RequestException as e:
         _log.warning("geocoding upstream failed: %s", e)
         raise HTTPException(status_code=502, detail=f"geocoding upstream failed: {e}")
+
+
+def search_places(q: str, count: int = 8) -> list:
+    """Places by name (Open-Meteo's geocoding), as the location pickers
+    list them: the Features page's, and the first-run wizard's weather
+    step (krevon/server/api/setup.py). Raises requests.RequestException
+    when the lookup can't be made."""
+    resp = _requests.get(
+        "https://geocoding-api.open-meteo.com/v1/search",
+        params={
+            "name": q,
+            "count": count,
+            "language": "en",
+            "format": "json",
+        },
+        headers={"User-Agent": USER_AGENT},
+        timeout=8.0,
+    )
+    resp.raise_for_status()
+    data = resp.json()
 
     out = []
     for r in (data.get("results") or []):
@@ -211,7 +223,7 @@ def geocode_city(
             "population": r.get("population"),
             "timezone": r.get("timezone"),
         })
-    return {"ok": True, "results": out}
+    return out
 
 
 @router.get(
@@ -235,6 +247,12 @@ def get_weather_config() -> Dict[str, Any]:
     cc = block.get("country_code")
     if cc:
         merged["country_code"] = cc
+    # Whether a location was ever saved here. The card fills its boxes
+    # with the built-in place so they are never empty, which looked like
+    # a location its owner had set (2026-12-13: a server that had shown
+    # the built-in place all along, and so was never warmed at start).
+    merged["saved"] = (block.get("latitude") is not None
+                       and block.get("longitude") is not None)
     return {"ok": True, "weather": merged}
 
 
@@ -255,6 +273,11 @@ def put_weather_config(body: WeatherConfigUpdate) -> Dict[str, Any]:
         update["country_code"] = str(update["country_code"]).strip().upper()
 
     sio = StationIO()
+    # What was written, for the answer. (It used to be read from a name
+    # that exists only inside _apply: every save wrote the place down and
+    # then answered 500, so the card said "Save failed" for a save that
+    # had worked. Found 2026-12-13.)
+    saved: Dict[str, Any] = {}
 
     def _apply(cfg: Dict[str, Any]) -> None:
         existing = (cfg.get("weather") or {})
@@ -286,6 +309,8 @@ def put_weather_config(body: WeatherConfigUpdate) -> Dict[str, Any]:
             if k not in new_block:
                 new_block[k] = v
         cfg["weather"] = new_block
+        saved.clear()
+        saved.update(new_block)
 
     # update_main_config holds a process-wide RLock + uses
     # tempfile.mkstemp + os.replace so concurrent operators writing
@@ -302,4 +327,4 @@ def put_weather_config(body: WeatherConfigUpdate) -> Dict[str, Any]:
     invalidate_snapshot()
 
     _log.info("weather config updated: %s", list(update.keys()))
-    return {"ok": True, "weather": new_block}
+    return {"ok": True, "weather": dict(saved, saved=True)}

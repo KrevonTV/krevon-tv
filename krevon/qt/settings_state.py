@@ -576,6 +576,7 @@ class SettingsState:
                 "pin_error": self._pin_error,
                 "kb_active": self._kb_active,
                 "kb_title": self._kb_title,
+                "kb_field": self._kb_field,
                 "kb_buffer": self._kb_buffer,
                 "kb_row": self._kb_row,
                 "kb_col": self._kb_col,

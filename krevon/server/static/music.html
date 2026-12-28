@@ -1,8 +1,10 @@
 <!DOCTYPE html>
 <!--
-  Music library browse page — one card per artist in the music library.
-  Click → music_artist.html for albums + tracks. Parallels tv_shows.html
-  with album art in place of show posters (square aspect instead of 2:3).
+  Music. On Watch: the Music the TVs and the phone have, in a browser
+  (static/music_app.js draws it, static/music_player.js plays it;
+  2026-12-16). On Admin, and on a TV box's own small portal: the library's
+  artists, one card each, leading to music_artist.html where an artist's
+  albums and songs are looked after.
 -->
 <html lang="en">
 <head>
@@ -12,6 +14,7 @@
     <link rel="stylesheet" href="/static/vendor/pure-min.css">
     <link rel="stylesheet" href="/static/vendor/grids-responsive-min.css">
     <link rel="stylesheet" id="theme-css" href="/static/themes/default.css?v=portal7">
+    <link rel="stylesheet" href="/static/music_app.css?v=portal102">
     <style>
         .mus-toolbar {
             display: flex; flex-wrap: wrap; align-items: center;
@@ -78,7 +81,9 @@
 </head>
 <body>
     <script src="/static/krevon_client.js"></script>
-    <script src="/static/common.js?v=portal81"></script>
+    <script src="/static/common.js?v=portal102"></script>
+    <script src="/static/music_player.js?v=portal102"></script>
+    <script src="/static/music_app.js?v=portal102"></script>
     <script>
         let pageOffset = 0;
         const PAGE_SIZE = 24;
@@ -86,8 +91,16 @@
         let totalArtists = 0;
 
         document.addEventListener('DOMContentLoaded', async () => {
+            // Watch: Music itself. (Admin and a TV box's portal: the list
+            // below.) The side is asked once it is certain (settleSide).
+            if (window.krevonCommon && window.krevonCommon.createPageLayout
+                    && (await window.krevonCommon.settleSide()) === 'watch') {
+                document.body.innerHTML = await window.krevonCommon.createPageLayout('Music', '<div id="mx-root"></div>');
+                window.krevonMusicApp.mount(document.getElementById('mx-root'));
+                return;
+            }
             const content = `
-                <nav class="p-subnav" aria-label="Music sections">
+                <nav class="p-subnav krevon-not-for-watchers" aria-label="Music sections">
                     <a href="/static/music.html" class="p-subnav-link active">Library</a>
                     <a href="/static/music_videos.html" class="p-subnav-link krevon-master-only">Music Videos</a>
                 </nav>

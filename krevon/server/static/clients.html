@@ -21,7 +21,7 @@
         }
         .clients-grid {
             display: grid;
-            grid-template-columns: repeat(auto-fill, minmax(340px, 1fr));
+            grid-template-columns: repeat(auto-fill, minmax(min(340px, 100%), 1fr));
             gap: 1em;
         }
         .player-card {
@@ -60,6 +60,7 @@
         .player-addr .platform-tag.windows { color: #56d4dd; }
         .player-addr .platform-tag.tvos  { color: #d2a8ff; }
         .player-addr .platform-tag.ios   { color: #7ee787; }
+        .player-addr .platform-tag.visionos { color: #f778ba; }
         .player-status {
             font-size: 0.92em;
             margin: 0.1em 0;
@@ -149,16 +150,27 @@
             min-height: 2.4em;
             resize: vertical;
         }
+        /* Narrow screens: the table scrolls in its box rather than
+           squeezing each box to a letter or two. */
+        .targets-card input[type=text] { min-width: 8em; }
+        .targets-card select { min-width: 7em; }
+        .targets-card textarea { min-width: 9em; }
         .targets-card .danger-btn {
             background: #2e1a1a; color: #ffa198;
             border: 1px solid #f85149; border-radius: 4px;
             padding: 0.2em 0.6em; cursor: pointer;
         }
-    </style>
+            details.tvs { margin-top: 0.7em; font-size: 0.9em; }
+        details.tvs > summary { cursor: pointer; color: var(--p-text-muted); }
+        .tvs-row { display: flex; justify-content: space-between; align-items: center; gap: 1em; padding: 0.3em 0; }
+        .tvs-msg { font-size: 0.85em; color: var(--p-text-muted); min-height: 1em; }
+</style>
 </head>
 <body>
     <script>window.Krevon_NAV = 'clients';</script>
-    <script src="/static/common.js?v=portal81"></script>
+    <script src="/static/common.js?v=portal102"></script>
+    <script src="/static/help_panel.js"></script>
+    <script src="/static/help_topics.js"></script>
     <script src="/static/krevon_client.js"></script>
     <script>
         let currentTargets = [];
@@ -171,7 +183,7 @@
             <a href="/static/clients.html" data-cap="system.clients" class="p-subnav-link active">Health</a>
             <a href="/static/users.html" class="p-subnav-link krevon-admin-only" style="display:none">Users</a>
             <a href="/static/features.html" data-cap="system.features" class="p-subnav-link">Features</a>
-            <a href="/static/api_keys.html" data-cap="system.features" class="p-subnav-link">API Keys</a>
+            <a href="/static/api_keys.html" data-cap="system.api_keys" class="p-subnav-link">API Keys</a>
             <a href="/static/backups.html" data-cap="system.backups" class="p-subnav-link">Backups</a>
             <a href="/static/logs.html" data-cap="system.logs" class="p-subnav-link">Logs</a>
         </nav>
@@ -245,6 +257,10 @@
                             </div>
                         </div>
                     </div>
+                    <!-- Background jobs and the newest backup (2026-12-15):
+                         a job that died is started again by itself, and
+                         nothing said so but the log. -->
+                    <div id="jobsLine" style="margin-top:0.9em;font-size:0.85em;color:var(--p-text-muted,#9aa);"></div>
                 </div>
 
                 <div class="clients-toolbar">
@@ -258,22 +274,13 @@
 
                 <div id="connectedClientsSection" style="display:none; margin-top:1.5em;">
                     <h2 style="margin-bottom:0.3em;">Connected clients</h2>
-                    <p class="help" style="color:var(--p-text-muted); margin-top:0; margin-bottom:0.8em;">
-                        Players that have hit this server recently. Auto-detected — no setup needed.
-                        Push commands to any of them (Sync, Restart, etc.) without needing the player
-                        on your LAN.
-                    </p>
+                    <p class="help" style="color:var(--p-text-muted); margin-top:0; margin-bottom:0.8em;">The TVs that reached this server lately.<button type="button" class="kh-q" data-help="clients" aria-label="About TVs" title="About TVs">?</button></p>
                     <div id="connectedClientsGrid" class="clients-grid"></div>
                 </div>
 
                 <div class="targets-card">
-                    <h2>Persistent client list</h2>
-                    <p style="color:var(--p-text-muted);">
-                        Clients added here are always shown — even when offline (so you can see they're down).
-                        Boxes that have synced recently appear automatically; this list is only needed for
-                        "always show me this box," boxes that haven't synced yet, or to attach a friendly
-                        name + platform tag + notes to a box.
-                    </p>
+                    <h2>Always-listed TVs</h2>
+                    <p style="color:var(--p-text-muted);">Shown even while they're off.<button type="button" class="kh-q" data-help="client-list" aria-label="About always-listed TVs" title="About always-listed TVs">?</button></p>
                     <table>
                         <thead>
                             <tr>
@@ -313,6 +320,11 @@
             setInterval(() => {
                 if (!document.hidden) loadResources();
             }, 4000);
+            // Background jobs and the newest backup: twice a minute.
+            loadJobs();
+            setInterval(() => {
+                if (!document.hidden) loadJobs();
+            }, 30000);
             document.addEventListener('visibilitychange', () => {
                 if (!document.hidden) loadClients();
             });
@@ -375,6 +387,7 @@
                     <div style="flex:1; min-width:12em;">
                         <div style="font-weight:600;">${escapeHTML(r.name)}</div>
                         <div style="color:var(--p-text-muted,#9aa); font-size:0.9em;">${escapeHTML(PLATFORM_LABELS[r.platform] || r.platform || 'TV')} · ${escapeHTML(r.ip || 'unknown address')}</div>
+                        ${r.replaces ? `<div style="color:var(--p-text-muted,#9aa); font-size:0.9em;">Paired before as “${escapeHTML(r.replaces)}”: approving replaces that entry.</div>` : ''}
                     </div>
                     <button class="p-btn p-btn-primary" data-pair-approve="${escapeHTML(r.request_id)}">Approve</button>
                     <button class="p-btn p-btn-outline" data-pair-deny="${escapeHTML(r.request_id)}">Deny</button>
@@ -385,7 +398,7 @@
                 b.addEventListener('click', () => pairingAct(`system/pairing/requests/${encodeURIComponent(b.dataset.pairDeny)}/deny`, 'Request denied.')));
 
             document.getElementById('pairedPlayersHelp').textContent = required
-                ? 'Only these TVs can download the schedule database, the station settings and the key to the media library. A new TV shows a code on its screen and appears above for approval.'
+                ? 'Only these TVs can download the schedule database, the station settings and the key to the media library. A new TV shows a code on its screen and appears above for approval. A TV or phone not seen for 45 days is unpaired by the server; it shows its code again when it comes back.'
                 : 'Pairing is not enforced yet (require_paired_players is off in main_config.json) — unpaired TVs still work. Pair every TV, then turn it on.';
             document.getElementById('pairedPlayersCount').textContent = `(${players.length})`;
             const body = document.getElementById('pairedPlayersBody');
@@ -433,6 +446,65 @@
             } catch (err) {
                 document.getElementById('clientsGrid').innerHTML =
                     `<div class="empty">Failed to load clients: ${escapeHTML(err.message)}</div>`;
+            }
+        }
+
+        // "40 seconds", "3 hours", "2 days".
+        function agoWords(seconds) {
+            const s = Math.max(0, Math.round(seconds));
+            const say = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
+            if (s < 90) return say(s, 'second');
+            if (s < 5400) return say(Math.round(s / 60), 'minute');
+            if (s < 129600) return say(Math.round(s / 3600), 'hour');
+            return say(Math.round(s / 86400), 'day');
+        }
+
+        // What the line under the resources says, as pieces of
+        // { text, trouble }: the jobs that run, any that died, and how old
+        // the newest backup is. A backup older than a day and a half is
+        // trouble (one is made every day), as is having none.
+        function jobsPieces(d) {
+            const out = [];
+            const waiting = d.restarting || [];
+            const n = d.running || 0;
+            out.push({ text: `Background jobs: ${n} running`, trouble: false });
+            for (const j of waiting) {
+                const when = j.died_seconds_ago != null ? `, died ${agoWords(j.died_seconds_ago)} ago` : '';
+                const why = j.last_error ? ` (${j.last_error})` : '';
+                out.push({ text: `${j.label} is starting again${when}${why}`, trouble: true });
+            }
+            for (const j of (d.died_since_start || [])) {
+                if (j.state === 'restarting') continue;
+                const times = j.restarts === 1 ? 'once' : `${j.restarts} times`;
+                const why = j.last_error ? ` (${j.last_error})` : '';
+                out.push({ text: `${j.label} has died ${times} since the server started${why}`, trouble: true });
+            }
+            if (d.backup_age_hours == null) {
+                out.push({ text: 'No backup yet', trouble: (d.backup_count || 0) === 0 });
+            } else {
+                out.push({ text: `Last backup ${agoWords(d.backup_age_hours * 3600)} ago`,
+                           trouble: d.backup_age_hours > 36 });
+            }
+            return out;
+        }
+
+        async function loadJobs() {
+            const line = document.getElementById('jobsLine');
+            if (!line) return;
+            try {
+                const res = await fetch('/system/background-jobs', { cache: 'no-store' });
+                if (!res.ok) throw new Error(`HTTP ${res.status}`);
+                const pieces = jobsPieces(await res.json());
+                line.textContent = '';
+                pieces.forEach((p, i) => {
+                    if (i) line.appendChild(document.createTextNode(' · '));
+                    const span = document.createElement('span');
+                    span.textContent = p.text;
+                    if (p.trouble) span.style.color = '#ff8a6a';
+                    line.appendChild(span);
+                });
+            } catch (err) {
+                line.textContent = '';      // an older server, or signed out: no line
             }
         }
 
@@ -525,6 +597,10 @@
 
             const players = data.players || [];
             const inbound = data.connected_clients || [];
+            // Each TV's own settings, as it reported them (krevon/tv_settings.py).
+            window.krevonClients = window.krevonClients || {};
+            window.krevonClients.tvSettings = Object.fromEntries(
+                players.filter(p => p.tv_settings).map(p => [p.ip, p.tv_settings]));
 
             // Render curated targets in the main grid.
             if (players.length) {
@@ -576,10 +652,13 @@
         });
 
         // Platform tags (fleet_targets.PLATFORMS).
-        const PLATFORM_LABELS = { mac: 'Mac', linux: 'Linux', windows: 'Windows', tvos: 'Apple TV', ios: 'iPhone' };
+        const PLATFORM_LABELS = { mac: 'Mac', linux: 'Linux', windows: 'Windows', tvos: 'Apple TV', ios: 'iPhone', visionos: 'Vision Pro' };
 
         function renderInboundCard(c) {
-            const label = c.hostname || c.ip || '?';
+            // The TV's own name (what it polls for commands under) when it
+            // differs from the computer's name its other requests carry.
+            const ownName = c.command_host && c.command_host !== c.hostname ? c.command_host : '';
+            const label = ownName || c.hostname || c.ip || '?';
             const ageSec = c.last_seen_ts ? Math.max(0, Math.floor((Date.now()/1000) - c.last_seen_ts)) : null;
             const age = ageSec === null ? '—'
                       : ageSec < 60 ? `${ageSec}s ago`
@@ -589,7 +668,8 @@
             // What the TV says it is in its User-Agent (tvOS before macOS:
             // older Apple TV builds said macOS).
             const ua0 = c.user_agent || '';
-            const platform = /tvOS/i.test(ua0) ? 'tvos'
+            const platform = /visionOS/i.test(ua0) ? 'visionos'
+                           : /tvOS/i.test(ua0) ? 'tvos'
                            : /\biOS\b/.test(ua0) ? 'ios'
                            : /macOS|Mac/i.test(ua0) ? 'mac'
                            : /windows/i.test(ua0) ? 'windows'
@@ -602,7 +682,10 @@
             // Sync Now button requires a stable hostname — without
             // one we can only target by IP, which the player can't
             // match against its poll request. Disable in that case.
-            const targetHost = c.hostname || '';
+            // The name the TV polls for commands under (a Mac or Apple TV
+            // polls under its own name, not the computer's; the server
+            // works it out: command_host).
+            const targetHost = c.command_host || c.hostname || '';
             const syncBtn = targetHost
                 ? `<button type="button" class="p-btn p-btn-outline"
                            data-target-host="${escapeHTML(targetHost)}"
@@ -640,7 +723,7 @@
                         <span class="health-pill health-green">connected</span>
                     </h3>
                     <div class="player-addr">
-                        ${platformTag}<span style="color:var(--p-text-muted);">${escapeHTML(c.ip || '—')}</span>
+                        ${platformTag}<span style="color:var(--p-text-muted);">${escapeHTML(c.ip || '—')}${ownName && c.hostname ? ' · ' + escapeHTML(c.hostname) : ''}</span>
                     </div>
                     <div class="player-status"><span class="label">Last seen:</span> ${age}</div>
                     ${recentBlock}
@@ -650,9 +733,58 @@
                         ${syncBtn}
                         <span class="player-action-msg" style="font-size:0.85em; color:var(--p-text-muted);"></span>
                     </div>
+                    ${tvSettingsBlock(c, targetHost)}
                 </div>
             `;
         }
+
+        // The TV's own settings (2026-12-09): changed here, sent to the TV
+        // through its command channel; it applies them within seconds.
+        const TV_SETTING_LABELS = {
+            weather_alert_enabled: 'Severe-weather popups',
+            recall_last_channel: 'Start on the last channel',
+            player_auto_update: 'Update by itself at night',
+            server_update_notices: 'Say when the server has an update',
+            theme_music_enabled: 'Theme music on TV Shows',
+            subtitles_default_on: 'Subtitles on by default',
+        };
+        function tvSettingsBlock(c, host) {
+            const st = ((window.krevonClients || {}).tvSettings || {})[c.ip];
+            if (!st || !host) return '';
+            const open = (window.krevonClients.openSettings || new Set()).has(host) ? 'open' : '';
+            const rows = Object.entries(TV_SETTING_LABELS).filter(([k]) => k in st).map(([k, label]) => `
+                <label class="tvs-row">
+                    <span>${escapeHTML(label)}</span>
+                    <span class="toggle-switch"><input type="checkbox" data-tvs-host="${escapeHTML(host)}" data-tvs-key="${k}" ${st[k] ? 'checked' : ''}><span class="toggle-slider"></span></span>
+                </label>`).join('');
+            return `<details class="tvs" data-tvs-for="${escapeHTML(host)}" ${open}>
+                <summary>This TV's settings</summary>${rows}
+                <div class="tvs-msg"></div></details>`;
+        }
+        document.addEventListener('toggle', e => {
+            const d = e.target;
+            if (!d.matches || !d.matches('details.tvs')) return;
+            const set = window.krevonClients.openSettings = window.krevonClients.openSettings || new Set();
+            d.open ? set.add(d.dataset.tvsFor) : set.delete(d.dataset.tvsFor);
+        }, true);
+        document.addEventListener('change', async e => {
+            const el = e.target;
+            if (!el.matches || !el.matches('input[data-tvs-key]')) return;
+            const host = el.dataset.tvsHost, key = el.dataset.tvsKey;
+            const msg = el.closest('details').querySelector('.tvs-msg');
+            msg.textContent = 'Sending to the TV…';
+            try {
+                const r = await fetch(`/system/clients/${encodeURIComponent(host)}/cmd`, {
+                    method: 'POST', headers: {'Content-Type': 'application/json'},
+                    body: JSON.stringify({command: 'set_tv_settings', params: {[key]: el.checked}}),
+                });
+                if (!r.ok) throw new Error((await r.json().catch(() => ({}))).detail || ('HTTP ' + r.status));
+                msg.textContent = 'Sent; the TV applies it within a few seconds.';
+            } catch (err) {
+                msg.textContent = 'Not sent: ' + (err.message || err);
+                el.checked = !el.checked;
+            }
+        });
 
         // Operator → player command. Enqueues at master; player
         // picks it up on its next poll (~5s cadence) and reports
@@ -860,6 +992,7 @@
                             <option value="windows"${t.platform === 'windows' ? ' selected' : ''}>Windows</option>
                             <option value="tvos"${t.platform === 'tvos' ? ' selected' : ''}>Apple TV</option>
                             <option value="ios"${t.platform === 'ios' ? ' selected' : ''}>iPhone</option>
+                            <option value="visionos"${t.platform === 'visionos' ? ' selected' : ''}>Vision Pro</option>
                         </select>
                     </td>
                     <td><textarea placeholder="(optional)" oninput="currentTargets[${i}].notes = this.value">${escapeHTML(t.notes || '')}</textarea></td>

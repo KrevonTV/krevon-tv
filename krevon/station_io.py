@@ -49,6 +49,27 @@ def _same_file(a, b):
         return os.path.normcase(os.path.abspath(a)) == os.path.normcase(os.path.abspath(b))
 
 
+# Station names are at most this long (2026-12-09: a 20-letter name
+# ran out of the Program Guide's station column and into the shows). Its
+# column fits 16 capitals; the Guide's rows and the TVs' banners more.
+# Checked for a new name only (a new station, a rename): a longer name
+# saved before still loads and plays, and the portal asks for a shorter
+# one the next time it is edited. The game-rental slots are the server's
+# own and never in a guide.
+STATION_NAME_MAX = 16
+
+
+def name_too_long(conf: dict, old_name=None):
+    """Why `conf`'s network_name can't be saved, or None."""
+    name = str(conf.get("network_name") or "").strip()
+    if old_name is not None and name == str(old_name).strip():
+        return None
+    if conf.get("network_type") == "emulator" or len(name) <= STATION_NAME_MAX:
+        return None
+    return (f"A station name is {STATION_NAME_MAX} characters at most, so it fits "
+            f"the Guide and the Program Guide: \"{name}\" has {len(name)}.")
+
+
 class StationIO:
     """Reads, checks, writes and removes the station files in confs/."""
 
@@ -319,6 +340,16 @@ class StationIO:
                 self._l.warning(f"{filename}: '{key}' path does not exist yet: "
                                 f"{target} (station will still load)")
 
+        # A loop station is a playlist station now (2026-12-08): the
+        # server schedules its folder, so every TV shows the same video
+        # and tuning back finds the channel where it is (each TV used to
+        # shuffle the folder itself, a new video at every tune-in). The
+        # file is rewritten once at the server's start
+        # (krevon/loop_stations.py); this covers a file read before that,
+        # and a TV's synced copy.
+        from krevon import loop_stations
+        loop_stations.as_playlist(conf)
+
         # A station with a content_dir has a catalog whatever its kind:
         # PPV is a web station but its movies must be taggable and
         # schedulable through the Programming Overlay.
@@ -433,6 +464,9 @@ class StationIO:
             return False, f"Validation failed: {joined}", None, None
 
         conf = config_data["station_conf"]
+        too_long = name_too_long(conf, None if not is_update else network_name)
+        if too_long:
+            return False, too_long, None, None
         ok, clash = self._check_uniqueness(
             conf["channel_number"], conf["network_name"], existing_stations,
             exclude_name=network_name if is_update else None)
@@ -493,6 +527,10 @@ class StationIO:
             # The file says both, agreeing (krevon/commercials_mode.py).
             from krevon import commercials_mode
             commercials_mode.normalize(sc)
+        if isinstance(sc, dict):
+            # A loop station is saved as the playlist it is now.
+            from krevon import loop_stations
+            loop_stations.as_playlist(sc)
         ok, message, path, replaced = self.preflight_save(
             network_name, config_data, existing_stations, is_update)
         if ok:

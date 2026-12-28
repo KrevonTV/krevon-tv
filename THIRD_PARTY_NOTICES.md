@@ -314,10 +314,10 @@ requirements files.
 | nvidia-cudnn-cu12 | 9.27.0.42 | NVIDIA proprietary licence | `gpu` build only | Not open source. See the proprietary section. |
 | onnxruntime | 1.30.0 | MIT | `cpu` or `gpu` build |  |
 | opencv-python | 5.0.0.93 | Apache-2.0 | every build | OpenCV. The wheel includes FFmpeg (LGPL-2.1-or-later build) and Qt 5 (LGPL-3.0) libraries. See the copyleft section. |
-| opentelemetry-api | 1.45.0 | Apache-2.0 | every build | Asked for by `fastapi`. Not configured; sends nothing. |
+| opentelemetry-api | 1.45.3 | Apache-2.0 | every build | Asked for by `fastapi`. Not configured; sends nothing. |
 | packaging | 26.3 | Apache-2.0 OR BSD-2-Clause | every build |  |
 | pgsrip | 0.2.1 | MIT | every build |  |
-| pillow | 11.3.0 | MIT-CMU (HPND) | every build | The wheel includes image and font libraries under permissive licences (FreeType under the FreeType Licence). Listed in its licence file. |
+| pillow | 13.0.0 | MIT-CMU (HPND) | every build | The wheel includes image and font libraries under permissive licences (FreeType under the FreeType Licence). Listed in its licence file. |
 | protobuf | 7.36.2 | BSD-3-Clause | `cpu` or `gpu` build |  |
 | pycparser | 3.0 | BSD-3-Clause | every build |  |
 | pydantic | 2.13.5 | MIT | every build |  |
@@ -329,6 +329,7 @@ requirements files.
 | pytesseract | 0.3.13 | Apache-2.0 | every build |  |
 | python-multipart | 0.0.32 | Apache-2.0 | every build |  |
 | PyYAML | 6.0.3 | MIT | every build |  |
+| qrcode | 8.2 | BSD-3-Clause | every build | Draws an Away from home invite as a picture (QR). The Linux player has it too. |
 | rebulk | 6.0.1 | MIT | every build |  |
 | referencing | 0.37.0 | MIT | every build |  |
 | requests | 2.34.2 | Apache-2.0 | every build |  |
@@ -345,9 +346,54 @@ requirements files.
 | uvicorn | 0.54.0 | BSD-3-Clause | every build |  |
 | weasyprint | 70.0 | BSD-3-Clause | every build |  |
 | webencodings | 0.6.1 | BSD-3-Clause | every build |  |
-| yt-dlp | 2026.8.19 | Unlicense | every build |  |
 | zeroconf | 0.151.5 | LGPL-2.1-or-later | every build | See the copyleft section. |
 | zopfli | 0.4.3 | Apache-2.0 | every build |  |
+
+## Away from home: the program that joins Tailscale
+
+`krevon-away` (source in `away/`, built by `away/build.sh`; in the server's
+image at `/usr/local/bin/krevon-away`) puts the server on its owner's own
+Tailscale network when "Away from home" is turned on. It is a Go program
+built on Tailscale's library, and these modules are compiled into it. All
+are under permissive licences; the full text of each is in
+`away/THIRD_PARTY_LICENSES.txt`, which ships with the server. The list and
+that file are made from the built program by `tools/away-licenses.py`.
+
+Tailscale is a trademark of Tailscale Inc. Krevon uses its open-source
+library to join a network the owner signs in to with their own account; it
+is not made or endorsed by Tailscale.
+
+| Module | Version | Licence |
+|---|---|---|
+| filippo.io/edwards25519 | v1.2.0 | BSD-3-Clause |
+| github.com/coder/websocket | v1.8.15 | ISC |
+| github.com/fxamacker/cbor/v2 | v2.9.3 | MIT |
+| github.com/gaissmai/bart | v0.29.0 | MIT |
+| github.com/go-json-experiment/json | v0.0.0-20260820222146-c27c302e5fc3 | BSD-3-Clause |
+| github.com/golang/groupcache | v0.0.0-20241129210726-2c02b8208cf8 | Apache-2.0 |
+| github.com/google/btree | v1.1.3 | Apache-2.0 |
+| github.com/hdevalence/ed25519consensus | v0.2.0 | BSD-3-Clause |
+| github.com/huin/goupnp | v1.3.0 | BSD-2-Clause |
+| github.com/klauspost/compress | v1.20.2 | Apache-2.0 |
+| github.com/mitchellh/go-ps | v1.0.0 | MIT |
+| github.com/pires/go-proxyproto | v0.15.0 | Apache-2.0 |
+| github.com/tailscale/hujson | v0.0.0-20260727124030-b80ff77dac4f | BSD-3-Clause |
+| github.com/tailscale/peercred | v0.0.0-20250107143737-35a0c7bd7edc | BSD-3-Clause |
+| github.com/tailscale/wireguard-go | v0.0.0-20261204003109-5d2f71d36889 | MIT |
+| github.com/x448/float16 | v0.8.4 | MIT |
+| go4.org/mem | v0.0.0-20240501181205-ae6ca9944745 | Apache-2.0 |
+| go4.org/netipx | v0.0.0-20260823151212-3075585bcbeb | BSD-3-Clause |
+| golang.org/x/crypto | v0.59.0 | BSD-3-Clause |
+| golang.org/x/exp | v0.0.0-20260908205506-85c1c2202aba | BSD-3-Clause |
+| golang.org/x/net | v0.62.0 | BSD-3-Clause |
+| golang.org/x/oauth2 | v0.37.0 | BSD-3-Clause |
+| golang.org/x/sync | v0.25.0 | BSD-3-Clause |
+| golang.org/x/sys | v0.50.0 | BSD-3-Clause |
+| golang.org/x/term | v0.48.0 | BSD-3-Clause |
+| golang.org/x/text | v0.44.0 | BSD-3-Clause |
+| golang.org/x/time | v0.16.0 | BSD-3-Clause |
+| gvisor.dev/gvisor | v0.0.0-20261117040555-0303b2605d5e | Apache-2.0 |
+| tailscale.com | v1.106.5 | BSD-3-Clause |
 
 ## The Linux player: system packages
 
@@ -392,8 +438,8 @@ Package Index publishes for each pinned version.
 | jsonschema | 4.26.0 | MIT |  |
 | jsonschema-specifications | 2025.9.1 | MIT |  |
 | mutagen | 1.48.1 | GPL-2.0-or-later | See the copyleft section. |
-| opentelemetry-api | 1.45.0 | Apache-2.0 | Asked for by `fastapi`. Not configured; sends nothing. |
-| pillow | 11.3.0 | MIT-CMU (HPND) | The wheel includes image and font libraries under permissive licences (FreeType under the FreeType Licence). |
+| opentelemetry-api | 1.45.3 | Apache-2.0 | Asked for by `fastapi`. Not configured; sends nothing. |
+| pillow | 13.0.0 | MIT-CMU (HPND) | The wheel includes image and font libraries under permissive licences (FreeType under the FreeType Licence). 12.3.0 on Python 3.10, which the newer release does not support. |
 | pydantic | 2.13.5 | MIT |  |
 | pydantic-core | 2.46.5 | MIT |  |
 | pyside6 | 6.11.0 | LGPL-3.0-only OR GPL-2.0-only OR GPL-3.0-only, or a commercial Qt licence | Qt for Python. See the copyleft section. |
@@ -699,6 +745,8 @@ them, and PicoDrive's terms do not allow that for money.
 
 | Component | Licence | When |
 |---|---|---|
+| yt-dlp (its single-file release, from `github.com/yt-dlp/yt-dlp`) | Unlicense. The file also carries yt-dlp's own bundled parts under their licences, listed in its repository. | When an admin sets up the YouTube import in the Commercial Vault (it is not installed with Krevon), presses **Update** in its YouTube downloader panel, or automatic updates for it are on. Kept in `runtime/tools/yt-dlp/`. |
+| Deno (its build for the machine, from `github.com/denoland/deno`) | MIT | The same. Kept in `runtime/tools/deno/`; yt-dlp runs it to work out YouTube's video addresses. |
 | Ollama and the language model you choose | Ollama: MIT. Models: each has its own licence. | Installed and run by you |
 | Game ROMs, console BIOS files, and all media | Yours to source lawfully | Never shipped |
 

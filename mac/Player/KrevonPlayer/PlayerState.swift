@@ -920,6 +920,12 @@ final class PlayerState: @unchecked Sendable {
         guard let data = try? Data(contentsOf: Storage.stateFile),
               let state = try? JSONDecoder().decode(PersistedPlayerState.self, from: data)
         else { return }
+        // "Start on the last channel" off: the first channel, as a new
+        // TV starts (Settings, or the server's TVs page; 2026-12-09).
+        guard SettingsStore.shared.current.recallLastChannel else {
+            NSLog("%@", "[PlayerState] starting on the first channel (Start on the last channel is off)")
+            return
+        }
         currentChannel = state.lastChannel
         if let c = state.lastChannel {
             NSLog("%@", "[PlayerState] restored last channel: \(c)")

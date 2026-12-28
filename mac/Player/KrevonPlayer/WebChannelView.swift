@@ -38,6 +38,40 @@ import AppKit
 struct WebChannelView: NSViewRepresentable {
     let url: URL
 
+    /// This Mac's pairing proof for a page that is the configured
+    /// server's own (the Guide), as a cookie the page's scripts can't
+    /// read. A server that answers known devices only refuses a request
+    /// without proof, and a page asks for its data, its pictures and its
+    /// sound by itself: with the cookie every one of those carries the
+    /// proof, the way the Linux and Windows players add it to every
+    /// request their web view makes. (1.2.18 added the token to the
+    /// page's fetch calls from a script: the Guide got its data and no
+    /// pictures, since an <img> takes no header.) nil for a page from
+    /// anywhere else, and for a Mac that isn't paired.
+    static func proofCookie(for url: URL) -> HTTPCookie? {
+        guard let token = MasterPairing.token(for: url), let host = url.host else { return nil }
+        var properties: [HTTPCookiePropertyKey: Any] = [
+            .name: MasterPairing.tokenCookie, .value: token, .domain: host, .path: "/",
+            HTTPCookiePropertyKey("HttpOnly"): "TRUE",
+        ]
+        if url.scheme?.lowercased() == "https" { properties[.secure] = "TRUE" }
+        return HTTPCookie(properties: properties)
+    }
+
+    /// Load `url` with the proof cookie in place first.
+    @MainActor
+    static func loadWithProof(_ view: WKWebView, _ url: URL) {
+        let request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalAndRemoteCacheData,
+                                 timeoutInterval: 60)
+        guard let cookie = proofCookie(for: url) else {
+            view.load(request)
+            return
+        }
+        view.configuration.websiteDataStore.httpCookieStore.setCookie(cookie) {
+            view.load(request)
+        }
+    }
+
     func makeCoordinator() -> Coordinator { Coordinator() }
 
     func makeNSView(context: Context) -> WKWebView {
@@ -70,11 +104,7 @@ struct WebChannelView: NSViewRepresentable {
         // changes 2026-04-25). Forcing reloadIgnoringLocalCacheData
         // on every fresh view ensures the bytes match what master
         // serves right now.
-        view.load(URLRequest(
-            url: url,
-            cachePolicy: .reloadIgnoringLocalAndRemoteCacheData,
-            timeoutInterval: 60
-        ))
+        Self.loadWithProof(view, url)
         // Register with the controller so HTTP route handlers
         // (PPVRoutes) can dispatch synthetic keypresses (PageUp /
         // PageDown / Enter) into the PPV browser as the user clicks
@@ -95,11 +125,7 @@ struct WebChannelView: NSViewRepresentable {
         if nsView.url != url {
             context.coordinator.cancelInjectTimers()
             context.coordinator.captureInjectConfig(url: url)
-            nsView.load(URLRequest(
-                url: url,
-                cachePolicy: .reloadIgnoringLocalAndRemoteCacheData,
-                timeoutInterval: 60
-            ))
+            Self.loadWithProof(nsView, url)
         }
     }
 

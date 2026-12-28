@@ -36,6 +36,10 @@ _log = logging.getLogger("Krevon.qt.master_health")
 POLL_INTERVAL_SECONDS = 5.0
 HTTP_TIMEOUT_SECONDS = 3.0
 FAILURES_BEFORE_SHOW = 2  # 2× POLL_INTERVAL = ~10s of silence
+# A warning in the log only for an outage this long: the master's own
+# restart (an update: 30-40 s) is expected and logged plainly
+# (2026-12-09: every update left a WARNING on every TV).
+FAILURES_BEFORE_WARNING = 24  # 2 minutes
 
 
 class MasterHealthMonitor(QObject):
@@ -114,10 +118,13 @@ class MasterHealthMonitor(QObject):
                         and self._reachable is not False):
                     self._reachable = False
                     self.master_reachable.emit(False)
-                    _log.warning(
+                    _log.info(
                         "master unreachable (%d consecutive failures)",
                         self._consecutive_failures,
                     )
+                if self._consecutive_failures == FAILURES_BEFORE_WARNING:
+                    _log.warning("master still unreachable after %d s",
+                                 int(FAILURES_BEFORE_WARNING * POLL_INTERVAL_SECONDS))
             # sleep in small chunks so stop() exits promptly
             slept = 0.0
             while slept < POLL_INTERVAL_SECONDS:

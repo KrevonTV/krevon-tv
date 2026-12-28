@@ -3,7 +3,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Printable guide - Krevon</title>
+    <title>Program Guide - Krevon</title>
     <link rel="stylesheet" href="/static/vendor/pure-min.css">
     <link rel="stylesheet" href="/static/vendor/grids-responsive-min.css">
     <link rel="stylesheet" id="theme-css" href="/static/themes/default.css?v=portal7">
@@ -126,7 +126,9 @@
     </style>
 </head>
 <body>
-    <script src="/static/common.js?v=portal81"></script>
+    <script src="/static/common.js?v=portal102"></script>
+    <script src="/static/help_panel.js"></script>
+    <script src="/static/help_topics.js"></script>
     <script src="/static/krevon_client.js"></script>
     <script>
     window.addEventListener('DOMContentLoaded', async () => {
@@ -138,13 +140,8 @@
         const content = `
             <div class="p-page-title">
                 <div>
-                    <h1>Printable guide</h1>
-                    <p class="desc">
-                        Generate a printable, 1980s-magazine-style guide booklet
-                        from your fleet's schedule + library metadata.
-                        Preview in the browser, download as PDF, or pick
-                        the booklet layout for fold-and-staple printing.
-                    </p>
+                    <h1>Program Guide</h1>
+                    <p class="desc">A printable guide booklet of the week's schedule.<button type="button" class="kh-q" data-help="program_guide" aria-label="About Program Guide" title="About Program Guide">?</button></p>
                 </div>
             </div>
 
@@ -212,7 +209,7 @@
             </div>
         `;
 
-        document.body.innerHTML = await window.krevonCommon.createPageLayout('Printable guide', content);
+        document.body.innerHTML = await window.krevonCommon.createPageLayout('Program Guide', content);
 
         document.getElementById('tvgPreview').addEventListener('click', () => onPreview(false));
         document.getElementById('tvgPdf').addEventListener('click', () => onGeneratePdf(false));
@@ -291,7 +288,7 @@
         const frame = document.getElementById('tvgPreviewFrame');
         _setStatus(forceRerender ? 'Rendering fresh preview…' : 'Rendering preview…', true);
         try {
-            const url = `/export/tvguide?${qs.toString()}`;
+            const url = `/export/program-guide?${qs.toString()}`;
             // Use srcdoc with a fetch so we can surface errors instead
             // of letting the iframe show a broken-page chrome.
             const res = await fetch(url, {cache: 'no-store'});
@@ -315,7 +312,7 @@
         const extra = {format: 'pdf', async: 'true'};
         if (forceRerender) extra.force = 'true';
         const qs = _formParams(extra);
-        const kickUrl = `/export/tvguide?${qs.toString()}`;
+        const kickUrl = `/export/program-guide?${qs.toString()}`;
         const startedAt = Date.now();
         _setStatus('Starting PDF render…', true);
 
@@ -341,7 +338,7 @@
         }
 
         const tid = task.task_id;
-        const statusUrl = task.status_url || `/export/tvguide/status/${tid}`;
+        const statusUrl = task.status_url || `/export/program-guide/status/${tid}`;
         const POLL_MS = 2000;
         const MAX_MS = 20 * 60 * 1000;  // 20 minute cap
 
@@ -386,11 +383,11 @@
     }
 
     async function _downloadByFilename(filename) {
-        // Re-uses the existing /export/tvguide/file/<filename>
+        // Re-uses the existing /export/program-guide/file/<filename>
         // endpoint so the cached PDF gets the right Content-
         // Disposition + media-type and we get a real Save-As dialog.
         const a = document.createElement('a');
-        a.href = `/export/tvguide/file/${encodeURIComponent(filename)}`;
+        a.href = `/export/program-guide/file/${encodeURIComponent(filename)}`;
         a.download = filename;
         document.body.appendChild(a);
         a.click();
@@ -401,7 +398,7 @@
         const host = document.getElementById('tvgHistory');
         if (!host) return;
         try {
-            const res = await fetch('/export/tvguide/list', {cache: 'no-store'});
+            const res = await fetch('/export/program-guide/list', {cache: 'no-store'});
             if (!res.ok) throw new Error(`HTTP ${res.status}`);
             const data = await res.json();
             const files = (data.files || []).slice().reverse();
@@ -440,7 +437,7 @@
     }
 
     function downloadCached(filename) {
-        const url = `/export/tvguide/file/${encodeURIComponent(filename)}`;
+        const url = `/export/program-guide/file/${encodeURIComponent(filename)}`;
         const a = document.createElement('a');
         a.href = url;
         a.download = filename;
@@ -452,7 +449,7 @@
     async function deleteCached(filename) {
         if (!confirm(`Delete cached PDF\n\n${filename}?`)) return;
         try {
-            const res = await fetch(`/export/tvguide/file/${encodeURIComponent(filename)}`, {method: 'DELETE'});
+            const res = await fetch(`/export/program-guide/file/${encodeURIComponent(filename)}`, {method: 'DELETE'});
             if (!res.ok) throw new Error(`HTTP ${res.status}`);
             await refreshHistory();
         } catch (e) {

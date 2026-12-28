@@ -327,14 +327,17 @@
 				CODE_SIGN_ENTITLEMENTS = KrevonPlayer/KrevonPlayer.entitlements;
 				"CODE_SIGN_IDENTITY[sdk=macosx*]" = "Apple Development";
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 10203;
+				CURRENT_PROJECT_VERSION = 10227;
 				DEVELOPMENT_TEAM = VW5CBW8GBR;
 				ENABLE_APP_SANDBOX = NO;
 				ENABLE_HARDENED_RUNTIME = YES;
 				ENABLE_PREVIEWS = YES;
 				ENABLE_USER_SELECTED_FILES = readonly;
 				GENERATE_INFOPLIST_FILE = YES;
-				HEADER_SEARCH_PATHS = "$(PROJECT_DIR)/KrevonPlayer/Vendor/Engine/include";
+				HEADER_SEARCH_PATHS = (
+					"$(PROJECT_DIR)/KrevonPlayer/Vendor/Engine/include",
+					"$(PROJECT_DIR)/../Vendor/Away/include",
+				);
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.entertainment";
 				INFOPLIST_KEY_NSBluetoothAlwaysUsageDescription = "KrevonPlayer pairs with Bluetooth game controllers for game rentals and (optionally) with a Bluetooth TV remote.";
 				INFOPLIST_KEY_NSBluetoothPeripheralUsageDescription = "KrevonPlayer pairs with Bluetooth game controllers for game rentals and (optionally) with a Bluetooth TV remote.";
@@ -344,9 +347,16 @@
 				INFOPLIST_KEY_NSMicrophoneUsageDescription = "KrevonPlayer captures system audio so Live TV viewers on your network hear what's playing on this Mac.";
 				LD_RUNPATH_SEARCH_PATHS = "@executable_path/Frameworks";
 				"LD_RUNPATH_SEARCH_PATHS[sdk=macosx*]" = "@executable_path/../Frameworks";
-				LIBRARY_SEARCH_PATHS = "$(PROJECT_DIR)/KrevonPlayer/Vendor/Engine";
+				LIBRARY_SEARCH_PATHS = (
+					"$(PROJECT_DIR)/KrevonPlayer/Vendor/Engine",
+					"$(PROJECT_DIR)/../Vendor/Away/macos",
+				);
 				MACOSX_DEPLOYMENT_TARGET = 15.0;
-				MARKETING_VERSION = 1.2.3;
+				OTHER_LDFLAGS = (
+					"-lkrevonaway",
+					"-lresolv",
+				);
+				MARKETING_VERSION = 1.2.27;
 				PRODUCT_BUNDLE_IDENTIFIER = tv.krevon.player;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				REGISTER_APP_GROUPS = YES;
@@ -374,14 +384,17 @@
 				CODE_SIGN_ENTITLEMENTS = KrevonPlayer/KrevonPlayer.entitlements;
 				"CODE_SIGN_IDENTITY[sdk=macosx*]" = "Apple Development";
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 10203;
+				CURRENT_PROJECT_VERSION = 10227;
 				DEVELOPMENT_TEAM = VW5CBW8GBR;
 				ENABLE_APP_SANDBOX = NO;
 				ENABLE_HARDENED_RUNTIME = YES;
 				ENABLE_PREVIEWS = YES;
 				ENABLE_USER_SELECTED_FILES = readonly;
 				GENERATE_INFOPLIST_FILE = YES;
-				HEADER_SEARCH_PATHS = "$(PROJECT_DIR)/KrevonPlayer/Vendor/Engine/include";
+				HEADER_SEARCH_PATHS = (
+					"$(PROJECT_DIR)/KrevonPlayer/Vendor/Engine/include",
+					"$(PROJECT_DIR)/../Vendor/Away/include",
+				);
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.entertainment";
 				INFOPLIST_KEY_NSBluetoothAlwaysUsageDescription = "KrevonPlayer pairs with Bluetooth game controllers for game rentals and (optionally) with a Bluetooth TV remote.";
 				INFOPLIST_KEY_NSBluetoothPeripheralUsageDescription = "KrevonPlayer pairs with Bluetooth game controllers for game rentals and (optionally) with a Bluetooth TV remote.";
@@ -391,9 +404,16 @@
 				INFOPLIST_KEY_NSMicrophoneUsageDescription = "KrevonPlayer captures system audio so Live TV viewers on your network hear what's playing on this Mac.";
 				LD_RUNPATH_SEARCH_PATHS = "@executable_path/Frameworks";
 				"LD_RUNPATH_SEARCH_PATHS[sdk=macosx*]" = "@executable_path/../Frameworks";
-				LIBRARY_SEARCH_PATHS = "$(PROJECT_DIR)/KrevonPlayer/Vendor/Engine";
+				LIBRARY_SEARCH_PATHS = (
+					"$(PROJECT_DIR)/KrevonPlayer/Vendor/Engine",
+					"$(PROJECT_DIR)/../Vendor/Away/macos",
+				);
 				MACOSX_DEPLOYMENT_TARGET = 15.0;
-				MARKETING_VERSION = 1.2.3;
+				OTHER_LDFLAGS = (
+					"-lkrevonaway",
+					"-lresolv",
+				);
+				MARKETING_VERSION = 1.2.27;
 				PRODUCT_BUNDLE_IDENTIFIER = tv.krevon.player;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				REGISTER_APP_GROUPS = YES;

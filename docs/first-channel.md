@@ -151,11 +151,9 @@ Without a TMDB key, titles come from file names and there is no artwork. See
    | Template | What you get |
    |---|---|
    | **Standard** | A scheduled TV channel with time slots, commercials and bumps |
-   | **Loop** | One folder played continuously. No schedule. Tuning back restarts it. |
-   | **Playlist** | A shuffle of one folder on a real time-anchored schedule. Tuning back resumes in the right place. Optional bumps. |
+   | **Playlist** | One folder on a schedule that keeps going, shuffled or in order. Every TV shows the same video. Optional bumps. |
    | **Music** | Random rotation from a music folder with a now-playing display |
-   | **Web Page** | A web page shown as a channel |
-   | **Streaming** | External stream URLs |
+   | **Radio** | Your songs by the time of day, the same second on every TV. See [Radio stations](#radio-stations). |
 
    For a first channel, pick **Standard**.
 4. Fill in the form:
@@ -163,7 +161,7 @@ Without a TMDB key, titles come from file names and there is no artwork. See
      `KREV`.
    - **Channel number**: must be unique. Some numbers are reserved. See
      [Built-in channels](#built-in-channels).
-   - Under **Scheduling**: the break length in seconds (120 in the template),
+   - Under **Breaks and commercials**: the break length in seconds (120 in the template),
      where breaks go, and the **Commercials** setting (see
      [Stations without commercials](#stations-without-commercials)).
    - Leave the rest at the defaults for now.
@@ -207,7 +205,7 @@ Useful to know:
   not reset the position either. Only **Start over** does.
 - Hours with no rule are filled from the station's fallback content if you
   set one. Set a house-wide fallback under **Server**, tab **Features**,
-  section **Scheduling**. Pick a tag with a mix of short and long items.
+  **Schedules** tab, **Fallback content**. Pick a tag with a mix of short and long items.
   Without a fallback, a gap of up to an hour gets a station break
   (commercials and the station's bumps), and a longer gap shows the off-air
   screen. A commercial-free station shows the off-air screen.
@@ -276,8 +274,12 @@ you can:
 - tag ads as seasonal, so they only play during their holiday's dates,
 - split a long recording into single ads, and review the pieces before they
   join the library,
-- import ads from an archive.org item, or from a video or playlist URL
-  through yt-dlp.
+- import ads from an archive.org item,
+- import ads from a video or playlist address. This one is a switch, off on a
+  new server: **Server**, tab **Features**, **Commercials** tab. The Vault then
+  offers to download the two tools it needs (yt-dlp and Deno, from their own
+  releases on GitHub) and keeps them up to date. It can also go back to the
+  version before.
 
 Content note: importing downloads third-party material. You are responsible
 for having the right to download and use it, and for following the source
@@ -329,7 +331,7 @@ Several stations can share one bump folder.
 
 **Coming Up Next.** A station can show a generated "Coming Up Next" card at
 the end of each programme. Turn it on in the station form under
-**Scheduling**. It takes effect at the next rebuild.
+**Breaks and commercials**. It takes effect at the next rebuild.
 
 **Loudness.** Loudness leveling is on by default. It pulls loud ads toward
 programme level at playback time.
@@ -345,10 +347,10 @@ can edit their display names and guide descriptions.
 |---|---|---|
 | 1 | **Guide** | The Guide |
 | 2 | **Weather** | Weather for one location |
-| 3 | **PPV** | Pay-per-view movies |
+| 3 | **Movies** or **PPV** | Your movies on demand, with or without rentals |
 | 4 | **Games** | Game rental browser |
 | 5 | **TV Shows** | On-demand show library |
-| 6 | **Music** | On-demand music library: artists, albums, playlists |
+| 6 | **Music** | On-demand music library, with mixes, radio and podcasts |
 | 99 | **Studio** | On-TV station manager, behind a PIN |
 | 401–410 | Game rental slots | Five NES and five SNES slots by default |
 
@@ -379,20 +381,24 @@ shows Indianapolis, Indiana until you change it.
 Forecast data needs no key. Severe-weather alerts work for locations in the
 United States only. See [PRIVACY.md](../PRIVACY.md) for what is sent where.
 
-### PPV (channel 3)
+### Movies or PPV (channel 3)
 
-PPV lists the movies in your movies root. A viewer "rents" a movie with
-credits.
+Channel 3 shows the movies in your movies root, in one of two ways. Choose
+under **Server**, tab **Features**, **Channels** tab, **Movies**, with the
+**PPV** switch:
+
+- **PPV off:** a Movies hub. Every movie plays, and each person has their own
+  place, My List and suggestions.
+- **PPV on:** pay-per-view. A viewer "rents" a movie with credits.
+
+With PPV on:
 
 - Each week starts with an allowance of 5 credits. A movie costs 1 credit.
   Watching it again in the same week is free. The allowance resets on Monday
-  at midnight and does not roll over. Change it under **Server**, tab
-  **Features**, section **Credits**.
+  at midnight and does not roll over. Change it on the same card.
 - A rental that is stopped within the first 10 minutes is refunded.
 - Movie titles, descriptions and posters are edited under **Movies** in the
   sidebar. An admin PIN, set there, is needed to grant bonus credits.
-- Credits can be switched off on that page. Then every movie plays without a
-  rental.
 
 ### Games (channel 4)
 
@@ -415,13 +421,14 @@ schedule. The same library is under **TV Shows** in the portal.
 
 ### Music (channel 6)
 
-An on-demand hub on the TV for the music in your library. Browse by artist,
-album or playlist and play what you pick; the remote's play/pause and
-forward/back buttons control playback. It needs no schedule and plays from
-your **music** library root. Until that root has music in it, the channel
-says so and tells you where to add a folder. The **Music Channels** switch
-under **Server**, tab **Features**, hides it together with your own music
-stations.
+An on-demand hub on the TV for the music in your library: what was played
+recently, mixes made each day from your own songs, artists, albums, playlists,
+decades and kinds of music, and podcasts. Pick something and play it; the
+remote's play/pause and forward/back buttons control playback. It needs no
+schedule and plays from your **music** library root. Until that root has music
+in it, the channel says so and tells you where to add a folder. The **Music**
+switch under **Server**, tab **Features**, hides it together with your own
+music stations.
 
 ### Studio (channel 99)
 
@@ -437,7 +444,7 @@ own that plays by itself:
 1. **Stations**, **+ New Station**, template **Music**.
 2. A new Music channel plays your whole music folder (the **music** row of
    Library Roots). To play only part of it, a genre or one artist, open
-   **Content source** and pick a subfolder for **Content directory** with
+   **What it plays** and pick a subfolder for **Content directory** with
    **Browse**.
 3. Pick a free channel number. Channel 6 belongs to Music.
 4. Save.
@@ -446,8 +453,27 @@ A music station plays a random rotation and shows the artist, album, track
 and cover art. Cover art comes from the files' embedded images. If a file has
 none, the master looks the album up on MusicBrainz and the Cover Art Archive.
 
+### Radio stations
+
+A radio station plays your songs by the time of day, the same second on every
+TV, and is in the Guide.
+
+1. **Stations**, **+ New Station**, template **Radio**.
+2. Give it a **Network name** and a free **Channel number**.
+3. **Playlist folder** is your whole music folder already. To play only part
+   of it, pick a folder inside it with **Browse**.
+4. Under **Dayparts**, say what plays when: the days, the hours, and the
+   genres, decades or artists. An empty box means any, and at times no
+   daypart covers, the whole folder plays.
+5. Click **Save**.
+
+An artist doesn't come back within a few songs, nor a song within some hours;
+**Rotation** sets both.
+
+### Music videos
+
 Music videos are video files. Put them in a folder mapped as the `other`
-category and play them with a loop or playlist station. The station form has
+category and play them with a playlist station. The station form has
 a **Music video info strap** switch that shows artist and song details on
 screen.
 

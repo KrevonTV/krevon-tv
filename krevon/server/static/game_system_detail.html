@@ -303,7 +303,9 @@
 </head>
 <body>
     <script src="/static/krevon_client.js"></script>
-    <script src="/static/common.js?v=portal81"></script>
+    <script src="/static/common.js?v=portal102"></script>
+    <script src="/static/help_panel.js"></script>
+    <script src="/static/help_topics.js"></script>
     <script src="/static/games_systems.js"></script>
     <script src="/static/library_edit_modal.js"></script>
     <script>
@@ -324,6 +326,14 @@
         async function initPage() {
             const params = new URLSearchParams(location.search);
             currentSystem = (params.get('system') || '').toLowerCase();
+            // Watch: a system's page is a place in the Games hub
+            // (2026-12-16); an old link to this page goes there. Admin and
+            // a TV box's portal: the page below.
+            if (window.krevonCommon && window.krevonCommon.settleSide
+                    && (await window.krevonCommon.settleSide()) === 'watch') {
+                location.replace('/static/games.html' + (currentSystem ? '#/system/' + encodeURIComponent(currentSystem) : ''));
+                return;
+            }
             if (!currentSystem) {
                 document.body.innerHTML = '<p style="padding:2em">Missing ?system= parameter. <a href="/static/games.html">Back to systems</a></p>';
                 return;

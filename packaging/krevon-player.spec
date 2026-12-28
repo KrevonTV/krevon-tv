@@ -116,6 +116,20 @@ for cand in _sdl_cands:
 else:
     print("SPEC: *** WARNING SDL2.dll NOT FOUND (games input/audio off) ***", _sdl_cands)
 
+# Away from home (krevon/away_player.py): the program that puts this TV on
+# its owner's Tailscale network, built for Windows from away/ (a plain Go
+# program) by the release script on the Mac and placed at away/bin/ before
+# this runs. krevon/away_net.py finds it at <code>/away/bin/. Copied as it
+# is (a data file: PyInstaller has nothing to work out about it) and signed
+# with the rest.
+_away = os.path.join(REPO, "away", "bin", "krevon-away.exe")
+if os.path.exists(_away):
+    datas.append((_away, os.path.join("away", "bin")))
+    datas.append((os.path.join(REPO, "away", "THIRD_PARTY_LICENSES.txt"), "licenses"))
+    print("SPEC: bundling krevon-away.exe")
+else:
+    print("SPEC: *** WARNING krevon-away.exe NOT FOUND (Away from home off on this TV) ***", _away)
+
 # App icon — the same artwork as the macOS player (generated from
 # krevon-apple's AppIcon 1024px master into a multi-size .ico). Embedded
 # into KrevonPlayer.exe so the taskbar / Alt-Tab / shortcut all show it.

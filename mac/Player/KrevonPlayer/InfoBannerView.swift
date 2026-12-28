@@ -23,6 +23,7 @@
 //  file, so its banner looks the same.
 //
 
+import ImageIO
 import SwiftUI
 #if os(macOS)
 import AppKit
@@ -57,7 +58,7 @@ struct InfoBannerView: View {
             // the right so the show title doesn't run under it.
             HStack(alignment: .center, spacing: columnGap) {
                 if let url = banner.imageURL {
-                    AsyncImage(url: url) { phase in
+                    ProvenImage(url: url) { phase in
                         switch phase {
                         case .success(let image):
                             image
@@ -197,5 +198,75 @@ struct InfoBannerView: View {
     private var badgeWidth: CGFloat {
         // Pessimistic: assume "999" + a long network name.
         max(bannerHeight * 0.45 * 1.8, bannerHeight * 0.7)
+    }
+}
+
+// MARK: - A picture that may be the server's
+
+/// `AsyncImage`, asked with this device's pairing proof (2026-12-13).
+///
+/// The system's `AsyncImage` sends a bare request. A channel's logo and
+/// an episode's still are the server's, and a server that answers known
+/// devices only refuses a request without the token: the banner, the
+/// Guide and the phone's info sheet showed no pictures. This has the
+/// same shape (a URL and a closure over `AsyncImagePhase`), and fetches
+/// through `masterData`, which adds the token when (and only when) the
+/// picture really is the configured server's; a picture from anywhere
+/// else (TMDB) gets a plain request, as before.
+struct ProvenImage<Content: View>: View {
+    private let url: URL?
+    private let content: (AsyncImagePhase) -> Content
+    @State private var phase: AsyncImagePhase = .empty
+
+    init(url: URL?, @ViewBuilder content: @escaping (AsyncImagePhase) -> Content) {
+        self.url = url
+        self.content = content
+    }
+
+    var body: some View {
+        content(phase)
+            .task(id: url) {
+                // Another picture now: the last one isn't shown in its place.
+                if !ProvenPictures.has(url) { phase = .empty }
+                phase = await ProvenPictures.phase(for: url)
+            }
+    }
+}
+
+/// The pictures `ProvenImage` has fetched, kept while the app runs (a
+/// channel's logo is asked for at every tune).
+@MainActor
+enum ProvenPictures {
+    private static let kept: NSCache<NSURL, CGImage> = {
+        let cache = NSCache<NSURL, CGImage>()
+        cache.countLimit = 120
+        return cache
+    }()
+
+    static func has(_ url: URL?) -> Bool {
+        guard let url else { return false }
+        return kept.object(forKey: url as NSURL) != nil
+    }
+
+    static func phase(for url: URL?) async -> AsyncImagePhase {
+        guard let url else { return .empty }
+        if let hit = kept.object(forKey: url as NSURL) {
+            return .success(Image(decorative: hit, scale: 1))
+        }
+        var request = URLRequest(url: url)
+        request.timeoutInterval = 20
+        do {
+            let (data, response) = try await URLSession.shared.masterData(for: request)
+            let code = (response as? HTTPURLResponse)?.statusCode ?? 200
+            guard code < 400,
+                  let source = CGImageSourceCreateWithData(data as CFData, nil),
+                  let picture = CGImageSourceCreateImageAtIndex(source, 0, nil) else {
+                return .failure(URLError(.cannotDecodeContentData))
+            }
+            kept.setObject(picture, forKey: url as NSURL)
+            return .success(Image(decorative: picture, scale: 1))
+        } catch {
+            return .failure(error)
+        }
     }
 }

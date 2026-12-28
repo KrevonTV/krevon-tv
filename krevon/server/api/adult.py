@@ -54,6 +54,12 @@ _PIN_LIMIT = AttemptLimiter(
     lockout_seconds=60,
     name="failed PIN attempt",
 )
+# Callers from outside share one address, so the limit above is one limit
+# for all of them (review 2026-10-03): they share an hourly budget too.
+from krevon.server.api._rate_limit import (  # noqa: E402
+    OUTSIDE as _OUTSIDE, from_outside as _from_outside, outside_pin_budget as _outside_pin_budget)
+
+_OUTSIDE_PIN_LIMIT = _outside_pin_budget("failed PIN attempt")
 
 _lock = threading.Lock()
 # token → expires_at (epoch seconds)
@@ -143,7 +149,8 @@ def require_adult_token(
     request: Request,
     token: Optional[str] = Header(None, alias="X-Adult-Token"),
 ) -> str:
-    """FastAPI dependency: gates an adult-management endpoint.
+    """FastAPI dependency: gates an adult-management endpoint (refused
+    while the Adult channels switch is off, krevon/adult_feature.py).
 
     Two paths in:
       1. Legacy PIN-token path. Caller sends X-Adult-Token from the
@@ -158,6 +165,9 @@ def require_adult_token(
     actual channel tune on a real TV in front of guests) is
     UNTOUCHED and stays in place; that's a different surface.
     """
+    from krevon import adult_feature
+    if not adult_feature.adult_on():
+        raise HTTPException(status_code=409, detail=adult_feature.OFF_MESSAGE)
     if _validate_token(token):
         return token  # type: ignore[return-value]
     # Capability bypass.
@@ -221,9 +231,7 @@ def adult_gated_channels():
     sm = StationManager()
     channels: list = []
     for s in (sm.stations or []):
-        if (str(s.get("network_type") or "")).lower() != "loop":
-            continue
-        cd = (s.get("content_dir") or "").strip().rstrip("/")
+        cd = _station_folder(s)
         if not cd:
             continue
         if cd == adult_root or cd.startswith(adult_root + "/"):
@@ -240,14 +248,17 @@ def adult_status():
     (PIN configured → unlock form), or — when the page presents a
     valid token — unlocked content. Returns no PIN material."""
     _migrate_adult_pin_if_needed()
-    from krevon import secrets_store as _ss
-    return {"pin_configured": _ss.has_adult_pin()}
+    from krevon import adult_feature, secrets_store as _ss
+    return {"pin_configured": _ss.has_adult_pin(), "switched_on": adult_feature.adult_on()}
 
 
 @router.post("/setup-pin")
 def adult_setup_pin(body: _PinBody, request: Request):
     """One-time: set the initial PIN. Only callable when no adult PIN
     is set. After this returns OK, every subsequent visit is gated."""
+    from krevon import adult_feature
+    if not adult_feature.adult_on():
+        raise HTTPException(status_code=409, detail=adult_feature.OFF_MESSAGE)
     _migrate_adult_pin_if_needed()
     from krevon import secrets_store as _ss
     if _ss.has_adult_pin():
@@ -274,8 +285,14 @@ def adult_setup_pin(body: _PinBody, request: Request):
 def adult_unlock(body: _PinBody, request: Request):
     """Validate the PIN. On match: return a token. On mismatch: 401 +
     record the attempt for rate-limiting."""
+    from krevon import adult_feature
+    if not adult_feature.adult_on():
+        raise HTTPException(status_code=409, detail=adult_feature.OFF_MESSAGE)
     ip = _client_ip(request)
     _PIN_LIMIT.check(ip)
+    outside = _from_outside(request)
+    if outside:
+        _OUTSIDE_PIN_LIMIT.check(_OUTSIDE)
     _migrate_adult_pin_if_needed()
     from krevon import secrets_store as _ss
     if not _ss.has_adult_pin():
@@ -285,6 +302,8 @@ def adult_unlock(body: _PinBody, request: Request):
         )
     if not _ss.verify_adult_pin(body.pin or ""):
         _PIN_LIMIT.record(ip, ok=False)
+        if outside:
+            _OUTSIDE_PIN_LIMIT.record(_OUTSIDE, ok=False)
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Wrong PIN.",
@@ -490,13 +509,21 @@ def adult_set_visibility(body: _VisibilityBody,
 # ---------------------------------------------------------------
 
 
+def _station_folder(station: Dict[str, Any]) -> str:
+    """The folder a playlist or loop station plays ("" for any other
+    kind). Loop stations are playlist stations now (2026-12-08,
+    krevon/loop_stations.py); an adult channel is either, by its folder."""
+    kind = (str(station.get("network_type") or "")).lower()
+    if kind not in ("playlist", "loop"):
+        return ""
+    return (station.get("playlist_dir") or station.get("content_dir") or "").strip().rstrip("/")
+
+
 def _is_adult_station(station: Dict[str, Any]) -> bool:
-    """An "adult station" is any loop station whose content_dir is
-    under library_roots.adult. We don't tag a station with a flag —
-    it's purely derived from network_type + content_dir membership."""
-    if (str(station.get("network_type") or "")).lower() != "loop":
-        return False
-    content_dir = (station.get("content_dir") or "").strip()
+    """An "adult station" is a playlist (formerly loop) station whose
+    folder is under library_roots.adult. We don't tag a station with a
+    flag — it's purely derived from its kind and folder."""
+    content_dir = _station_folder(station)
     if not content_dir:
         return False
     cfg = _get_main_config()
@@ -541,8 +568,9 @@ def _validate_adult_station_body(body: _AdultStationBody, adult_root: str) -> No
 @router.post("/stations")
 def adult_create_station(body: _AdultStationBody,
                          _token: str = Depends(require_adult_token)):
-    """Create a new adult-loop station. content_dir must be under
-    library_roots.adult; the station is forced to network_type=loop."""
+    """Create a new adult station. content_dir must be under
+    library_roots.adult; the station is a playlist of it (scheduled, so
+    every TV shows the same video), its schedule made at once."""
     adult_root = _adult_root_or_400()
     _validate_adult_station_body(body, adult_root)
 
@@ -556,8 +584,10 @@ def adult_create_station(body: _AdultStationBody,
     station_conf: Dict[str, Any] = {
         "network_name": body.network_name.strip(),
         "channel_number": int(body.channel_number),
-        "network_type": "loop",
+        "network_type": "playlist",
+        "playlist_dir": body.content_dir.strip(),
         "content_dir": body.content_dir.strip(),
+        "playlist_order": "shuffle",
         "hidden": bool(body.hidden),
     }
 
@@ -571,6 +601,9 @@ def adult_create_station(body: _AdultStationBody,
             status_code=409 if "already" in (message or "").lower() else 400,
             detail=message,
         )
+    # A playlist plays from its schedule: made now, not left dark.
+    from krevon import loop_stations
+    loop_stations.schedule_in_background(station_conf["network_name"])
     return {"ok": True, "station_conf": station_conf, "file_path": file_path}
 
 
@@ -599,8 +632,10 @@ def adult_update_station(network_name: str, body: _AdultStationBody,
     station_conf: Dict[str, Any] = {
         "network_name": body.network_name.strip(),
         "channel_number": int(body.channel_number),
-        "network_type": "loop",
+        "network_type": "playlist",
+        "playlist_dir": body.content_dir.strip(),
         "content_dir": body.content_dir.strip(),
+        "playlist_order": existing.get("playlist_order") or "shuffle",
         "hidden": bool(body.hidden),
     }
 
@@ -611,6 +646,10 @@ def adult_update_station(network_name: str, body: _AdultStationBody,
     )
     if not success:
         raise HTTPException(status_code=400, detail=message)
+    # Another folder: the schedule from now plays it.
+    if _station_folder(existing) != body.content_dir.strip().rstrip("/"):
+        from krevon import loop_stations
+        loop_stations.schedule_in_background(station_conf["network_name"], replace=True)
     return {"ok": True, "station_conf": station_conf, "file_path": file_path}
 
 

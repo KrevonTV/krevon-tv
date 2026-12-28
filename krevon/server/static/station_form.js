@@ -83,6 +83,14 @@
     // Field widgets — each returns HTML for one form row
     // ----------------------------------------------------------
 
+    // The "?" beside a field's name, opening its help (help_panel.js);
+    // the field keeps one short line under it (2026-12-09).
+    function helpQ(opts, label) {
+        return opts && opts.topic
+            ? `<button type="button" class="kh-q" data-help="${escHtml(opts.topic)}" aria-label="About ${escHtml(label)}" title="About ${escHtml(label)}">?</button>`
+            : '';
+    }
+
     function textRow(key, label, opts = {}) {
         const placeholder = opts.placeholder || '';
         const help = opts.help || '';
@@ -128,9 +136,9 @@
             : '';
         return `
             <div class="sf-field" data-field-row="${key}">
-                <label>${escHtml(label)}</label>
+                <label>${escHtml(label)}${helpQ(opts, label)}</label>
                 <div style="display:flex; align-items:center;">
-                    <input type="text" data-field="${key}" placeholder="${escHtml(placeholder)}" style="flex:1;">
+                    <input type="text" data-field="${key}" placeholder="${escHtml(placeholder)}"${opts.maxLength ? ` maxlength="${opts.maxLength}"` : ''} style="flex:1;">
                     ${browse}
                     ${upload}
                 </div>
@@ -161,7 +169,7 @@
         const help = opts.help || '';
         return `
             <div class="sf-field" data-field-row="${key}">
-                <label>${escHtml(label)}</label>
+                <label>${escHtml(label)}${helpQ(opts, label)}</label>
                 <input type="number" data-field="${key}" data-type="number" ${min} ${max} ${step} placeholder="${escHtml(placeholder)}">
                 ${help ? `<div class="sf-help">${escHtml(help)}</div>` : ''}
             </div>`;
@@ -175,7 +183,7 @@
                 <label class="sf-ios-toggle">
                     <input type="checkbox" data-field="${key}" data-type="bool"${dflt}>
                     <span class="sf-ios-track" aria-hidden="true"></span>
-                    <span class="sf-ios-label">${escHtml(label)}</span>
+                    <span class="sf-ios-label">${escHtml(label)}${helpQ(opts, label)}</span>
                 </label>
                 ${help ? `<div class="sf-help">${escHtml(help)}</div>` : ''}
             </div>`;
@@ -208,7 +216,7 @@
         }).join('');
         return `
             <div class="sf-field" data-field-row="${key}">
-                <label>${escHtml(label)}</label>
+                <label>${escHtml(label)}${helpQ(opts, label)}</label>
                 <select data-field="${key}">
                     <option value="">— Default —</option>
                     ${optsHtml}
@@ -224,7 +232,7 @@
         const rows = opts.rows || 3;
         return `
             <div class="sf-field" data-field-row="${key}">
-                <label>${escHtml(label)}</label>
+                <label>${escHtml(label)}${helpQ(opts, label)}</label>
                 <textarea data-field="${key}" rows="${rows}" placeholder="${escHtml(placeholder)}"${list}></textarea>
                 ${help ? `<div class="sf-help">${escHtml(help)}</div>` : ''}
             </div>`;
@@ -247,7 +255,7 @@
                  data-browse-default="${escHtml(browseDefault)}"
                  data-browse-extensions="${escHtml(exts)}"
                  data-placeholder="${escHtml(placeholder)}">
-                <label>${escHtml(label)}</label>
+                <label>${escHtml(label)}${helpQ(opts, label)}</label>
                 <div class="sf-list-rows" data-file-list-rows="${key}"></div>
                 <button type="button" class="p-btn p-btn-outline" data-file-list-add="${key}" style="font-size:0.85em; margin-top:0.4em;">+ Add</button>
                 ${help ? `<div class="sf-help">${escHtml(help)}</div>` : ''}
@@ -271,7 +279,8 @@
                 <div class="sf-grid-2">
                     ${textRow('network_name', 'Network name', {
                         placeholder: 'e.g. AfterHours',
-                        help: 'Required. Short name shown on the channel banner. Renaming this renames the station\'s config file too.',
+                        maxLength: 16,
+                        help: 'Required. Up to 16 characters, so it fits the Guide and the Program Guide. Shown on the channel banner. Renaming this renames the station\'s config file too.',
                     })}
                     ${numberRow('channel_number', 'Channel number', {
                         min: 1,
@@ -281,10 +290,15 @@
                 ${selectRow('network_type', 'Channel type', [
                     ['standard', 'Standard (scheduled TV channel)'],
                     ['music', 'Music (random audio rotation with art overlay)'],
-                    ['loop', 'Loop (single content folder, plays in rotation)'],
-                    ['playlist', 'Playlist (folder shuffle on a real time-anchored schedule — tune-back resumes correctly)'],
-                    ['web', 'Web (renders an HTML page on the TV)'],
-                    ['streaming', 'Streaming (HLS/DASH stream URLs)'],
+                    ['playlist', 'Playlist (a folder on a schedule, shuffled or in order — tune-back resumes correctly)'],
+                    // Loop stations are playlist stations now (2026-12-08);
+                    // kept (disabled) so an old file shows its value.
+                    { value: 'loop', label: 'Loop (now a Playlist)', disabled: true },
+                    // Web is Krevon's own channels' kind; Streaming is
+                    // retired (2026-12-08). Kept (disabled) so an existing
+                    // one shows its value; neither can be made any more.
+                    { value: 'web', label: "Web (Krevon's own channels)", disabled: true },
+                    { value: 'streaming', label: 'Streaming (retired)', disabled: true },
                     // Guide + emulator are auto-provisioned only — Guide on
                     // ch 1, emulator slots in the rental pool band. Options
                     // kept (disabled) so editing an existing system-station
@@ -322,19 +336,14 @@
             title: 'On-screen banner',
             types: 'standard,loop,playlist,music,web,streaming,guide,emulator',
             html: () => `
-                <div class="sf-help" style="margin: -0.3em 0 0.7em 0;">
-                    Shown briefly when someone tunes to this channel. Modeled on a cable-TV "now showing" banner.
-                    <span class="sf-types-standard">For this standard station, the title + subtitle below are used as fallback when live show metadata isn't available (e.g. between scheduled blocks).</span>
-                    <span class="sf-types-loop sf-types-music sf-types-web sf-types-streaming sf-types-guide">For this station type, the title + subtitle below are always shown (this type doesn't carry per-program episode metadata).</span>
-                    <span class="sf-types-emulator">Game-rental slots populate these automatically at rental time (console as title, game as subtitle); fill in here only if you want a default for an idle slot.</span>
-                </div>
+                <div class="sf-help" style="margin: -0.3em 0 0.7em 0;">Shown briefly when someone tunes in.<button type="button" class="kh-q" data-help="station_banner" aria-label="About Channel banner" title="About Channel banner">?</button></div>
                 ${textRow('channel_logo', 'Channel logo', {
                     placeholder: 'e.g. runtime/channel_logos/testnbc.png',
                     browse: 'runtime/channel_logos',
                     browseFile: true,
                     browseExtensions: 'png,jpg,jpeg,webp,gif',
                     upload: true,
-                    help: 'Image shown on the left side of the banner. Square or 16:9 looks best — the banner crops to fit. Recommended size: 1280×720. Click Upload to drop in a new logo from your computer; it lands in runtime/channel_logos/. Delete puts an uploaded logo you no longer want away (not while another station uses it).',
+                    help: 'Square or 16:9; 1280×720 is best.', topic: 'station_logo',
                 })}
                 <div class="sf-grid-2">
                     ${textRow('info_banner_title', 'Banner title (fallback)', {
@@ -381,7 +390,7 @@
                         ['on_grid', 'No commercials, on the grid'],
                         ['back_to_back', 'No commercials, back to back'],
                     ], {
-                        help: 'Classic breaks: ad breaks, shows on the half hour (the default). No commercials, on the grid: shows still start on :00/:30 and each episode plays straight through; the rest of the slot is a few bumps, the Station ID, then the Coming Up card. No commercials, back to back: episodes play one after another off the grid with only the Coming Up card between them (standard stations); time no episode fits gets bumps, the Station ID and the Coming Up card, and a scheduled show can start at its time or around it. Takes effect at the next schedule rebuild.',
+                        help: 'How breaks and shows fit the half hours.', topic: 'station_commercials',
                     })}
                 </div>
                 <div class="sf-grid-2">
@@ -390,25 +399,25 @@
                         ['natural', 'Natural (proven break points only)'],
                         ['end', 'Commercials at the end (no mid-show breaks)'],
                     ], {
-                        help: 'Natural: a mid-show break is only placed where the fingerprint intro, the LLM break judge, or a high-confidence scene cut proves a seam — otherwise the show plays uninterrupted and the commercial pod airs after it. Commercials at the end: every show on this station plays straight through and the whole pod airs at the end of its block (HBO-style). A single show can also be set this way on its own page, on any station. Takes effect on the next schedule regeneration.',
+                        help: 'Where mid-show breaks may go.', topic: 'station_break_mode',
                     })}
                     ${numberRow('natural_breaks_min_confidence', 'Natural mode confidence floor', {
                         min: 0, max: 1, step: 0.05,
                         placeholder: '0.7',
-                        help: 'Detector confidence a scene cut needs to qualify in Natural mode. 0.85 = very strict, 0.5 = loose. LLM act-break verdicts and fingerprint intro boundaries always qualify.',
+                        help: 'How sure a scene cut must be: 0.5 loose, 0.85 strict.',
                     })}
                     ${boolRow('coming_up_bumper', 'Coming Up Next bumper', {
-                        help: 'Play a dynamic "Coming Up Next" promo (channel logo + now/next/later) at the end of each program, in place of end-of-block filler. Takes effect on the next schedule regeneration.',
+                        help: 'A Coming Up Next card at the end of each program.', topic: 'coming_up',
                     })}
                     ${boolRow('mid_show_promo', 'Mid-show promo', {
-                        help: 'Also open the last commercial break inside each show (shows with 2+ breaks) with the same Coming Up Next card, like a network\'s "stay tuned" before the final act. Needs the Coming Up Next bumper on. Takes effect on the next schedule regeneration.',
+                        help: 'The same card before each show\'s last break.', topic: 'coming_up_midshow',
                     })}
                     ${boolRow('squeeze_credits', 'Squeeze credits', {
                         help: 'When an episode\'s end credits start, shrink them into a box and show what\'s up next around it — the cable look of the late 90s and 2000s.',
                     })}
                     ${boolRow('overrun_bleed', 'Run long and catch up', {
                         defaultTrue: true,
-                        help: 'An episode a few minutes past its slot keeps it; the next show starts a little late and makes the time up out of its commercials, back on the grid by the next hour. Off: the long episode takes the next slot instead. Takes effect on the next schedule regeneration.',
+                        help: 'A long episode keeps its slot; the next show catches up.', topic: 'overrun_bleed',
                     })}
                 </div>
                 <!-- Phase 6a §11 LOCKED 2026-05-10. Per-station
@@ -427,17 +436,7 @@
                     <select data-field="fallback_tag_id" data-fallback-tag-select>
                         <option value="">— Use global default —</option>
                     </select>
-                    <div class="sf-help">
-                        Per-station override of the global fallback set
-                        on Admin → Features. The schedule generator
-                        picks from this tag's pool whenever a cell
-                        would otherwise emit unauthored off-air (empty
-                        day_block, picker exhaustion, displaced
-                        override slot). Authored off-air
-                        (<code>event=offair</code> /
-                        <code>event=signoff</code>) stays. Leave
-                        unset to inherit the global default.
-                    </div>
+                    <div class="sf-help">What fills this station's unplanned gaps (unset: the Features default).<button type="button" class="kh-q" data-help="fallback_tag" aria-label="About fallback tag" title="About fallback tag">?</button></div>
                 </div>
             `,
         },
@@ -448,15 +447,7 @@
             title: 'Music videos',
             types: 'standard,playlist,loop,music',
             html: () => `
-                <div class="sf-help" style="margin: -0.3em 0 0.7em 0;">
-                    For channels that play music videos (e.g. a music-television-style
-                    playlist). When on, items classified as music videos
-                    show a music-television-style lower-third (song / artist / album /
-                    label / director) for the first and last 15 seconds;
-                    specials and interstitials show nothing. Metadata is
-                    auto-fetched (IMVDb + MusicBrainz) by the background
-                    music-video enricher.
-                </div>
+                <div class="sf-help" style="margin: -0.3em 0 0.7em 0;">Song details on music videos, at the start and end.<button type="button" class="kh-q" data-help="mv_strap" aria-label="About Music video info" title="About Music video info">?</button></div>
                 ${boolRow('music_video_info', 'Music video info strap', {
                     help: 'Enable the music-television-style info strap for the music videos on this channel.',
                 })}
@@ -490,11 +481,7 @@
             title: 'Commercial pools',
             types: 'standard',
             html: () => `
-                <div class="sf-help" style="margin: 0 0 0.7em 0;">
-                    Pools are top-level subfolders inside your commercials directory. Check the ones this station may draw from.
-                    The <strong>default</strong> pool (files at the root of the commercials directory) is included by default;
-                    you can uncheck it if at least one other pool is selected.
-                </div>
+                <div class="sf-help" style="margin: 0 0 0.7em 0;">The commercial folders this station draws from.<button type="button" class="kh-q" data-help="station_pools" aria-label="About Commercial pools" title="About Commercial pools">?</button></div>
                 <div data-commercial-pools-container>
                     <div class="sf-help" style="font-style:italic;">Loading pools…</div>
                 </div>
@@ -553,7 +540,7 @@
             html: () => `
                 ${textRow('web_url', 'URL to display', {
                     placeholder: 'e.g. /static/weather/ or https://example.com',
-                    help: 'Loaded in a webview when this channel is tuned. Paths starting with "/" are resolved against the server URL — preferred for any URL on the server itself, so it survives host/port changes.',
+                    help: 'The page shown when tuned; start with / for one of the server\'s own.',
                 })}
                 ${textareaRow('web_inject_js', 'Inject JavaScript (after page load)', {
                     placeholder: '/* runs in the webview after web_inject_delay ms */\\ndocument.querySelector(\'#play\').click();',
@@ -627,9 +614,7 @@
                      data-browse-default="runtime/guide_images"
                      data-browse-extensions=".png,.jpg,.jpeg,.gif,.webp">
                     <label>Fallback cards (image + text)</label>
-                    <div class="sf-help" style="margin: 0 0 0.6em 0;">
-                        Shown in the <strong>top half</strong> of the guide when nothing is on. Each card pairs an image with a line of text — image #1 with text #1, image #2 with text #2, and so on. Leave the images empty to show the Krevon card with your text instead. Put your own pictures in <code>runtime/guide_images/</code>. Click + Add to add a card.
-                    </div>
+                    <div class="sf-help" style="margin: 0 0 0.6em 0;">Cards shown in the Guide's top half when nothing is on.<button type="button" class="kh-q" data-help="guide_cards" aria-label="About Guide cards" title="About Guide cards">?</button></div>
                     <div class="sf-paired-rows" data-paired-rows="fallback_cards"></div>
                     <button type="button" class="p-btn p-btn-outline" data-paired-add="fallback_cards" style="font-size:0.85em; margin-top:0.4em;">+ Add card</button>
                 </div>
@@ -644,13 +629,7 @@
             html: () => `
                 <div class="sf-field" data-stream-list="streams">
                     <label>Streams</label>
-                    <div class="sf-help" style="margin: 0 0 0.6em 0;">
-                        One entry per stream. The player rotates through them by <strong>duration</strong>
-                        (in seconds) — e.g. 1200 for a 20-minute rotation. Check <strong>∞</strong> on a
-                        never-ending livestream so it plays indefinitely instead of rotating.
-                        <strong>Title</strong> is an optional admin note so you can tell streams apart
-                        in this editor; it's not shown on the TV.
-                    </div>
+                    <div class="sf-help" style="margin: 0 0 0.6em 0;">The streams this channel rotates through.<button type="button" class="kh-q" data-help="station_streams" aria-label="About Streams" title="About Streams">?</button></div>
                     <div class="sf-stream-rows" data-stream-rows="streams"></div>
                     <button type="button" class="p-btn p-btn-outline" data-stream-add="streams" style="font-size:0.85em; margin-top:0.4em;">+ Add stream</button>
                 </div>
@@ -710,10 +689,14 @@
         // that mixed-aspect standard channels get.
         {
             id: 'livetv',
-            title: 'Live TV (browser stream)',
+            title: 'Live TV (browsers, Plex and Jellyfin)',
             collapsedByDefault: true,
             types: 'standard,playlist',
             html: () => `
+                ${boolRow('tuner_offered', 'Offer to Plex and Jellyfin', {
+                    defaultTrue: true,
+                    help: 'Offered to Plex and Jellyfin when the tuner is on.', topic: 'tuner_offered',
+                })}
                 <div class="sf-field" data-field-row="livetv_multi_aspect">
                     <label>Multi-aspect stream</label>
                     <select data-field="livetv_multi_aspect" data-type="tristate-bool">
@@ -721,7 +704,7 @@
                         <option value="true">Always on (force multi-aspect)</option>
                         <option value="false">Always off (force single-aspect)</option>
                     </select>
-                    <div class="sf-help">Plays 16:9 and 4:3 content without black bars between them — useful for stations that mix widescreen shows with 4:3 commercials. Doubles encoder CPU on this channel. Defaults to the global setting on the Live TV page; this overrides it for just this station.</div>
+                    <div class="sf-help">No extra bars between 16:9 shows and 4:3 commercials.<button type="button" class="kh-q" data-help="multi_aspect" aria-label="About multi aspect" title="About multi aspect">?</button></div>
                 </div>
             `,
         },
@@ -748,19 +731,14 @@
                     (configured in <a href="/static/library.html" style="color:var(--p-accent);">Library → Roots</a>).
                     Their programmes come from the Lineup; the bump folder below picks their bumps.
                 </div>
-                <div class="sf-help sf-types-music" style="margin: 0 0 0.9em 0;">
-                    Music channels play random audio from a subfolder of the music library
-                    (<a href="/static/library.html" style="color:var(--p-accent);">Library → Roots</a>).
-                    Standard layout is <code>music/&lt;Category&gt;/&lt;Artist&gt;/&lt;Album&gt;/&lt;track&gt;.mp3</code> —
-                    point this at any level of that tree (the whole music library, a genre folder, one artist, one album).
-                </div>
+                <div class="sf-help sf-types-music" style="margin: 0 0 0.9em 0;">The part of your music library this channel plays.<button type="button" class="kh-q" data-help="station_music_folder" aria-label="About Music folder" title="About Music folder">?</button></div>
                 <div class="sf-help sf-types-loop" style="margin: 0 0 0.9em 0;">
                     Loop channels play every video file in the chosen folder, repeatedly.
                     Always commercial-free, always video-only — no schedule, no bumps, no commercials.
                 </div>
                 <div class="sf-types-loop">
                     ${boolRow('loop_shuffle', 'Shuffle play order', {
-                        help: 'When off (default), files play in alphabetical order — useful for episodic content where sequence matters. When on, the order is randomized each time the channel is tuned.',
+                        help: 'Off: alphabetical order. On: shuffled each time it\'s tuned.',
                     })}
                 </div>
 
@@ -770,17 +748,23 @@
                      and supports overrides + optional bumps. -->
                 <div class="sf-types-playlist">
                     <div class="sf-help" style="margin: 0 0 0.9em 0;">
-                        Playlist channels shuffle every video in the chosen folder (and all subfolders) on a real time-anchored schedule.
-                        Tune away and back — you'll be where the channel actually is, not back at the start.
-                        Selection prefers least-played files so everything cycles through evenly over time.
-                        Variable-length blocks back-to-back; no commercials, no off-air gaps.
-                        Bumps optional with a configurable cadence.
+                        Every video in the folder, on a schedule that keeps going while you're away.
+                        <button type="button" class="kh-q" data-help="station_playlist" aria-label="About playlist channels" title="About playlist channels">?</button>
                     </div>
                     ${textRow('playlist_dir', 'Playlist folder', {
                         placeholder: 'e.g. shows/My Random Mix',
                         browse: true,
-                        help: 'Path RELATIVE to a media root (configured in Library → Roots). All videos in this folder + all subfolders are eligible. Must be inside an indexed media root so the library scanner picks them up.',
+                        help: 'A folder inside your library; its subfolders count too.', topic: 'playlist_dir',
                     })}
+                    ${selectRow('playlist_mode', 'Kind', [
+                        ['playlist', 'Playlist: the folder, shuffled or in order'],
+                        ['radio', 'Radio: songs by the time of day'],
+                    ], { help: 'Radio plays the music in the folder above by daypart, with radio rotation: no artist twice within a few songs, no song twice within some hours.' })}
+                    <div class="sf-field" data-radio-editor style="display:none"></div>
+                    ${selectRow('playlist_order', 'Order', [
+                        ['shuffle', 'Shuffle (everything plays before anything repeats)'],
+                        ['in_order', 'In order (by file name, then round again)'],
+                    ], { help: 'Shuffle picks the least-played videos first. In order goes through the folder by file name (2 before 10) and starts again at the first.' })}
                     ${boolRow('playlist_bumps_enabled', 'Inject bumps between videos', {
                         help: 'When on, station bumps play between videos at the cadence below. Default off — pure back-to-back.',
                     })}
@@ -793,8 +777,9 @@
                 <div class="sf-types-standard sf-types-playlist">
                     ${textRow('bump_dir', 'Bump folder', {
                         placeholder: 'e.g. AfterHours',
-                        help: 'A folder in your bumps library: the channel plays only the bumps in it. Standard channels: leave empty to use the folder named after the channel, or every bump if there is none. Playlist channels: needed when bumps are on.',
+                        help: 'Which bumps this channel plays.', topic: 'station_bumps',
                     })}
+                    <div class="sf-help" id="sf-bump-source" style="margin: -0.3em 0 0.7em 0;"></div>
                 </div>
             `,
         },
@@ -809,12 +794,34 @@
         const root = document.getElementById('station-form-root');
         if (!root) return;
 
-        const html = SECTIONS.map(s => {
-            const open = s.collapsedByDefault ? '' : 'open';
+        // The order a person thinks in (2026-12-09): who the station is,
+        // what it plays, then its breaks, commercials, dark hours, banner
+        // and the rest, each saying what's inside. Only the first two
+        // (and a web, guide, stream or game station's own section) open.
+        const LAYOUT = {
+            identity: ['Name and number', 'Name, channel number, kind of station', true],
+            content: ['What it plays', 'The folder or library it plays from', true],
+            web: ['Web page', 'The page it shows', true],
+            guide: ['The Guide', 'What the Guide shows and how', true],
+            streaming: ['Streams', 'The streams it plays', true],
+            emulator: ['Games', 'The games it plays', true],
+            scheduling: ['Breaks and commercials', 'Breaks, Coming Up cards, long episodes, fallback', false],
+            commercial_pools: ['Commercial pools', 'Which commercials it may air', false],
+            offair: ['Off-air and sign-off', 'The hours it goes dark', false],
+            info_banner: ['On-screen banner', 'Shown when someone tunes in', false],
+            music_video_info_section: ['Music videos', 'Song details on music videos', false],
+            livetv: ['Live TV, Plex and Jellyfin', 'Browser streams and Plex', false],
+        };
+        const order = Object.keys(LAYOUT);
+        const sections = SECTIONS.slice().sort((a, b) =>
+            (order.indexOf(a.id) + 1 || 99) - (order.indexOf(b.id) + 1 || 99));
+        const html = sections.map(s => {
+            const lay = LAYOUT[s.id];
+            const open = lay ? (lay[2] ? 'open' : '') : (s.collapsedByDefault ? '' : 'open');
             const typesAttr = s.types ? ` data-types="${s.types}"` : '';
             return `
-                <details class="sf-section"${typesAttr} ${open}>
-                    <summary>${escHtml(s.title)}</summary>
+                <details class="sf-section" data-section="${s.id}"${typesAttr} ${open}>
+                    <summary>${escHtml(lay ? lay[0] : s.title)}${lay ? `<span class="sf-sub">${escHtml(lay[1])}</span>` : ''}</summary>
                     <div class="sf-section-body">
                         ${s.html()}
                     </div>
@@ -833,11 +840,82 @@
         // block paint; the field stays usable with just the
         // "(default)" option until the fetch resolves.
         populateFallbackTagSelect();
+        wireBumpSource();
         // Async — music-video enrichment status + re-enrich button (only
         // present on music-video-capable station types).
         wireMusicVideoControls();
+        // A closed section says what it's set to (2026-12-09), kept up
+        // as fields change (pools arrive later: once more after them).
+        summarizeSections(root);
+        root.addEventListener('input', () => summarizeSections(root));
+        root.addEventListener('change', () => summarizeSections(root));
+        setTimeout(() => summarizeSections(root), 1500);
         // Initial paint isn't a user edit
         setDirty(false);
+    }
+
+    function summarizeSections(root) {
+        const val = k => root.querySelector(`[data-field="${k}"]`);
+        const chosen = k => {
+            const el = val(k);
+            if (!el) return '';
+            if (el.tagName === 'SELECT') return el.value ? (el.selectedOptions[0] || {}).textContent || '' : '';
+            if (el.type === 'checkbox') return el.checked;
+            return (el.value || '').trim();
+        };
+        const on = k => { const v = chosen(k); return v === true; };
+        const SUMS = {
+            scheduling: () => [chosen('commercials') || 'Classic breaks',
+                               on('coming_up_bumper') ? 'Coming Up on' : ''].filter(Boolean).join(' · '),
+            commercial_pools: () => {
+                const sec = root.querySelector('[data-section="commercial_pools"]');
+                const n = sec ? sec.querySelectorAll('input[type="checkbox"]:checked').length : 0;
+                return n ? `${n} pool${n === 1 ? '' : 's'}` : '';
+            },
+            info_banner: () => chosen('info_banner_title') ? `"${chosen('info_banner_title')}"` : '',
+            music_video_info_section: () => on('music_video_info') ? 'Info strap on' : 'Info strap off',
+            livetv: () => on('tuner_offered') ? 'Offered to Plex and Jellyfin' : 'Not offered to Plex and Jellyfin',
+        };
+        Object.entries(SUMS).forEach(([id, fn]) => {
+            const sub = root.querySelector(`[data-section="${id}"] > summary .sf-sub`);
+            if (!sub) return;
+            if (!sub.dataset.base) sub.dataset.base = sub.textContent;
+            let v = '';
+            try { v = fn(); } catch (_) { v = ''; }
+            sub.textContent = v || sub.dataset.base;
+        });
+    }
+
+    // Under Bump folder: what this channel's breaks open and close with
+    // (2026-12-08), refreshed as the folder or the name is typed.
+    function wireBumpSource() {
+        const note = document.getElementById('sf-bump-source');
+        if (!note) return;
+        const field = k => document.querySelector(`[data-field="${k}"]`);
+        let timer = null;
+        const refresh = async () => {
+            const name = (field('network_name') || {}).value || '';
+            const dir = (field('bump_dir') || {}).value || '';
+            if (!name.trim() && !dir.trim()) { note.textContent = ''; return; }
+            try {
+                const q = new URLSearchParams({ network_name: name, bump_dir: dir });
+                const r = await fetch(`/library/bump-source?${q}`);
+                if (!r.ok) throw new Error(`HTTP ${r.status}`);
+                const d = await r.json();
+                const n = d.count === 1 ? '1 bump' : `${d.count} bumps`;
+                note.textContent =
+                    d.source === 'own' ? `This channel plays the ${n} in its folder \u201c${d.folder}\u201d.`
+                    : d.source === 'shared' ? `No folder of its own: this channel plays the ${n} loose in the bumps library.`
+                    : 'No bumps for this channel: its breaks open and close with its Station ID.';
+            } catch (e) {
+                note.textContent = '';
+            }
+        };
+        for (const k of ['network_name', 'bump_dir']) {
+            const el = field(k);
+            if (el) el.addEventListener('input', () => { clearTimeout(timer); timer = setTimeout(refresh, 400); });
+        }
+        refresh();
     }
 
     async function wireMusicVideoControls() {
@@ -925,6 +1003,7 @@
                     patchValue('commercial_free', value === 'on_grid' || value === 'back_to_back');
                 }
                 if (key === 'network_type') applyTypeAwareVisibility();
+                if (key === 'network_type' || key === 'playlist_mode') renderRadioEditor();
                 window.StationForm._mirrorToMonaco();
             });
         });
@@ -1405,6 +1484,7 @@
         root.querySelectorAll('[data-paired-list]').forEach(el => {
             renderPairedRows(el.getAttribute('data-field-row'));
         });
+        renderRadioEditor();
         // Streams editor (streaming network type)
         root.querySelectorAll('[data-stream-list]').forEach(el => {
             renderStreamRows(el.getAttribute('data-stream-list'));
@@ -1465,6 +1545,168 @@
     // backend treats duration as a normal integer; 31 years is
     // effectively infinite within any realistic player uptime.
     const STREAM_FOREVER_SECONDS = 999999999;
+
+    // ----------------------------------------------------------
+    // Radio (playlist_mode radio, 2026-12-10): rotation numbers and the
+    // dayparts, written to station_conf.radio (krevon/radio_config.py).
+    // ----------------------------------------------------------
+    const RADIO_DAYS = [['mon', 'M'], ['tue', 'T'], ['wed', 'W'], ['thu', 'T'], ['fri', 'F'], ['sat', 'S'], ['sun', 'S']];
+
+    function radioOn() {
+        const c = ensureStationConf();
+        return c.network_type === 'playlist' && c.playlist_mode === 'radio';
+    }
+
+    function radioCsv(v) { return Array.isArray(v) ? v.join(', ') : (v || ''); }
+    function radioList(text) { return String(text || '').split(',').map(x => x.trim()).filter(Boolean); }
+    function radioDecades(text) {
+        const out = [];
+        (String(text || '').match(/\d{2,4}/g) || []).forEach(m => {
+            let y = Number(m);
+            if (m.length === 2) y += y >= 30 ? 1900 : 2000;
+            y = Math.floor(y / 10) * 10;
+            if (y >= 1900 && y <= 2090 && !out.includes(y)) out.push(y);
+        });
+        return out;
+    }
+
+    function renderRadioEditor() {
+        const root = document.getElementById('station-form-root');
+        const box = root && root.querySelector('[data-radio-editor]');
+        if (!box) return;
+        const on = radioOn();
+        box.style.display = on ? '' : 'none';
+        ['playlist_order', 'playlist_bumps_enabled', 'playlist_bump_cadence_minutes', 'bump_dir'].forEach(k => {
+            const row = root.querySelector(`[data-field-row="${k}"]`);
+            if (row) row.style.display = on ? 'none' : '';
+        });
+        const bumpSource = root.querySelector('#sf-bump-source');
+        if (bumpSource) bumpSource.style.display = on ? 'none' : '';
+        if (!on) return;
+        const r = (ensureStationConf().radio && typeof ensureStationConf().radio === 'object') ? ensureStationConf().radio : {};
+        const rot = r.rotation || {};
+        const parts = Array.isArray(r.dayparts) ? r.dayparts : [];
+        const input = 'background:#0d1117; color:#e6e6e6; border:1px solid #30363d; padding:0.35em 0.5em; border-radius:4px; font-family:inherit; min-width:0; width:100%;';
+        const num = (k, v, ph, lbl) => `
+            <label style="display:flex; flex-direction:column; gap:0.25em; font-size:0.85em; color:var(--p-text-muted);">${escHtml(lbl)}
+                <input type="number" min="0" step="${k === 'song_separation_hours' ? '0.5' : '1'}" data-radio-rot="${k}"
+                       value="${v === undefined || v === null ? '' : escHtml(v)}" placeholder="${ph}" style="${input}"></label>`;
+        let html = `
+            <label>Rotation</label>
+            <div style="display:grid; grid-template-columns:repeat(3, minmax(0,1fr)); gap:0.6em; margin-bottom:0.4em; align-items:end;">
+                ${num('artist_separation', rot.artist_separation, '8', 'Songs before an artist again')}
+                ${num('song_separation_hours', rot.song_separation_hours, '6', 'Hours before a song again')}
+                ${num('album_separation', rot.album_separation, '3', 'Songs before an album again')}
+            </div>
+            <div class="sf-help">A small library can't always keep these; the channel gives a little when it must.</div>
+            <label style="margin-top:0.9em;">Dayparts</label>`;
+        if (!parts.length) {
+            html += `<div class="sf-help" style="font-style:italic;">No dayparts: the whole library plays all day.</div>`;
+        }
+        parts.forEach((p, i) => {
+            const rules = p.rules || {};
+            const days = Array.isArray(p.days) && p.days.length ? p.days.map(d => String(d).slice(0, 3).toLowerCase())
+                : RADIO_DAYS.map(d => d[0]);
+            const dayBoxes = RADIO_DAYS.map(([d, l]) => {
+                const on = days.includes(d);
+                return `<button type="button" data-radio-day="${d}" aria-pressed="${on}" title="${d}"
+                    style="width:2em; height:2em; border-radius:50%; border:1px solid ${on ? '#79b8ff' : '#30363d'};
+                           background:${on ? 'rgba(121,184,255,0.18)' : 'transparent'}; color:${on ? '#79b8ff' : '#8b949e'};
+                           font:inherit; font-size:0.8em; font-weight:700; cursor:pointer; padding:0;">${l}</button>`;
+            }).join('');
+            html += `
+            <div class="sf-radio-part" data-radio-part="${i}" style="border:1px solid #30363d; border-radius:6px; padding:0.7em; margin:0.5em 0;">
+                <div style="display:grid; grid-template-columns:minmax(0,2fr) auto 110px 110px 36px; gap:0.5em; align-items:end;">
+                    <label style="font-size:0.85em; color:var(--p-text-muted);">Name
+                        <input type="text" data-radio-f="label" value="${escHtml(p.label || '')}" placeholder="e.g. Mellow Mornings" style="${input}"></label>
+                    <div style="display:flex; gap:0.3em;">${dayBoxes}</div>
+                    <label style="font-size:0.85em; color:var(--p-text-muted);">From
+                        <input type="time" data-radio-f="start" value="${escHtml(p.start || '00:00')}" style="${input}"></label>
+                    <label style="font-size:0.85em; color:var(--p-text-muted);">To
+                        <input type="time" data-radio-f="end" value="${escHtml(p.end === '24:00' ? '00:00' : (p.end || '00:00'))}" style="${input}"></label>
+                    <button type="button" class="pure-button" data-radio-remove="${i}" title="Remove this daypart" style="padding:0.35em 0.5em;">✕</button>
+                </div>
+                <div style="display:grid; grid-template-columns:repeat(3, minmax(0,1fr)); gap:0.5em; margin-top:0.5em;">
+                    <label style="font-size:0.85em; color:var(--p-text-muted);">Genres
+                        <input type="text" data-radio-f="genres" value="${escHtml(radioCsv(rules.genres))}" placeholder="e.g. folk, soft rock" style="${input}"></label>
+                    <label style="font-size:0.85em; color:var(--p-text-muted);">Decades
+                        <input type="text" data-radio-f="decades" value="${escHtml((rules.decades || []).map(d => d + 's').join(', '))}" placeholder="e.g. 1970s, 1980s" style="${input}"></label>
+                    <label style="font-size:0.85em; color:var(--p-text-muted);">Artists
+                        <input type="text" data-radio-f="artists" value="${escHtml(radioCsv(rules.artists))}" placeholder="any" style="${input}"></label>
+                </div>
+            </div>`;
+        });
+        html += `
+            <button type="button" class="pure-button" data-radio-add style="margin-top:0.3em;">+ Add daypart</button>
+            <div class="sf-help">The first daypart that holds a moment is on then; a range past midnight (22:00 to 02:00) belongs to the day it starts. Empty boxes mean any. At other times the whole library plays.</div>`;
+        box.innerHTML = html;
+        if (!box.dataset.wired) {
+            box.dataset.wired = '1';
+            box.addEventListener('input', () => radioSaveFromForm(box));
+            box.addEventListener('change', () => radioSaveFromForm(box));
+            box.addEventListener('click', e => {
+                const day = e.target.closest('[data-radio-day]');
+                if (day) {
+                    day.setAttribute('aria-pressed', day.getAttribute('aria-pressed') === 'true' ? 'false' : 'true');
+                    radioSaveFromForm(box);
+                    renderRadioEditor();
+                    return;
+                }
+                const add = e.target.closest('[data-radio-add]');
+                const rm = e.target.closest('[data-radio-remove]');
+                if (!add && !rm) return;
+                const r2 = radioSaveFromForm(box);
+                if (add) {
+                    r2.dayparts.push({ id: 'part' + Date.now().toString(36), label: '', start: '06:00', end: '10:00',
+                                       days: RADIO_DAYS.map(d => d[0]), rules: {} });
+                } else {
+                    r2.dayparts.splice(Number(rm.getAttribute('data-radio-remove')), 1);
+                }
+                patchValue('radio', r2);
+                renderRadioEditor();
+            });
+        }
+    }
+
+    // The editor's boxes back into station_conf.radio (rules it doesn't
+    // show, as folders or a mix, are kept as they were).
+    function radioSaveFromForm(box) {
+        const old = (ensureStationConf().radio && typeof ensureStationConf().radio === 'object') ? ensureStationConf().radio : {};
+        const oldParts = Array.isArray(old.dayparts) ? old.dayparts : [];
+        const r = Object.assign({}, old);
+        const rot = Object.assign({}, old.rotation || {});
+        box.querySelectorAll('[data-radio-rot]').forEach(el => {
+            const k = el.getAttribute('data-radio-rot');
+            if (el.value.trim() === '') delete rot[k]; else rot[k] = Number(el.value);
+        });
+        if (Object.keys(rot).length) r.rotation = rot; else delete r.rotation;
+        r.dayparts = [];
+        box.querySelectorAll('[data-radio-part]').forEach(row => {
+            const i = Number(row.getAttribute('data-radio-part'));
+            const was = oldParts[i] || {};
+            const f = k => (row.querySelector(`[data-radio-f="${k}"]`) || {}).value || '';
+            const rules = Object.assign({}, was.rules || {});
+            const set = (k, v) => { if (v.length) rules[k] = v; else delete rules[k]; };
+            set('genres', radioList(f('genres')));
+            set('decades', radioDecades(f('decades')));
+            set('artists', radioList(f('artists')));
+            const days = [...row.querySelectorAll('[data-radio-day]')]
+                .filter(c => c.getAttribute('aria-pressed') === 'true').map(c => c.getAttribute('data-radio-day'));
+            const end = f('end') || '00:00';
+            r.dayparts.push(Object.assign({}, was, {
+                id: was.id || ('part' + (i + 1)),
+                label: f('label').trim() || 'Krevon Radio',
+                days: days.length === 7 ? undefined : days,
+                start: f('start') || '00:00',
+                // 00:00 as an end is midnight: the end of the day.
+                end: end === '00:00' ? '24:00' : end,
+                rules,
+            }));
+            if (days.length === 7) delete r.dayparts[r.dayparts.length - 1].days;
+        });
+        patchValue('radio', r);
+        return r;
+    }
 
     function renderStreamRows(key) {
         const wrap = document.getElementById('station-form-root')

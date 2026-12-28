@@ -132,13 +132,13 @@ def save(updates: Dict[str, Any]) -> Dict[str, Any]:
             raise ValueError(f"{k} must be between {lo} and {hi}")
         cleaned[k] = iv
 
-    current = _read_main_config()
-    nested = current.get(_NEST_KEY)
-    if not isinstance(nested, dict):
-        nested = {}
-    nested.update(cleaned)
-    current[_NEST_KEY] = nested
-    _atomic_write(current)
+    def _merge(cfg):
+        nested = cfg.get(_NEST_KEY)
+        nested = dict(nested) if isinstance(nested, dict) else {}
+        nested.update(cleaned)
+        cfg[_NEST_KEY] = nested
+    from krevon.livetv_config import update_main_config
+    update_main_config(_merge, _CFG_PATH)
 
     # Reload server_conf so live-readers see the new values without a
     # master restart (mirrors livetv_config.save()).

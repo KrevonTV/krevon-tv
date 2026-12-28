@@ -171,6 +171,20 @@ else
     ok "Catalog folder created"
 fi
 
+# The program this TV uses away from home (krevon/away_release.py): from
+# the release, kept only if the release's signed list vouches for it. A TV
+# set up at home gets it from its server anyway; this is what lets a TV be
+# set up with an invite when it has never been near its server. Never
+# stops the setup: without it the line says where the program will come
+# from instead.
+step "The program for using this TV away from home..."
+away_said="$(env/bin/python -m krevon.away_release 2>/dev/null | tail -n 1)"
+case "$away_said" in
+    *"in place"*|*"already here"*|*"carries the program"*) ok "$away_said" ;;
+    "") note "It will come from your server once this TV is paired." ;;
+    *) note "$away_said" ;;
+esac
+
 # ---- Next steps -------------------------------------------------------------
 
 echo ""

@@ -100,6 +100,17 @@
     .toggle-switch input:checked + .toggle-slider { background: #3fb950; }
     .toggle-switch input:checked + .toggle-slider:before { transform: translateX(24px); background: #fff; }
     #cv-review { display: none; }
+    .cv-yt-tools { display: grid; grid-template-columns: max-content 1fr max-content max-content; gap: 0.5em 1.2em; align-items: center; margin: 0.6em 0; }
+    .cv-yt-state { text-align: right; }
+    .cv-yt-name { font-weight: 600; }
+    .cv-yt-btns { display: flex; gap: 0.4em; flex-wrap: wrap; justify-content: flex-end; }
+    .cv-yt-auto { display: flex; align-items: center; gap: 0.6em; margin-top: 0.6em; cursor: pointer; }
+    .cv-yt-alert { padding: 0.6em 0.8em; border: 1px solid #f85149; border-radius: 6px; margin: 0.4em 0; }
+    .cv-yt-err { color: #f85149; }
+    .cv-yt-setup { padding: 0.7em 0.9em; border: 1px solid var(--p-border); border-radius: 6px;
+      background: var(--p-bg-tint); display: flex; gap: 1em; align-items: center; flex-wrap: wrap; }
+    .cv-yt-setup p { margin: 0; flex: 1; min-width: 16em; }
+    @media (max-width: 700px) { .cv-yt-tools { grid-template-columns: 1fr; } .cv-yt-btns { justify-content: flex-start; } .cv-yt-state { text-align: left; } }
     /* Painless review: bulk bar + per-clip quality flags */
     .cv-bulkbar { display: flex; align-items: center; gap: 1em; flex-wrap: wrap;
       padding: 0.6em 0.8em; background: var(--p-bg-tint); border: 1px solid var(--p-border);
@@ -116,7 +127,9 @@
 </head>
 <body>
 <script src="/static/krevon_client.js"></script>
-<script src="/static/common.js?v=portal81"></script>
+<script src="/static/common.js?v=portal102"></script>
+<script src="/static/help_panel.js"></script>
+<script src="/static/help_topics.js"></script>
 <script>
 const _jchk = (r) => { if (window.krevonAuthRedirect) krevonAuthRedirect(r.status); return r.json(); };
 const jget = (u) => fetch(u, {credentials:'same-origin'}).then(_jchk);
@@ -137,12 +150,12 @@ document.addEventListener('DOMContentLoaded', async () => {
     </nav>
     <div class="p-page-title"><div>
       <h1>Commercials</h1>
-      <p class="desc">The Commercial Vault — era-tagged ad inventory for period-matched breaks. Source new commercials, see which decades are thin, and split long recordings into individual ads (review before they land).</p>
+      <p class="desc">Your commercials, sorted by decade, for breaks that match the show.<button type="button" class="kh-q" data-help="vault" aria-label="About Commercial Vault" title="About Commercial Vault">?</button></p>
     </div><div><button id="cv-refresh" class="pure-button">Refresh</button></div></div>
 
     <div class="cv-card" id="cv-holidays">
       <h2 style="margin-top:0">Holiday commercials</h2>
-      <p class="cv-muted" style="margin:0.2em 0 0.6em">A holiday ad plays <b>only</b> during its holiday's dates — never the rest of the year. Tag ads here with <b>Find likely ones</b>, or on any ad below with its <b>Occasion</b> menu. Date changes reach the TVs as each station's schedule is rebuilt.</p>
+      <p class="cv-muted" style="margin:0.2em 0 0.6em">A holiday's ads play only between its dates.<button type="button" class="kh-q" data-help="holiday_ads" aria-label="About Holiday commercials" title="About Holiday commercials">?</button></p>
       <div id="cv-hd-list"><span class="cv-muted">Loading…</span></div>
     </div>
 
@@ -172,11 +185,25 @@ document.addEventListener('DOMContentLoaded', async () => {
         <button id="cv-queue" class="pure-button pure-button-primary">Queue</button>
       </div>
       <p id="cv-hint" class="cv-muted"></p>
+      <div id="cv-yt-setup" class="cv-yt-setup" style="display:none"></div>
+    </div>
+
+    <div class="cv-card" id="cv-yt">
+      <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:0.5em">
+        <h2 style="margin:0">YouTube downloader</h2>
+        <button id="cv-yt-check" class="pure-button">Check now</button>
+      </div>
+      <p class="cv-muted" style="margin:0.4em 0"><b>yt-dlp</b> downloads and <b>Deno</b> reads YouTube's video addresses. Both come from their own GitHub releases and update here; <b>Go back</b> undoes an update.</p>
+      <div id="cv-yt-alert" class="cv-yt-alert" style="display:none"></div>
+      <div id="cv-yt-tools" class="cv-yt-tools"><span class="cv-muted">Loading…</span></div>
+      <label class="cv-yt-auto"><span class="toggle-switch"><input type="checkbox" id="cv-yt-auto"><span class="toggle-slider"></span></span>
+        Keep the YouTube downloader up to date automatically</label>
+      <div id="cv-yt-info" class="cv-muted" style="margin-top:0.4em"></div>
     </div>
 
     <div class="cv-card">
       <h2 style="margin-top:0">Search archive.org</h2>
-      <p class="cv-muted" style="margin-top:0">Find commercial <em>pools</em> — multi-file items and long recordings (single short ads are hidden). Strongest for classic / pre-1970s eras. Queue one and it stages for review like any other source.</p>
+      <p class="cv-muted" style="margin-top:0">Find collections of commercials on archive.org.<button type="button" class="kh-q" data-help="archive_search" aria-label="About Search archive.org" title="About Search archive.org">?</button></p>
       <div class="cv-row">
         <label style="flex:1">Search <input id="cv-arc-q" class="cv-ref" placeholder="e.g. 1950s commercials, saturday morning, vintage ads"></label>
         <label>Force decade
@@ -198,7 +225,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         <h2 style="margin:0">Needs a look</h2>
         <button id="cv-health-scan" class="pure-button">Check now</button>
       </div>
-      <p class="cv-muted" style="margin:0.4em 0">Commercials that look cut wrong — several ads in one clip, a scrap of the next ad, fragments. Nothing changes until you choose: <b>Split it</b> stages the clip in Review (scraps under 10 s are left out; the original retires once you land), <b>Cull</b> takes it out of rotation, <b>Keep as is</b> is remembered and it won't be listed again.</p>
+      <p class="cv-muted" style="margin:0.4em 0">Commercials that look cut wrong. Nothing changes until you choose.<button type="button" class="kh-q" data-help="needs_look" aria-label="About Needs a look" title="About Needs a look">?</button></p>
       <div id="cv-health-info" class="cv-muted" style="margin:0.4em 0"></div>
       <div id="cv-health-list" class="cv-clips"></div>
       <div style="margin-top:0.7em"><button id="cv-health-more" class="pure-button" style="display:none">Show more</button></div>
@@ -239,7 +266,7 @@ document.addEventListener('DOMContentLoaded', async () => {
           <button id="cv-closerev" class="pure-button">Close</button>
         </div>
       </div>
-      <p class="cv-muted">Clips that look like real ads (12–65s) are <b>pre-selected</b> for you; obvious fragments and over-long clips are flagged and left off. Glance, adjust if needed, then <b>Land selected</b> — the clips you didn't keep stay here for another look — or <b>Land + discard rest</b> to finish the job in one go. Nothing here is in rotation yet.</p>
+      <p class="cv-muted">Pick the clips to keep, then land them.<button type="button" class="kh-q" data-help="review_land" aria-label="About Review" title="About Review">?</button></p>
       <div class="cv-keepwrap" style="margin:0 0 0.8em">
         <label class="toggle-switch"><input type="checkbox" id="cv-retire" checked><span class="toggle-slider"></span></label>
         <span>Retire the original after landing <span class="cv-muted">— soft-retire: stops new scheduling, drains from existing schedules, then auto-quarantines once unreferenced</span></span>
@@ -274,7 +301,9 @@ document.addEventListener('DOMContentLoaded', async () => {
   updateHint();
   document.getElementById('cv-health-scan').onclick = healthScan;
   document.getElementById('cv-health-more').onclick = () => { _healthShown += 24; renderHealth(); };
-  loadBuckets(); loadJobs(); loadBrowse(); loadHealth(); loadHolidays();
+  document.getElementById('cv-yt-check').onclick = ytCheck;
+  document.getElementById('cv-yt-auto').onchange = (e) => ytAuto(e.target.checked);
+  loadBuckets(); loadJobs(); loadBrowse(); loadHealth(); loadHolidays(); loadYt();
   setInterval(loadJobs, 3000);
 });
 
@@ -359,6 +388,134 @@ function updateHint() {
     hint.textContent = 'Downloads the video (or whole playlist). Decade comes from the title’s year (or the box at right). Long videos auto-split. Lands directly.'; }
   else if (t === 'split') { ref.placeholder = 'full path of the recording, e.g. …/Commercials/SomeRecording.mp4';
     hint.textContent = 'Splits a local recording/compilation into individual ads, staged here for your review before they land.'; }
+  renderYtSetup();
+}
+
+// ---- YouTube downloader (krevon/youtube_tools.py) ----
+let _yt = null, _ytTimer = null;
+function _ago(ts) {
+  if (!ts) return '';
+  const s = Math.max(0, Date.now()/1000 - ts);
+  if (s < 90) return 'just now';
+  if (s < 5400) return Math.round(s/60) + ' minutes ago';
+  if (s < 129600) return Math.round(s/3600) + ' hours ago';
+  return Math.round(s/86400) + ' days ago';
+}
+const _mb = (b) => b ? ` (${Math.max(1, Math.round(b/1048576))} MB)` : '';
+async function loadYt() {
+  try {
+    const d = await jget('/admin/commercials/youtube-tools');
+    _yt = d.youtube_tools;
+    ytShown(d.enabled !== false);
+    if (d.enabled === false) return;
+    renderYt();
+  } catch (e) {
+    document.getElementById('cv-yt-tools').innerHTML = '<span class="cv-muted">Could not load the YouTube downloader’s state.</span>';
+  }
+  clearTimeout(_ytTimer);
+  if (_yt && (_yt.checking || _yt.installing)) _ytTimer = setTimeout(loadYt, 2000);
+}
+function renderYt() {
+  const y = _yt; if (!y) return;
+  const busy = !!(y.checking || y.installing);
+  const where = {'downloaded': 'downloaded here', 'built in': 'installed with the server',
+                 'on this machine': 'installed on this machine', 'none': ''};
+  const rows = y.tools.map(t => {
+    let now = t.version ? `${esc(t.version)} <span class="cv-muted">· ${esc(where[t.source]||t.source)}</span>`
+                        : '<span class="cv-muted">not installed</span>';
+    if (t.id === 'deno' && !t.version && !y.deno_supported) now = '<span class="cv-muted">Deno has no build for this machine</span>';
+    // Its own column for the state, another for the buttons: in one
+    // right-aligned column a row with Go back moved its "up to date"
+    // away from the row above's (2026-12-09).
+    let state = '';
+    const btns = [];
+    if (y.installing === t.id || (y.installing === 'setup' && !t.version)) state = '<span class="cv-muted">Installing…</span>';
+    else if (!t.version && !t.latest && (t.id === 'yt-dlp' || y.deno_supported)) btns.push(`<button class="pure-button pure-button-primary" ${busy?'disabled':''} onclick="ytUpdate('${t.id}')">Install</button>`);
+    else if (t.update && t.latest) btns.push(`<button class="pure-button pure-button-primary" ${busy?'disabled':''} onclick="ytUpdate('${t.id}')">${t.version?'Update to':'Install'} ${esc(t.latest)}${_mb(t.size)}</button>`);
+    else if (t.latest) state = '<span class="cv-muted">up to date</span>';
+    if (t.back_to && y.installing !== t.id) btns.push(`<button class="pure-button" ${busy?'disabled':''} onclick="ytBack('${t.id}')" title="Use ${esc(t.back_to)} again">${t.back_to === 'none' ? 'Go back (no Deno)' : 'Go back to ' + esc(String(t.back_to).split(' ')[0])}</button>`);
+    return `<div class="cv-yt-name">${esc(t.name)}</div><div>${now}</div><div class="cv-yt-state">${state}</div><div class="cv-yt-btns">${btns.join('')}</div>`;
+  }).join('');
+  document.getElementById('cv-yt-tools').innerHTML = rows;
+  document.getElementById('cv-yt-auto').checked = !!y.auto;
+  const ytdlp = y.tools.find(t => t.id === 'yt-dlp') || {};
+  const alert = document.getElementById('cv-yt-alert');
+  if (y.last_failure && y.last_failure.message) {
+    alert.style.display = '';
+    alert.innerHTML = `The last YouTube download failed the way it does when YouTube has changed ${esc(_ago(y.last_failure.at))}: <span class="cv-muted">${esc(y.last_failure.message)}</span><br>` +
+      (ytdlp.update ? '<b>A newer yt-dlp is available: update it below, then queue the video again.</b>'
+                    : 'No newer yt-dlp yet. yt-dlp usually catches up within a few days: press <b>Check now</b> later, or turn on automatic updates.');
+  } else { alert.style.display = 'none'; }
+  const info = [];
+  if (y.checking) info.push('Asking GitHub for the latest versions…');
+  else if (y.last_check) info.push(y.last_result === 'failed'
+    ? `Checked ${esc(_ago(y.last_check))}, but: ${esc(y.last_message || '')}. It tries again later.`
+    : `Checked ${esc(_ago(y.last_check))}.`);
+  else info.push('Not checked yet. Once the YouTube import has been used, the server asks GitHub once a week.');
+  info.push(y.auto ? 'Updates install by themselves.' : 'Nothing installs until you press Update.');
+  if (y.idle_reason) info.push('(No checks on this machine: ' + esc(y.idle_reason) + '.)');
+  let html = info.join(' ');
+  if (y.last_install_error && y.last_install_error.message)
+    html += `<div class="cv-yt-err">The last update did not work: ${esc(y.last_install_error.message)}. Nothing changed.</div>`;
+  document.getElementById('cv-yt-info').innerHTML = html;
+  renderYtSetup();
+}
+// The YouTube import is a Features switch (off by default): off, the Vault
+// shows nothing of it.
+function ytShown(on) {
+  document.getElementById('cv-yt').style.display = on ? '' : 'none';
+  const opt = document.querySelector('#cv-type option[value="youtube"]');
+  if (opt) {
+    opt.hidden = !on; opt.disabled = !on;
+    if (!on && document.getElementById('cv-type').value === 'youtube') {
+      document.getElementById('cv-type').value = opt.parentElement.options[0].value;
+      document.getElementById('cv-type').dispatchEvent(new Event('change'));
+    }
+  }
+  if (!on) document.getElementById('cv-yt-setup').style.display = 'none';
+}
+// Source new, YouTube chosen, and the import not set up yet: the button.
+function renderYtSetup() {
+  const box = document.getElementById('cv-yt-setup');
+  const y = _yt;
+  const show = document.getElementById('cv-type').value === 'youtube' && y && !y.ready;
+  box.style.display = show ? '' : 'none';
+  if (!show) return;
+  const size = y.setup_size ? `${Math.round(y.setup_size/1048576)} MB` : 'about 45 MB';
+  const err = (y.last_install_error && y.last_install_error.message)
+    ? `<div class="cv-yt-err">The last try did not work: ${esc(y.last_install_error.message)}.</div>` : '';
+  box.innerHTML = y.installing
+    ? '<p>Setting up the YouTube import: downloading yt-dlp and Deno from GitHub…</p>'
+    : `<p>The YouTube import needs <b>yt-dlp</b> and <b>Deno</b>, which don’t come with Krevon. Setting it up downloads them from their GitHub releases (${esc(size)}); after that they update from the <b>YouTube downloader</b> panel below.${err}</p>
+       <button class="pure-button pure-button-primary" onclick="ytSetup()">Set up YouTube import</button>`;
+}
+async function ytSetup() {
+  const r = await fetch('/admin/commercials/youtube-tools/setup', {method:'POST', credentials:'same-origin'});
+  const d = await r.json().catch(() => ({}));
+  if (!r.ok) krevonToast(d.detail || 'The setup could not start.', 'error');
+  loadYt();
+}
+async function ytCheck() {
+  try { const d = await jpost('/admin/commercials/youtube-tools/check'); _yt = d.youtube_tools; } catch (e) {}
+  _yt = Object.assign(_yt || {}, {checking: true}); renderYt(); setTimeout(loadYt, 1500);
+}
+async function ytUpdate(tool) {
+  const r = await fetch('/admin/commercials/youtube-tools/update', {method:'POST', credentials:'same-origin',
+    headers:{'Content-Type':'application/json'}, body: JSON.stringify({tool})});
+  const d = await r.json().catch(() => ({}));
+  if (!r.ok) krevonToast(d.detail || 'The update could not start.', 'error');
+  loadYt();
+}
+async function ytBack(tool) {
+  const r = await fetch('/admin/commercials/youtube-tools/back', {method:'POST', credentials:'same-origin',
+    headers:{'Content-Type':'application/json'}, body: JSON.stringify({tool})});
+  const d = await r.json().catch(() => ({}));
+  if (!r.ok) krevonToast(d.detail || 'Could not go back.', 'error');
+  loadYt();
+}
+async function ytAuto(on) {
+  try { const d = await jpost('/admin/commercials/youtube-tools/auto', {on}); _yt = d.youtube_tools; renderYt(); } catch (e) {}
+  setTimeout(loadYt, 1500);
 }
 
 async function loadBuckets() {

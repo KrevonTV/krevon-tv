@@ -44,6 +44,11 @@ struct SettingsView: View {
     @State private var isSyncing = false
     @State private var lastSyncMessage: String?
 
+    /// An invite pasted where the server's address goes (AwayNet): this
+    /// Mac joins its owner's network with it and is paired.
+    @State private var inviteWorking = false
+    @State private var inviteSaid: String?
+
     /// Per-core install state for the Emulator Cores section. Mirrors
     /// the model used by SystemSetupWizard (CoreInstallState), but
     /// scoped to this view so opening Settings while the wizard is
@@ -275,6 +280,27 @@ struct SettingsView: View {
                 .disabled(bonjour.isBrowsing)
             }
 
+            // An invite, pasted in the field above: for a Mac that is not
+            // on its server's home network.
+            if AwayNet.looksLikeInvite(draft.masterURL ?? "") || inviteWorking {
+                HStack(spacing: 10) {
+                    Button("Join with this invite") { useInvite() }
+                        .disabled(inviteWorking)
+                    if inviteWorking {
+                        ProgressView().controlSize(.small)
+                        Text("Joining… this takes a few seconds.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+            }
+            if let inviteSaid {
+                Text(inviteSaid)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
             if bonjour.isBrowsing && discoveredMasters.isEmpty {
                 Text("Looking for Krevon servers on your network…")
                     .font(.caption)
@@ -308,7 +334,7 @@ struct SettingsView: View {
         } header: {
             Text("Server")
         } footer: {
-            Text("The Krevon server that owns the catalog, schedule, and PPV ledger. Click Browse to find one via Bonjour.")
+            Text("The Krevon server that owns the catalog, schedule, and PPV ledger. Click Browse to find one via Bonjour. Not on its home network? Paste the invite its owner sent you into the field.")
                 .font(.caption)
         }
     }
@@ -506,6 +532,25 @@ struct SettingsView: View {
         case .some(true):  return .green
         case .some(false): return .red
         case nil:          return .secondary
+        }
+    }
+
+    /// Join with the invite in the server field (AwayNet.use(invite:)):
+    /// this Mac goes onto its owner's network, is paired, and its server's
+    /// address becomes the door on this Mac.
+    private func useInvite() {
+        let text = draft.masterURL ?? ""
+        inviteWorking = true
+        inviteSaid = nil
+        Task {
+            let said = await AwayNet.shared.use(invite: text)
+            inviteWorking = false
+            if said.isEmpty {
+                draft.masterURL = AwayNet.doorURL
+                inviteSaid = "Joined, and paired with your server. " + (isFirstRun ? "Finish the set-up below." : "Press Save.")
+            } else {
+                inviteSaid = said
+            }
         }
     }
 

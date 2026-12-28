@@ -228,12 +228,7 @@
             <!-- Library root config -->
             <div class="ad-card">
                 <h2>Library root</h2>
-                <p class="ad-field-help">
-                    The folder where adult content lives. Subfolders inside
-                    it become available as channel content directories.
-                    Loop channels you create on this page can point at
-                    the root itself OR any subfolder.
-                </p>
+                <p class="ad-field-help">The folder your adult channels play from.<button type="button" class="kh-q" data-help="adult_root" aria-label="About Adult folder" title="About Adult folder">?</button></p>
                 <div class="ad-form-grid">
                     <div class="ad-field-full">
                         <label for="ad-libroot">Path</label>
@@ -257,7 +252,7 @@
                 <div class="ad-toggle-row">
                     <div>
                         <label style="font-weight:600">
-                            Show on regular Stations admin + on-TV guide
+                            Show on regular Stations admin + Guide
                         </label>
                         <div class="ad-field-help">
                             Default OFF — adult channels are hidden everywhere
@@ -308,7 +303,7 @@
                 <div class="ad-form-grid">
                     <div>
                         <label for="ad-form-name">Channel name</label>
-                        <input type="text" id="ad-form-name" placeholder="e.g. Late Night">
+                        <input type="text" id="ad-form-name" placeholder="e.g. Late Night" maxlength="16">
                     </div>
                     <div>
                         <label for="ad-form-channel">Channel number</label>
@@ -342,6 +337,8 @@
     </div>
 
 <script src="common.js"></script>
+<script src="/static/help_panel.js"></script>
+<script src="/static/help_topics.js"></script>
 <script>
 (async function () {
     'use strict';
@@ -407,6 +404,15 @@
         // API caps are unchanged.
         try {
             const status = await fetch('/system/adult/status').then(r => r.json());
+            if (status.switched_on === false) {
+                // The Adult channels switch is off (Features): say so
+                // rather than offer a PIN that would be refused.
+                const main = document.querySelector('.p-content') || document.body;
+                main.innerHTML = '<div class="p-page-title"><div><h1>Adult</h1>' +
+                    '<p class="desc">Adult channels are switched off. Turn them on under ' +
+                    '<a href="/static/features.html#channels">Server › Features</a>.</p></div></div>';
+                return;
+            }
             if (!status.pin_configured) {
                 showState('pristine');
                 document.getElementById('ad-setup-input').focus();

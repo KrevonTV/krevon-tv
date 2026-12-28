@@ -1,6 +1,9 @@
 <!--
   Krevon — Games library landing page.
 
+  On Watch (a watcher's browser) this page is the Games hub: games_app.js
+  (2026-12-16). What follows is Admin's page, and a TV box's own portal's.
+
   Lists every game system that has at least one ROM on disk, as a
   card per system (NES / SNES / Genesis / N64 / etc.). Click a card
   → game_system_detail.html?system=<slug> for the per-platform game
@@ -19,6 +22,7 @@
     <link rel="stylesheet" href="/static/vendor/pure-min.css">
     <link rel="stylesheet" href="/static/vendor/grids-responsive-min.css">
     <link rel="stylesheet" id="theme-css" href="/static/themes/default.css?v=portal7">
+    <link rel="stylesheet" href="/static/games_app.css?v=portal102">
     <style>
         .gms-toolbar {
             display: flex; align-items: center; gap: 0.8em;
@@ -310,12 +314,21 @@
 </head>
 <body>
     <script src="/static/krevon_client.js"></script>
-    <script src="/static/common.js?v=portal81"></script>
+    <script src="/static/common.js?v=portal102"></script>
     <script src="/static/games_systems.js"></script>
+    <script src="/static/games_app.js?v=portal102"></script>
     <script>
         document.addEventListener('DOMContentLoaded', initGamesPage);
 
         async function initGamesPage() {
+            // Watch: Games itself, the hub. (Admin and a TV box's portal:
+            // the page below.) The side is asked once it is certain.
+            if (window.krevonCommon && window.krevonCommon.createPageLayout
+                    && (await window.krevonCommon.settleSide()) === 'watch') {
+                document.body.innerHTML = await window.krevonCommon.createPageLayout('Games', '<div id="gmx-root"></div>');
+                window.krevonGamesApp.mount(document.getElementById('gmx-root'));
+                return;
+            }
             const content = `
                 <div class="p-page-title">
                     <div>
@@ -345,8 +358,8 @@
                         <div class="gc-toggle-row">
                             <h2 style="margin:0; flex:1;">Game credits — this week</h2>
                             <span class="gc-off-hint">credits OFF — rentals are free</span>
-                            <label class="credits-enable-toggle"
-                                   title="When off, game rentals don't debit credits. History is preserved across flips.">
+                            <a href="/static/features.html#channels" title="Game credits are switched on and off under Features">Credits on/off &rarr;</a>
+                            <label class="credits-enable-toggle" style="display:none">
                                 <input type="checkbox" id="gms-gc-enable-checkbox"
                                        onchange="window.gmsGameCredits.toggleEnabled(this.checked)">
                                 <span class="switch" aria-hidden="true"></span>

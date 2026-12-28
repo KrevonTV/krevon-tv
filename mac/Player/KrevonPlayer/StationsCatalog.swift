@@ -62,6 +62,11 @@ struct Station: Codable, Sendable, Equatable {
     /// web channel where mpv is NOT stopped on tune-in). Matches the
     /// master station_conf `web_app` field + the Linux tuner check.
     let webApp: String?
+    /// A playlist channel's mode: "radio" (2026-12-10) is a radio channel of
+    /// the music folder, its On air page (/static/music/radio.html) shown
+    /// over the schedule playing underneath.
+    var playlistMode: String? = nil
+    var isRadio: Bool { networkType == .playlist && playlistMode == "radio" }
     /// For `network_type = "streaming"` stations: list of live URLs
     /// (usually HLS .m3u8). The first entry with a usable URL is the
     /// one we play. Nil on every other station type. Matches the
@@ -180,7 +185,7 @@ struct Station: Codable, Sendable, Equatable {
     // Excluding sourceFile so it isn't decoded from JSON (the configs
     // don't contain it; we attach it after the fact).
     private enum CodingKeys: String, CodingKey {
-        case networkName, networkType, channelNumber, squeezeCredits, webUrl, contentDir, guideDescription, webInjectJs, webInjectDelay, webInjectPoll, webApp, streams, hidden, emulatorSystem, emulatorCore, emulatorRomDir, emulatorRom, emulatorPersistState, channelLogo, infoBannerTitle, infoBannerSubtitle, signOffVideo, offAirVideo
+        case networkName, networkType, channelNumber, squeezeCredits, webUrl, contentDir, guideDescription, webInjectJs, webInjectDelay, webInjectPoll, webApp, playlistMode, streams, hidden, emulatorSystem, emulatorCore, emulatorRomDir, emulatorRom, emulatorPersistState, channelLogo, infoBannerTitle, infoBannerSubtitle, signOffVideo, offAirVideo
     }
 }
 

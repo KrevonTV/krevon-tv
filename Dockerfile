@@ -10,6 +10,21 @@
 # configs, catalog content, and the runtime database persist outside
 # the container lifecycle.
 
+# Away from home (krevon/away_net.py): the small program that puts the
+# server on its owner's own Tailscale network, built here from away/ (a
+# plain Go program, see away/build.sh) and copied into the image below.
+# The Go image is pinned like the Python one (golang:1.27.5-alpine as of
+# 2026-12-12); nothing of it but the one file ends up in the image.
+FROM golang:1.27.5-alpine@sha256:116c17d8c68fa18fe4d06e6701246279c4640780f2b45d91282fa33b3bc8e3b1 AS away
+WORKDIR /src/away
+COPY away/go.mod away/go.sum ./
+RUN go mod download
+COPY away/main.go away/direct.go away/build.sh ./
+# One copy per kind of Linux computer: the server runs the one for its own
+# kind and hands a TV that has no such program the one for the TV's
+# (krevon/away_join.py).
+RUN ./build.sh tvs /krevon-away
+
 # Pinned to the exact image the master runs (python:3.12-slim as of
 # 2026-05-19, Python 3.12.13, Debian 13): a `--pull` or a build on
 # another box (the NAS lifeboat) gets the same base, not whatever the
@@ -37,10 +52,10 @@ FROM python:3.12-slim@sha256:090ba77e2958f6af52a5341f788b50b032dd4ca28377d2893dc
 # places" the moment the first viewer hits /livetv/channel/N/...
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ffmpeg mpv libmpv2 \
-    # WeasyPrint runtime deps for the printable Guide (PDF export).
+    # WeasyPrint runtime deps for the Program Guide (PDF export).
     # v62+ no longer needs GObject Introspection; only pango + its
     # ft2 binding + their shared deps (cairo, harfbuzz, fontconfig
-    # come in transitively). Without these, /export/tvguide?format=pdf
+    # come in transitively). Without these, /export/program-guide?format=pdf
     # 500s with "no library called 'pango-1.0-0' was found".
     # libharfbuzz-subset0 (release review 2026-11-28): WeasyPrint embeds
     # only the glyphs a PDF uses, with HarfBuzz's subsetter when it finds
@@ -85,6 +100,13 @@ RUN case "$KREVON_TRANSCRIPTS" in \
       off) echo "Whisper transcripts not installed (KREVON_TRANSCRIPTS=off)" ;; \
       *)   echo "KREVON_TRANSCRIPTS must be off, cpu or gpu (got '$KREVON_TRANSCRIPTS')" >&2; exit 1 ;; \
     esac
+
+# Away from home: the program built above, for each kind of Linux computer
+# (krevon/away_net.py finds this server's own on the PATH, and the TVs'
+# copies in this folder).
+COPY --from=away /krevon-away /usr/local/share/krevon-away
+RUN ln -s "/usr/local/share/krevon-away/linux-$(dpkg --print-architecture)/krevon-away" /usr/local/bin/krevon-away \
+    && krevon-away -h 2>&1 | grep -q -- "-forward"
 
 # Copy application code
 COPY . .

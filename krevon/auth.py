@@ -92,7 +92,10 @@ CAPABILITIES: List[Dict[str, str]] = [
     {"id": "premium.music.browse","label": "Browse Music",              "group": "Premium"},
 
     # --- Library & Content (Manage nav group) ----------------------------
-    {"id": "library.browse",          "label": "Browse library",        "group": "Library & Content"},
+    # Opens Library Admin (and the TV Shows Manage tab). It was labelled
+    # "Browse library" and came with the Household bundle, which put
+    # people who only watch into Library Admin (2026-12-13).
+    {"id": "library.browse",          "label": "Library Admin",         "group": "Library & Content"},
     {"id": "library.stations.view",   "label": "View stations",         "group": "Library & Content"},
     {"id": "library.stations.edit",   "label": "Edit stations",         "group": "Library & Content"},
     {"id": "library.schedule.view",   "label": "View schedule",         "group": "Library & Content"},
@@ -110,9 +113,70 @@ CAPABILITIES: List[Dict[str, str]] = [
     {"id": "system.backups",      "label": "Backups",                   "group": "System"},
     {"id": "system.logs",         "label": "Logs",                      "group": "System"},
     {"id": "system.api_keys",     "label": "API Keys",                  "group": "System"},
-    {"id": "system.exports",      "label": "Exports (Printable guide)",  "group": "System"},
+    {"id": "system.exports",      "label": "Exports (Program Guide)",  "group": "System"},
 ]
 CAPABILITY_IDS = {c["id"] for c in CAPABILITIES}
+
+
+# ---------------------------------------------------------------------------
+# Three tiers of account (2026-12-13)
+# ---------------------------------------------------------------------------
+#   admin    everything.
+#   manager  the parts of looking after the server an admin gave them
+#            (their library.* and system.* permissions), and watching.
+#   watcher  watching and listening only. A watcher holds no managing
+#            permission, whatever the store says: _tier drops them on
+#            read, and create/update refuse to give one.
+# Before this there were two roles, "admin" and "member", and what a
+# member could manage was only a matter of which permissions they held.
+# A stored "member" is read as a manager if it manages something, else a
+# watcher. (A TV box running older code reads the new names as "member"
+# with the same permissions, which is what it did before.)
+ROLES = ("admin", "manager", "watcher")
+_LEGACY_ROLE = "member"
+ROLE_WORDS = [
+    {"id": "watcher", "label": "Watcher",
+     "what": "Watches and listens. Nothing about the server."},
+    {"id": "manager", "label": "Manager",
+     "what": "Watches, and looks after the parts of the server you switch on below."},
+    {"id": "admin", "label": "Admin",
+     "what": "Everything, including people and settings."},
+]
+
+
+def is_managing(cap: str) -> bool:
+    """True for a permission that looks after the server (not one for
+    watching)."""
+    return str(cap).startswith(("library.", "system."))
+
+
+def _tier(role: str, caps: List[str]):
+    """(role, permissions) as the server holds an account, from what the
+    store says. Never raises: this is the read path."""
+    caps = list(caps)
+    if role == "admin":
+        return "admin", caps
+    managing = [c for c in caps if is_managing(c)]
+    if role == "manager":
+        return "manager", caps
+    if role == "watcher":
+        return "watcher", [c for c in caps if not is_managing(c)]
+    # "member", or anything unknown. "library.browse" alone came with the
+    # old Household bundle (it was labelled "Browse library" and opens
+    # Library Admin): that is someone who watches.
+    if managing and managing != ["library.browse"]:
+        return "manager", caps
+    return "watcher", [c for c in caps if not is_managing(c)]
+
+
+def _placed(role: str, caps: List[str]):
+    """(role, permissions) for an account being created or changed. A
+    watcher asked to hold a managing permission is refused, so nobody
+    believes they gave one."""
+    if role == "watcher" and any(is_managing(c) for c in caps):
+        raise ValueError("a watcher only watches: to look after part of the "
+                         "server, make them a manager")
+    return _tier(role, caps)
 
 
 # Default capability bundles surfaced in the admin user-create UI as
@@ -129,7 +193,6 @@ PRESETS: Dict[str, List[str]] = {
         "premium.ppv.browse", "premium.ppv.rent",
         "premium.games.browse", "premium.games.rent",
         "premium.music.browse",
-        "library.browse",
     ],
     "power_user": [
         "watch.guide", "watch.change_channel",
@@ -233,7 +296,7 @@ def _write_json(path: str, data: Any) -> None:
 class User:
     id: str
     username: str
-    role: str           # "admin" | "member"
+    role: str           # "admin" | "manager" | "watcher" (ROLES)
     capabilities: List[str]
     password_hash: str
     created: float
@@ -326,8 +389,6 @@ def _warn_unknown_caps(username: str, unknown: List[str]) -> None:
 def _user_from_dict(d: Dict[str, Any]) -> Optional[User]:
     try:
         role = d.get("role", "member")
-        if role not in ("admin", "member"):
-            role = "member"
         caps = d.get("capabilities") or []
         if not isinstance(caps, list):
             caps = []
@@ -340,6 +401,7 @@ def _user_from_dict(d: Dict[str, Any]) -> Optional[User]:
         if unknown:
             _warn_unknown_caps(d.get("username") or "?", unknown)
         caps = [c for c in caps if c in CAPABILITY_IDS]
+        role, caps = _tier(role, caps)
         return User(
             id=str(d["id"]),
             username=str(d["username"]),
@@ -351,6 +413,40 @@ def _user_from_dict(d: Dict[str, Any]) -> Optional[User]:
         )
     except Exception:  # noqa: BLE001
         return None
+
+
+# Run once at server start: write each account's tier into the store, so
+# the Users page and the copies the TV boxes keep say what the server
+# already reads (_tier). Marked done in the store.
+_TIERS_SETTLED = "three-tiers"
+
+
+def settle_account_tiers() -> int:
+    """Returns how many accounts were rewritten (0 when already done)."""
+    with _users_lock:
+        try:
+            raw = _load_users_raw()
+        except Exception:  # noqa: BLE001
+            return 0
+        users = raw.get("users") or []
+        done = raw.get("fixes") or []
+        if not users or _TIERS_SETTLED in done:
+            return 0
+        changed, said = 0, []
+        for d in users:
+            caps = [c for c in (d.get("capabilities") or []) if c in CAPABILITY_IDS]
+            role, kept = _tier(d.get("role", "member"), caps)
+            if role != d.get("role") or kept != list(d.get("capabilities") or []):
+                d["role"], d["capabilities"] = role, kept
+                changed += 1
+                said.append(role)
+        raw["fixes"] = list(done) + [_TIERS_SETTLED]
+        _save_users_raw(raw)
+    if changed:
+        logging.getLogger("Krevon.auth").info(
+            "accounts now have three tiers (admin, manager, watcher): %d settled (%s)",
+            changed, ", ".join(sorted(said)))
+    return changed
 
 
 def list_users() -> List[User]:
@@ -439,12 +535,13 @@ def create_user(username: str, password: str, role: str,
     username = (username or "").strip()
     if not username:
         raise ValueError("username is required")
-    if role not in ("admin", "member"):
-        raise ValueError("role must be admin or member")
+    if role not in ROLES + (_LEGACY_ROLE,):
+        raise ValueError("role must be admin, manager or watcher")
     if not password or len(password) < MIN_PASSWORD_LENGTH:
         raise ValueError(
             f"password must be at least {MIN_PASSWORD_LENGTH} characters")
     caps = [c for c in (capabilities or []) if c in CAPABILITY_IDS]
+    role, caps = _placed(role, caps)
     new = User(
         id=uuid.uuid4().hex,
         username=username,
@@ -498,12 +595,20 @@ def update_user(user_id: str, *,
                 if d.get("id") != user_id and (d.get("username") or "").lower() == uname.lower():
                     raise ValueError("username already exists")
             target["username"] = uname
-        if role is not None:
-            if role not in ("admin", "member"):
-                raise ValueError("role must be admin or member")
-            target["role"] = role
-        if capabilities is not None:
-            target["capabilities"] = [c for c in capabilities if c in CAPABILITY_IDS]
+        if role is not None and role not in ROLES + (_LEGACY_ROLE,):
+            raise ValueError("role must be admin, manager or watcher")
+        if role is not None or capabilities is not None:
+            was_role, was_caps = _tier(target.get("role", _LEGACY_ROLE),
+                                       [c for c in (target.get("capabilities") or []) if c in CAPABILITY_IDS])
+            if capabilities is not None:
+                # What was asked for, checked against the tier it is for.
+                new_role, new_caps = _placed(
+                    role or was_role, [c for c in capabilities if c in CAPABILITY_IDS])
+            else:
+                # Only the tier changes: a manager made a watcher stops
+                # managing; nothing is asked of the caller.
+                new_role, new_caps = _tier(role, was_caps)
+            target["role"], target["capabilities"] = new_role, new_caps
         password_changed = False
         if new_password is not None:
             if len(new_password) < MIN_PASSWORD_LENGTH:
@@ -669,6 +774,13 @@ def _expire_sessions_for_user(user_id: str) -> None:
         if len(keep) != len(sessions):
             raw["sessions"] = keep
             _save_sessions_raw(raw)
+    # Phones signed in as this person go too: a sign-in is their pairing
+    # (docs/profiles-scope.md).
+    try:
+        from krevon import player_pairing
+        player_pairing.revoke_for_user(user_id)
+    except Exception as e:  # noqa: BLE001
+        _log.info("signing out %s's phones failed: %s", user_id, e)
 
 
 # ---------------------------------------------------------------------------
@@ -689,6 +801,28 @@ def current_user_from_request(request) -> Optional[User]:
         return getattr(state, "krevon_user", None)
     token = request.cookies.get(COOKIE_NAME) if hasattr(request, "cookies") else None
     user = get_session_user(token) if token else None
+    if user is None:
+        # A script or another system, signing in with an access key
+        # (krevon/access_keys.py): it is the account the key was made for.
+        try:
+            from krevon import access_keys
+            key = access_keys.presented(request)
+            if key:
+                user = access_keys.user_for(key)
+                if user is not None and state is not None:
+                    state.krevon_via_key = True
+        except Exception:  # noqa: BLE001
+            user = None
+    # At the Direct address (krevon/direct_door.py) everyone is someone
+    # who watches, whoever they signed in as: looking after the server is
+    # not done there.
+    if user is not None:
+        try:
+            from krevon import direct_door
+            if direct_door.is_direct(request.headers):
+                user = as_watcher(user)
+        except Exception:  # noqa: BLE001
+            pass
     if state is not None:
         try:
             state._krevon_user_resolved = True
@@ -696,6 +830,20 @@ def current_user_from_request(request) -> Optional[User]:
         except Exception:  # noqa: BLE001
             pass
     return user
+
+
+def as_watcher(user: "User") -> "User":
+    """The same person, as someone who only watches: for a request that
+    came in where looking after the server is not done. An admin (who
+    has everything) has everything for watching; anyone else keeps the
+    watching permissions they have. Nothing is saved."""
+    if user.role == "admin":
+        caps = [c["id"] for c in CAPABILITIES if not is_managing(c["id"])]
+    else:
+        caps = [c for c in user.capabilities if not is_managing(c)]
+    return User(id=user.id, username=user.username, role="watcher", capabilities=caps,
+                password_hash=user.password_hash, created=user.created,
+                last_login=user.last_login)
 
 
 # ---------------------------------------------------------------------------
@@ -763,19 +911,36 @@ def current_user_or_player_local(request) -> Optional[User]:
     own webview drives (playback, watch-progress, playback-meta): when there
     is no session, act as the household user if the request is either
       (a) the local player webview (loopback + this boot's webview token), or
-      (b) a player box authenticated by the shared media secret.
-    A normal (cookie) session always wins.
+      (b) a player box authenticated by the shared media secret, or
+      (c) a paired device (its token).
+    A normal (cookie) session always wins. Profiles (2026-12-10,
+    krevon/profiles.py): a phone signed in as a person is that person; a TV
+    naming a person (X-Krevon-Profile) is that person; else the household.
 
     (b) is what makes resume SHARED across the fleet: a player's
     watch-progress reads/writes are sent to the MASTER carrying the media
     secret, so every TV reads + writes the one master watch_progress table
     (instead of its own local synced copy, which can't see other TVs)."""
     user = current_user_from_request(request)
-    if user is None and _request_is_player_webview(request):
-        user = player_local_user()
-    if user is None and _request_has_media_secret(request):
-        user = player_local_user()
-    return user
+    if user is not None:
+        return user
+    if not (_request_is_player_webview(request) or _request_has_media_secret(request)
+            or _request_is_paired(request)):
+        return None
+    try:
+        from krevon import profiles
+        person = profiles.claimed(request)
+    except Exception:  # noqa: BLE001
+        person = None
+    return person or player_local_user()
+
+
+def _request_is_paired(request) -> bool:
+    try:
+        from krevon import player_pairing
+        return player_pairing.player_from_request(request) is not None
+    except Exception:  # noqa: BLE001
+        return False
 
 
 def require_user_or_player(request: "FastAPIRequest"):
@@ -806,6 +971,56 @@ def require_admin(request: "FastAPIRequest"):
     if user.role != "admin":
         raise HTTPException(status_code=403, detail="admin required")
     return user
+
+
+def require_admin_in_person(request: "FastAPIRequest"):
+    """An admin who signed in themselves, not a script holding an admin's
+    access key: for making keys and changing accounts, which would let a
+    key give itself more than it was made for."""
+    from fastapi import HTTPException
+    user = require_admin(request)
+    if getattr(getattr(request, "state", None), "krevon_via_key", False):
+        raise HTTPException(status_code=403,
+                            detail="An access key can't do this. Sign in as an admin.")
+    return user
+    # (An admin's phone never gets here: require_admin asks for a sign-in,
+    # which a phone's pairing is not.)
+
+
+def admins_phone(request: "FastAPIRequest"):
+    """The admin whose own phone is asking: a paired device that one of
+    the server's people signed in on (or was invited for), when that
+    person is an admin now. None for a TV, a watcher's or a manager's
+    phone, and an account that is gone or no longer an admin."""
+    try:
+        from krevon import player_pairing
+        player = player_pairing.player_from_request(request)
+        if not player or not player.get("user_id"):
+            return None
+        person = get_user_by_id(str(player["user_id"]))
+        return person if person is not None and person.role == "admin" else None
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def require_admin_or_admins_phone(request: "FastAPIRequest"):
+    """A signed-in admin, or an admin's own phone (2026-12-13): for the
+    few things an admin does standing next to a device, from the app in
+    their hand: making and cancelling an invite, letting a waiting TV in.
+    Everything else of Admin's stays behind a sign-in, and so does
+    anything about accounts (require_admin_in_person)."""
+    from fastapi import HTTPException
+    try:
+        return require_admin(request)
+    except HTTPException as refused:
+        person = admins_phone(request)
+        if person is None:
+            raise refused
+        try:
+            request.state.krevon_via_device = True
+        except Exception:  # noqa: BLE001
+            pass
+        return person
 
 
 def _pairing_required_error():

@@ -199,6 +199,58 @@ code, pre, kbd, samp {
 .app-shell > .p-main    { grid-area: main; }
 .app-shell > .p-pulse-strip { grid-area: pulse; }
 
+/* The two sides (common.js pageSide): Watch and Admin each wear their own
+   menu; a TV box's small portal ('box') wears the one it always had. */
+.app-shell[data-side="watch"] .krevon-side-admin { display: none !important; }
+.app-shell[data-side="admin"] .krevon-side-watch { display: none !important; }
+.app-shell[data-side="box"] .krevon-split-only { display: none !important; }
+/* Watch is for watching, whoever is signed in: the tools for looking
+   after things (edit buttons, price and credit settings, Manage tabs,
+   uploads) show on Admin only. What is the server's but for everyone to
+   see says so itself (krevon-for-watchers). */
+.app-shell[data-side="watch"] .krevon-master-only:not(.krevon-for-watchers) { display: none !important; }
+/* On Watch, Movies is one place (PPV where the household has it on, the
+   movies themselves where it doesn't): the tabs between the two are Admin's. */
+.app-shell[data-side="watch"] .krevon-not-for-watchers { display: none !important; }
+
+/* Who is signed in, at the foot of the side menu: an initial in the
+   person's colour (a photo later), name and tier; its menu opens above it. */
+/* Signed in, it IS the foot of the menu: one block that says who is
+   signed in and which server this is, under the menu's dividing line.
+   (Nobody signed in, on a TV box's own portal: the old block that names
+   the machine stays.) */
+.p-sidebar.has-account .p-account {
+    margin-top: auto;
+    padding-top: 0.45em;
+    border-top: 1px solid var(--p-border);
+}
+.p-sidebar.has-account .footer { display: none; }
+body[data-krevon-side="watch"] details.mad-album tr[data-track-id]:hover { background: var(--p-accent-soft); }
+/* On Admin nothing leads into Watch: a tab or link that would is not shown. */
+.app-shell[data-side="admin"] .krevon-watch-crossing { display: none !important; }
+/* And nothing on Admin is for watching: renting, taking a rental back,
+   starting a stream. (Keyed on the body, so a popup placed outside the
+   page frame follows the same rule.) */
+body[data-krevon-side="admin"] .krevon-watch-only { display: none !important; }
+.p-sidebar .p-account-btn { display: flex; align-items: center; gap: 0.7em; width: 100%; text-align: left; }
+.p-sidebar .p-account-dot {
+    flex: none; width: 2em; height: 2em; border-radius: 50%;
+    display: inline-flex; align-items: center; justify-content: center;
+    font-weight: 600; color: #10151f; background: var(--p-accent);
+}
+.p-sidebar .p-account-dot img { width: 100%; height: 100%; border-radius: 50%; object-fit: cover; display: block; }
+.p-sidebar .p-account-dot { overflow: hidden; }
+.p-sidebar .p-account-text { display: flex; flex-direction: column; min-width: 0; line-height: 1.2; }
+.p-sidebar .p-account-text > span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.p-sidebar .p-account-tier { font-size: 0.78em; opacity: 0.65; }
+.p-sidebar .p-account-menu {
+    margin-bottom: 0.3em; padding: 0.3em 0;
+    border: 1px solid var(--p-border); border-radius: 8px;
+}
+.p-sidebar .p-account-menu[hidden] { display: none; }
+.app-shell.sidebar-collapsed .p-sidebar .nav-link span.p-account-dot { display: inline-flex !important; }
+.app-shell.sidebar-collapsed .p-sidebar .p-account-btn { justify-content: center; }
+
 /* Sidebar */
 .p-sidebar {
     background: var(--p-surface);
@@ -1091,6 +1143,9 @@ input[type="checkbox"].p-input, input[type="radio"].p-input {
    page groups (e.g. system settings) can adopt the same control. */
 .p-subnav {
     display: flex;
+    /* Wraps onto a second line on a narrow screen: cut off, the last
+       links couldn't be reached on a phone (2026-12-09). */
+    flex-wrap: wrap;
     gap: 0.4em;
     border-bottom: 1px solid var(--p-border);
     margin: 0 0 1em 0;
@@ -1171,23 +1226,23 @@ input[type="checkbox"].p-input, input[type="radio"].p-input {
 }
 .p-rail-meta a { color: var(--p-accent); text-decoration: none; }
 .p-rail-meta a:hover { text-decoration: underline; }
+/* Rows of cards that wrap onto the next line: never a sideways scroll
+   (a house rule; the rails scrolled sideways until 2026-12-09). */
 .p-rail-track {
-    display: flex; gap: 1em;
-    overflow-x: auto;
+    display: grid; gap: 1em;
+    grid-template-columns: repeat(auto-fill, minmax(var(--rail-min, 300px), 1fr));
     padding-bottom: 0.4em;
-    scrollbar-width: thin;
-    scrollbar-color: rgba(255,255,255,0.15) transparent;
 }
-.p-rail-track::-webkit-scrollbar { height: 6px; }
-.p-rail-track::-webkit-scrollbar-thumb {
-    background: rgba(255,255,255,0.15); border-radius: 3px;
-}
+#game-rentals-rail, #ppv-rentals-rail { --rail-min: 170px; }
+/* "Nothing here" spans the row rather than squeezing into one card. */
+.p-rail-track > .p-rail-empty,
+.p-rail-track > .dash-empty { grid-column: 1 / -1; }
 
 /* Now-Playing card — per-active-player tile in the Now Playing rail.
    16:9 cover-art top half + meta bottom (player name, channel pill,
    progress bar). */
 .p-np-card {
-    flex: 0 0 380px;
+    min-width: 0;
     background: var(--p-surface);
     border: 1px solid var(--p-border);
     border-radius: var(--p-radius-lg);
@@ -1369,7 +1424,9 @@ input[type="checkbox"].p-input, input[type="radio"].p-input {
    dashboard. */
 .p-channels-grid {
     display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
+    /* Six across beside the sidebar on a 14-inch MacBook (2026-12-09:
+       280px gave five and big tiles). */
+    grid-template-columns: repeat(auto-fill, minmax(185px, 1fr));
     grid-auto-rows: 1fr;     /* every row the same height */
     gap: 0.75em;
 }
@@ -2009,4 +2066,36 @@ input[type="checkbox"].p-input, input[type="radio"].p-input {
 .toggle-switch input:checked + .toggle-slider:before {
     transform: translateX(20px);
     background: #ffffff;
+}
+
+
+/* Phone width (2026-12-09): the page never scrolls sideways. A wide data
+   table scrolls inside its own box; form rows wrap and fields shrink to
+   the screen. */
+@media (max-width: 700px) {
+    .p-content table { display: block; max-width: 100%; overflow-x: auto; }
+    .p-content select,
+    .p-content input:not([type="checkbox"]):not([type="radio"]),
+    .p-content textarea { max-width: 100%; min-width: 0 !important; }
+    /* Inside a table, which scrolls in its own box: a box you can read
+       and type in, not one squeezed to a letter or two. */
+    .p-content td select,
+    .p-content td input:not([type="checkbox"]):not([type="radio"]),
+    .p-content td textarea { min-width: 7em !important; max-width: none; }
+    .p-content .config-row,
+    .p-content .form-row,
+    .p-content .tx-fmt-bar,
+    .p-content .tx-options-row,
+    .p-content .cv-row,
+    .p-content .ovr-row { flex-wrap: wrap; }
+    .p-content .config-control { max-width: 100%; min-width: 0; }
+    .p-content label { max-width: 100%; }
+    .p-content .form-row > * { min-width: 0; max-width: 100%; flex: 1 1 100%; }
+    .p-content .tx-form .row { grid-template-columns: 1fr !important; }
+    .p-content .tx-form .row > * { min-width: 0; }
+    .p-content .tx-form select { width: 100%; }
+    .p-content [style*="white-space:nowrap"] { white-space: normal !important; flex-wrap: wrap; }
+    .p-content summary { flex-wrap: wrap; }
+    .p-content summary > * { min-width: 0; }
+    .p-content .p-tabs { display: flex; flex-wrap: wrap; max-width: 100%; }
 }

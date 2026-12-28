@@ -33,6 +33,7 @@
     window.addEventListener('pageshow', () => { pageLeaving = false; });
 
     const ALL_GENRES = 'All Genres';
+    const MY_LIST = 'My List';
     const TWICE_MS = 400;            // second press inside this = letter jump
     const SWAP_MS = 500;             // poster leaves, then the next one arrives
     const CREDITS_EVERY_MS = 15000;
@@ -70,18 +71,6 @@
         document.head.appendChild(sheet);
     }
 
-    /** "2d 3h", "4h 10m", "12m" until the ISO time; "—" without one. */
-    function untilText(iso) {
-        if (!iso) return '—';
-        let left = Math.max(0, Math.floor((new Date(iso).getTime() - Date.now()) / 1000));
-        const d = Math.floor(left / 86400); left %= 86400;
-        const h = Math.floor(left / 3600); left %= 3600;
-        const m = Math.floor(left / 60);
-        if (d > 0) return `${d}d ${h}h`;
-        if (h > 0) return `${h}h ${m}m`;
-        return `${m}m`;
-    }
-
     /** "1:07:12" or "47:12". */
     function clockText(seconds) {
         const s = Math.max(0, Math.floor(seconds || 0));
@@ -110,7 +99,7 @@
             this.sheet = {
                 root: el('sheet'), art: el('sheetArt'), title: el('sheetTitle'),
                 meta: el('sheetMeta'), plot: el('sheetPlot'), price: el('sheetPrice'),
-                play: el('btnPlay'), restart: el('btnRestart'), cancel: el('btnCancel'),
+                play: el('btnPlay'), restart: el('btnRestart'), list: el('btnList'), cancel: el('btnCancel'),
             };
 
             this.catalog = [];        // every movie on the channel
@@ -149,6 +138,11 @@
         }
 
         async start() {
+            // Pay-Per-View off (Movies on, 2026-12-12): this channel is the
+            // Movies hub, a page of its own. The server says which look.
+            try {
+                if (this.toMoviesWhenOff(await api().get('ppv/credits/status'))) return;
+            } catch (_) { /* no answer: the rental channel, as before */ }
             await this.useTheme(this.opts.variation);
             await this.loadCatalog();
             await this.loadPlaylist();
@@ -161,12 +155,20 @@
             this.watchCredits();
         }
 
+        /** The Movies hub takes the channel when the server's look is
+         *  "movies" (a server from before says nothing: the rental channel). */
+        toMoviesWhenOff(status) {
+            if (!status || status.look !== 'movies') return false;
+            location.replace(`/static/movies_tv.html?channel=${encodeURIComponent(this.opts.channel || '')}`);
+            return true;
+        }
+
         // ---- look ----------------------------------------------------
 
         /** themes/<name>.css; an unknown name falls back to krevon. */
         useTheme(name) {
             return new Promise((done) => {
-                stylesheet(`themes/${name}.css?v=20261206c`, done, () => {
+                stylesheet(`themes/${name}.css?v=20261212d`, done, () => {
                     console.warn(`PPV theme "${name}" not found, falling back to krevon.`);
                     if (name === 'krevon') done();
                     else this.useTheme('krevon').then(done);
@@ -208,9 +210,8 @@
                 const answer = await api().get(path);
                 this.catalog = answer.contents || [];
                 this.view = this.catalog;
-                const found = new Set();
-                this.catalog.forEach((m) => (m.genres || []).forEach((g) => { if (g) found.add(g); }));
-                this.genres = [ALL_GENRES, ...[...found].sort((a, b) => a.localeCompare(b))];
+                await this.loadPersonLists();
+                this.nameLists();
                 this.genreAt = 0;
                 this.railGenre.textContent = ALL_GENRES;
                 this.boot.classList.add('is-done');
@@ -227,7 +228,74 @@
             }
         }
 
-        /** ▲▼ step through the genres, both ways round; from a search's
+        /** This person's My List and their "Because you watched …" rows
+         *  (2026-12-12, as TV Shows has): lists of their own among the
+         *  genres. A server from before, or no answer: none. */
+        async loadPersonLists() {
+            this.byUuid = {};
+            this.catalog.forEach((m) => { if (m.entry_uuid) this.byUuid[m.entry_uuid] = m; });
+            const ask = async (path) => {
+                try {
+                    const res = await fetch(path, { credentials: 'same-origin' });
+                    return res.ok ? await res.json() : null;
+                } catch (_) { return null; }
+            };
+            const [mine, forYou] = await Promise.all([ask('/library/movies/my-list'), ask('/library/movies/for-you')]);
+            this.myList = ((mine && mine.movies) || []).filter((u) => this.byUuid[u]);
+            this.because = ((forYou && forYou.rows) || [])
+                .map((r) => ({ name: r.title, movies: (r.movies || []).filter((u) => this.byUuid[u]) }))
+                .filter((r) => r.name && r.movies.length >= 3);
+        }
+
+        /** The lists Up and Down step through: All Genres, My List (when it
+         *  holds something), the "Because you watched" rows, then the genres. */
+        nameLists() {
+            const found = new Set();
+            this.catalog.forEach((m) => (m.genres || []).forEach((g) => { if (g) found.add(g); }));
+            this.special = {};
+            if (this.myList && this.myList.length) this.special[MY_LIST] = this.myList;
+            (this.because || []).forEach((r) => { this.special[r.name] = r.movies; });
+            this.genres = [ALL_GENRES, ...Object.keys(this.special), ...[...found].sort((a, b) => a.localeCompare(b))];
+        }
+
+        /** The movies of a list by its name. */
+        moviesOf(name) {
+            if (name === ALL_GENRES) return this.catalog;
+            const own = this.special && this.special[name];
+            if (own) return own.map((u) => this.byUuid[u]).filter(Boolean);
+            return this.catalog.filter((m) => (m.genres || []).includes(name));
+        }
+
+        onMyList(movie) {
+            return !!(movie && movie.entry_uuid && (this.myList || []).includes(movie.entry_uuid));
+        }
+
+        /** Put the movie on this person's My List, or take it off. */
+        async toggleMyList(movie) {
+            if (!movie || !movie.entry_uuid) return;
+            const on = !this.onMyList(movie);
+            try {
+                const res = await fetch(`/library/movies/${encodeURIComponent(movie.entry_uuid)}/my-list`,
+                    { method: on ? 'PUT' : 'DELETE', credentials: 'same-origin' });
+                if (!res.ok) return;
+                const got = await res.json();
+                this.myList = ((got && got.movies) || []).filter((u) => this.byUuid[u]);
+            } catch (_) { return; }
+            // The lists' names change with it; the one on screen stays.
+            const shown = this.genres[this.genreAt];
+            this.nameLists();
+            const at = this.genres.indexOf(shown);
+            this.genreAt = at >= 0 ? at : 0;
+            this.paintSheetList(movie);
+        }
+
+        paintSheetList(movie) {
+            const b = this.sheet.list;
+            b.hidden = !(movie && movie.entry_uuid);
+            b.textContent = this.onMyList(movie) ? '✓ On My List' : '＋ My List';
+        }
+
+        /** ▲▼ step through the lists, both ways round; from a search's
          *  matches, either one goes back to All Genres. */
         stepGenre(step) {
             const n = this.genres.length;
@@ -239,9 +307,7 @@
                 this.genreAt = (((this.genreAt + step) % n) + n) % n;
             }
             const genre = this.genres[this.genreAt];
-            this.view = genre === ALL_GENRES
-                ? this.catalog
-                : this.catalog.filter((m) => (m.genres || []).includes(genre));
+            this.view = this.moviesOf(genre);
             this.railGenre.textContent = genre || ALL_GENRES;
             this.stopSlideshow();
             if (this.view.length) this.show(0);
@@ -252,9 +318,27 @@
 
         current() { return this.view[this.at]; }
 
-        paintMeta(target, info) {
-            const text = String(info || '').trim();
-            target.innerHTML = text ? `<span class="pill">${escapeHtml(text)}</span>` : '';
+        /** The year (and length) and up to three genres, each in a pill. */
+        paintMeta(target, info, genres) {
+            const parts = [String(info || '').trim(), ...(genres || []).slice(0, 3)].filter((x) => x);
+            target.innerHTML = parts.map((x) => `<span class="pill">${escapeHtml(x)}</span>`).join('');
+        }
+
+        /** The posters of the movie before and the one after, beside the
+         *  one on show (none when the list is one movie long). */
+        paintNeighbours(index) {
+            const n = this.view.length;
+            [['posterPrev', -1], ['posterNext', 1]].forEach(([id, step]) => {
+                const img = el(id);
+                if (!img) return;
+                const other = n > 2 || (n === 2 && step === 1) ? this.view[(index + step + n) % n] : null;
+                if (other && other.has_image && other.image_url) {
+                    if (img.getAttribute('src') !== other.image_url) img.src = other.image_url;
+                    img.classList.add('is-shown');
+                } else {
+                    img.classList.remove('is-shown');
+                }
+            });
         }
 
         show(index) {
@@ -265,8 +349,9 @@
 
             this.railCount.textContent = `${index + 1} / ${this.view.length}`;
             this.bannerTitle.textContent = nameOf(movie);
-            this.paintMeta(this.bannerMeta, nfo.info);
+            this.paintMeta(this.bannerMeta, nfo.info, movie.genres);
             this.bannerPlot.textContent = nfo.description || '';
+            this.paintNeighbours(index);
 
             const wide = movie.backdrop_url || movie.image_url;
             this.backdrop.style.backgroundImage = wide ? `url("${wide}")` : '';
@@ -653,7 +738,7 @@
             const s = this.sheet;
             const nfo = movie.nfo || {};
             s.title.textContent = nameOf(movie);
-            this.paintMeta(s.meta, nfo.info);
+            this.paintMeta(s.meta, nfo.info, movie.genres);
             s.plot.textContent = nfo.description || '';
             s.art.style.backgroundImage = movie.image_url ? `url("${movie.image_url}")` : '';
 
@@ -677,6 +762,7 @@
                 s.restart.hidden = true;
             }
 
+            this.paintSheetList(movie);
             this.sheetFocus = 'play';
             this.paintSheetFocus();
             this.stopSlideshow();
@@ -695,7 +781,9 @@
         }
 
         sheetButtons() {
-            return this.savedAt ? ['play', 'restart', 'cancel'] : ['play', 'cancel'];
+            const order = this.savedAt ? ['play', 'restart'] : ['play'];
+            if (!this.sheet.list.hidden) order.push('list');
+            return [...order, 'cancel'];
         }
 
         moveSheetFocus(step) {
@@ -706,13 +794,17 @@
         }
 
         paintSheetFocus() {
-            ['play', 'restart', 'cancel'].forEach((name) =>
+            ['play', 'restart', 'list', 'cancel'].forEach((name) =>
                 this.sheet[name].classList.toggle('is-focus', this.sheetFocus === name));
         }
 
         pressSheetButton() {
             if (this.sheetFocus === 'cancel') {
                 this.closeSheet();
+                return;
+            }
+            if (this.sheetFocus === 'list') {
+                this.toggleMyList(this.current());   // the card stays up
                 return;
             }
             const from = this.sheetFocus === 'restart' ? 0 : this.savedAt;
@@ -787,11 +879,11 @@
             }
             const c = this.credits;
             if (!c) return;
+            if (this.toMoviesWhenOff(c)) return;      // switched off while this page was up
             el('walletCount').textContent = `${c.remaining} / ${c.total_allowance}`;
             const pill = el('walletPill');
             pill.classList.toggle('is-empty', c.remaining === 0);
             pill.classList.toggle('is-low', c.remaining > 0 && c.remaining <= 1);
-            el('walletReset').textContent = `Resets in ${untilText(c.week_ends_at)}`;
         }
 
         // ---- background music ---------------------------------------------
@@ -839,7 +931,28 @@
         }
     }
 
+    // The time, in the bar.
+    function tickClock() {
+        const at = document.getElementById('clock');
+        if (!at) return;
+        const d = new Date();
+        const h = d.getHours() % 12 || 12;
+        at.textContent = `${h}:${String(d.getMinutes()).padStart(2, '0')} ${d.getHours() >= 12 ? 'PM' : 'AM'}`;
+    }
+    tickClock();
+    setInterval(tickClock, 15000);
+
     async function boot() {
+        // The TV's person first (asked the first time): resume and what's
+        // half-watched are theirs (profiles, 2026-12-10). The chip beside
+        // Search shows who; switching is in TV Shows or Music (one person
+        // per TV), as Up and Down here are the genres.
+        if (window.KrevonProfile) {
+            const wallet = document.getElementById('wallet');
+            // Before the time, as on TV Shows and Music.
+            if (wallet) wallet.insertBefore(window.KrevonProfile.chip('person-pill'), document.getElementById('clock'));
+            await window.KrevonProfile.ready();
+        }
         const q = new URLSearchParams(location.search);
         const variation = q.get('variation') || 'krevon';
         const channel = q.get('channel') || await channelFromPlayer();

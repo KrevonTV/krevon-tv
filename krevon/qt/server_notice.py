@@ -13,6 +13,13 @@ What the server knows comes from GET /system/server-update
 (krevon/server_update_check.py): asked once an hour, with this TV's pairing
 token. A TV on the server's own computer asks the check directly.
 
+The same card asks one question, once (2026-12-12, Away from home,
+krevon/away_player.py): a TV whose server can keep it connected away from
+home, and whose owner has not said yes or no on this TV yet, asks "Use
+this TV away from home?" when its Guide or Settings opens. OK is yes, Back
+is not now; either way it is not asked again, and the switch stays in
+Settings, under This Player. A server update that is due is shown first.
+
 Qt-free so it can be tested: the tuner (input thread) calls show / hide /
 dismiss, SettingsBridge reads snapshot() on its tick and draws the card.
 While the card is up, runtime/server_notice.visible exists, so the API
@@ -70,6 +77,8 @@ class ServerNotice:
         self._how = ""
         self._visible = False
         self._context: Optional[str] = None
+        self._kind = "update"          # what the card is showing: "update" or "away"
+        self._away_offered = False
         self._wake: Optional[Callable[[], None]] = None
         self._stop = threading.Event()
         self._set_flag(False)
@@ -100,20 +109,39 @@ class ServerNotice:
         except (OSError, ValueError):
             return ""
 
-    def pending(self) -> bool:
+    def update_pending(self) -> bool:
         """A version this TV has not dismissed, and notices are on."""
         a = self.available()
         return bool(a) and a["version"] != self.dismissed_version() and enabled()
+
+    def set_away_offered(self, offered: bool) -> None:
+        """What the server said: can it keep this TV connected away from home?"""
+        with self._lock:
+            self._away_offered = bool(offered)
+
+    def away_ask_pending(self) -> bool:
+        """The server offers it and this TV's owner has not answered here."""
+        with self._lock:
+            offered = self._away_offered
+        if not offered:
+            return False
+        from krevon import away_player
+        return away_player.wanted(away_player.read_conf()) is None
+
+    def pending(self) -> bool:
+        return self.update_pending() or self.away_ask_pending()
 
     # ----- on screen ---------------------------------------------------
 
     def show(self, context: str) -> bool:
         """The Guide or Settings opened: put the card up if it is due."""
-        if not self.pending():
+        kind = "update" if self.update_pending() else ("away" if self.away_ask_pending() else "")
+        if not kind:
             return False
         with self._lock:
             self._visible = True
             self._context = context
+            self._kind = kind
             self._set_flag(True)
         self._notify()
         return True
@@ -123,6 +151,26 @@ class ServerNotice:
         with self._lock:
             if not self._visible or (context is not None and context != self._context):
                 return
+            self._visible = False
+            self._context = None
+            self._set_flag(False)
+        self._notify()
+
+    def answer(self, yes: bool) -> None:
+        """OK (yes) or Back (no) on the card. The update notice goes away
+        for this version either way; the question about away from home is
+        answered, and not asked again."""
+        with self._lock:
+            kind = self._kind
+        if kind != "away":
+            self.dismiss()
+            return
+        try:
+            from krevon import away_player
+            away_player.set_wanted(bool(yes))
+        except Exception as e:  # noqa: BLE001
+            _log.info("could not keep the answer about away from home: %s", e)
+        with self._lock:
             self._visible = False
             self._context = None
             self._set_flag(False)
@@ -154,7 +202,18 @@ class ServerNotice:
     def snapshot(self) -> Dict[str, Any]:
         with self._lock:
             a = self._available or {}
-            visible, command, how = self._visible, self._command, self._how
+            visible, command, how, kind = self._visible, self._command, self._how, self._kind
+        if kind == "away" and visible:
+            return {
+                "visible": True,
+                "title": "Use this TV away from home?",
+                "text": ("Your Krevon server can keep this TV connected to it anywhere: at the "
+                         "office, on holiday, at a friend's house. The TV joins your own private "
+                         "network through the server by itself; there is nothing to sign in to "
+                         "and nothing to renew. You can change this any time in Settings, "
+                         "under This Player."),
+                "hint": "OK: yes, turn it on  ·  Back: not now",
+            }
         version = str(a.get("version") or "")
         # The server says how in one whole sentence (it knows whether it
         # is the Docker install or the Mac or Windows app); a server from
@@ -206,6 +265,7 @@ class ServerNotice:
                 r = requests.get(master_url.rstrip("/") + "/system/server-update",
                                  headers=master_pairing.auth_headers(),
                                  timeout=HTTP_TIMEOUT_SECONDS)
+                self._ask_about_away(master_url)
                 if r.status_code != 200:
                     return
                 su = (r.json() or {}).get("server_update") or {}
@@ -216,6 +276,18 @@ class ServerNotice:
                                str(su.get("how") or ""))
         except Exception as e:  # noqa: BLE001 — the next hour tries again
             _log.debug("server update notice: could not ask the server (%s)", e)
+
+    def _ask_about_away(self, master_url: str) -> None:
+        """Can the server keep this TV connected away from home? (Asked
+        with the update check; an older server has no such answer.)"""
+        try:
+            import requests
+            from krevon import master_pairing
+            r = requests.get(master_url.rstrip("/") + "/system/away/offer",
+                             headers=master_pairing.auth_headers(), timeout=HTTP_TIMEOUT_SECONDS)
+            self.set_away_offered(r.status_code == 200 and bool((r.json() or {}).get("offered")))
+        except Exception as e:  # noqa: BLE001
+            _log.debug("away from home: could not ask the server (%s)", e)
 
     def start_polling(self, master_url: str) -> None:
         def run() -> None:

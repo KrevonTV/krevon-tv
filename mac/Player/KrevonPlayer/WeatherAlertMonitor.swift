@@ -35,7 +35,7 @@ final class WeatherAlertMonitor {
         var headers: [AnyHashable: Any] = [:]
         if !host.isEmpty { headers["X-Krevon-Player-Host"] = host }
         let ver = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "?"
-        headers["User-Agent"] = "KrevonPlayer/\(ver) (macOS; \(host))"
+        headers["User-Agent"] = "KrevonPlayer/\(ver) (\(MasterClient.osName); \(host))"
         cfg.httpAdditionalHeaders = headers
         return URLSession(configuration: cfg)
     }()
@@ -70,6 +70,12 @@ final class WeatherAlertMonitor {
     }
 
     private func tickOnce() async {
+        // Switched off on this TV (Settings, or the server's TVs page):
+        // no popup, and one already up goes.
+        guard SettingsStore.shared.current.weatherAlerts else {
+            PlayerState.shared.setWeatherAlert(nil)
+            return
+        }
         guard let raw = SettingsStore.shared.current.masterURL,
               !raw.isEmpty,
               let url = URL(string: raw + "/weather/active-alerts") else {

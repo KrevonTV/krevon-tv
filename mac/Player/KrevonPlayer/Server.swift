@@ -2,8 +2,8 @@
 //  Server.swift
 //  KrevonPlayer
 //
-//  In-process Vapor HTTP server. Hosts the player API that Krevon Studio
-//  (Mac admin) and KrevonRemote (iOS) talk to over the network. Same role
+//  In-process Vapor HTTP server. Hosts the player API that the server and
+//  remote controls talk to over the network. Same role
 //  as the FastAPI server in the Python player, but native and embedded
 //  in the .app bundle.
 //
@@ -62,6 +62,10 @@ actor PlayerServer {
         let application = try await Application.make(env)
         application.http.server.configuration.hostname = "0.0.0.0"
         application.http.server.configuration.port = resolvedPort
+        // Bodies up to 4 MB (Vapor's default is 16 KB): a phone's music
+        // hand-over and the music page's play carry the whole queue, and a
+        // long one was refused (2026-12-10).
+        application.routes.defaultMaxBodySize = "4mb"
 
         // Quiet the default Vapor logger a bit — we'll use NSLog for our
         // own messages and don't want every request spammed at info level.
@@ -549,10 +553,43 @@ actor PlayerServer {
             return Response(status: .ok, headers: headers, body: .init(data: data))
         }
 
-        // GET /player/info — system metrics. Used by KrevonRemote as the
+        // GET /player/info — system metrics. Used by remote controls as the
         // "test connection" probe (always succeeds, no playback dependency).
         // Response shape mirrors the Python player's psutil-derived JSON
         // so existing client UIs render with no branching.
+        // GET/PUT /player/profile — the person this TV's TV Shows, Music
+        // and Movies are for (profiles, 2026-12-10): the web pages'
+        // "Who's watching?" (static/profile_picker.js) asks here, as on a
+        // Linux TV. The person rides on every request to the server
+        // (MasterPairing.stamp).
+        func profileJSON() async -> Response {
+            let (current, people): (TVPerson.Person?, [TVPerson.Person]) = await MainActor.run {
+                (TVPerson.shared.person, TVPerson.shared.people)
+            }
+            func row(_ p: TVPerson.Person) -> [String: Any] { ["id": p.id, "name": p.name, "colour": p.colour] }
+            let body: [String: Any] = ["profile": current.map(row) ?? NSNull(), "profiles": people.map(row)]
+            let data = (try? JSONSerialization.data(withJSONObject: body)) ?? Data("{}".utf8)
+            var headers = HTTPHeaders()
+            headers.contentType = .json
+            return Response(status: .ok, headers: headers, body: .init(data: data))
+        }
+        app.get("player", "profile") { _ async -> Response in
+            await TVPerson.shared.load()
+            return await profileJSON()
+        }
+        app.put("player", "profile") { req async throws -> Response in
+            struct Body: Content { let id: String? }
+            let id = ((try? req.content.decode(Body.self))?.id ?? "").trimmingCharacters(in: .whitespaces)
+            let found: Bool = await MainActor.run {
+                if id.isEmpty { TVPerson.shared.choose(nil); return true }
+                guard let p = TVPerson.shared.people.first(where: { $0.id == id }) else { return false }
+                TVPerson.shared.choose(p)
+                return true
+            }
+            guard found else { throw Abort(.notFound, reason: "No such person") }
+            return await profileJSON()
+        }
+
         // GET /player/disabled-channels — read-only snapshot of this
         // player's per-box channel hide list. Used by the master-served
         // guide page (loaded into WKWebView) to filter rows: same page
@@ -928,12 +965,15 @@ actor PlayerServer {
                   let seconds = Int(secStr) else {
                 throw Abort(.badRequest, reason: "seconds must be an integer")
             }
-            // Music channel: FF/RW = skip track (not scrub). Sign of
-            // `seconds` picks next/prev (mirrors Linux).
+            // Music channel: FF/RW pressed = skip track; held = on through
+            // the song it was pressed on (MusicTrackKeys, 2026-12-12; as
+            // the Linux player). A remote sends ±15 for a press and ±10
+            // while the key stays down.
             if await PlaybackController.shared.isMusicChannel() {
+                let direction = seconds >= 0 ? 1 : -1
                 await MainActor.run {
-                    if seconds >= 0 { VideoPlayer.shared.musicNext() }
-                    else { VideoPlayer.shared.musicPrev() }
+                    if abs(seconds) <= 10 { MusicKeysOnMac.held(direction) }
+                    else { MusicKeysOnMac.pressed(direction) }
                 }
                 return ["ok": 1]
             }
@@ -974,36 +1014,6 @@ actor PlayerServer {
             return Response(status: status, headers: headers, body: .init(data: data))
         }
 
-        app.get("library", "music", "artists") { req -> Response in
-            let off = (try? req.query.get(Int.self, at: "offset")) ?? 0
-            let lim = (try? req.query.get(Int.self, at: "limit")) ?? 25
-            let q = try? req.query.get(String.self, at: "search")
-            do { return musicJSON(try MusicLibrary.artists(offset: off, limit: lim, search: q)) }
-            catch { return musicJSON(["detail": "\(error)"], .internalServerError) }
-        }
-        app.get("library", "music", "albums") { req -> Response in
-            let off = (try? req.query.get(Int.self, at: "offset")) ?? 0
-            let lim = (try? req.query.get(Int.self, at: "limit")) ?? 25
-            let q = try? req.query.get(String.self, at: "search")
-            do { return musicJSON(try MusicLibrary.albums(offset: off, limit: lim, search: q)) }
-            catch { return musicJSON(["detail": "\(error)"], .internalServerError) }
-        }
-        app.get("library", "music", "search") { req -> Response in
-            let q = (try? req.query.get(String.self, at: "q")) ?? ""
-            let lim = (try? req.query.get(Int.self, at: "limit")) ?? 30
-            do { return musicJSON(try MusicLibrary.search(q, limit: lim)) }
-            catch { return musicJSON(["detail": "\(error)"], .internalServerError) }
-        }
-        app.get("library", "music", "artists", ":name") { req -> Response in
-            let name = req.parameters.get("name")?.removingPercentEncoding ?? ""
-            do {
-                guard let d = try MusicLibrary.artistDetail(name) else {
-                    return musicJSON(["detail": "no artist \(name)"], .notFound)
-                }
-                return musicJSON(d)
-            } catch { return musicJSON(["detail": "\(error)"], .internalServerError) }
-        }
-
         // Playlists are master-global (one source of truth). The
         // page is player-origin, so forward every playlist call to
         // master, preserving method + body (PortalProxy's catch-all
@@ -1040,6 +1050,74 @@ actor PlayerServer {
                 return musicJSON(["detail": "master unreachable: \(error)"], .badGateway)
             }
         }
+        // The library's lists and an artist's page: the server's answer
+        // first, this Mac's own copy of the library when the server
+        // doesn't give one (2026-12-12). The Mac's own queries
+        // (MusicLibrary, a port of the server's as they were in April) know
+        // nothing of what the server has learned since: an album's year
+        // and kind (album, single, EP), the album's artist, newest first,
+        // an artist's years and kinds of music. A Mac's Music showed every
+        // single among the albums and no years.
+        func serverFirst(_ req: Request, _ own: () throws -> Any?) async -> Response {
+            let answer = await forwardPlaylist(req, "GET")
+            if answer.status == .ok || answer.status == .notFound { return answer }
+            do {
+                guard let d = try own() else { return musicJSON(["detail": "not found"], .notFound) }
+                return musicJSON(d)
+            } catch { return musicJSON(["detail": "\(error)"], .internalServerError) }
+        }
+        app.get("library", "music", "artists") { req async -> Response in
+            let off = (try? req.query.get(Int.self, at: "offset")) ?? 0
+            let lim = (try? req.query.get(Int.self, at: "limit")) ?? 25
+            let q = try? req.query.get(String.self, at: "search")
+            return await serverFirst(req) { try MusicLibrary.artists(offset: off, limit: lim, search: q) }
+        }
+        app.get("library", "music", "albums") { req async -> Response in
+            let off = (try? req.query.get(Int.self, at: "offset")) ?? 0
+            let lim = (try? req.query.get(Int.self, at: "limit")) ?? 25
+            let q = try? req.query.get(String.self, at: "search")
+            return await serverFirst(req) { try MusicLibrary.albums(offset: off, limit: lim, search: q) }
+        }
+        app.get("library", "music", "search") { req async -> Response in
+            let q = (try? req.query.get(String.self, at: "q")) ?? ""
+            let lim = (try? req.query.get(Int.self, at: "limit")) ?? 30
+            return await serverFirst(req) { try MusicLibrary.search(q, limit: lim) }
+        }
+        app.get("library", "music", "artists", ":name") { req async -> Response in
+            let name = req.parameters.get("name")?.removingPercentEncoding ?? ""
+            return await serverFirst(req) { try MusicLibrary.artistDetail(name) }
+        }
+        // The songs of an artist the person plays most: kept on the server.
+        app.get("library", "music", "artists", ":name", "most-played") { r async in await forwardPlaylist(r, "GET") }
+        // What the person heard, and taking a song, an album or an artist
+        // back out of it (2026-12-14): kept on the server too.
+        app.get("library", "music", "history") { r async in await forwardPlaylist(r, "GET") }
+        app.post("library", "music", "history", "forget") { r async in await forwardPlaylist(r, "POST") }
+        // The artists they never want picked for them: the server's too.
+        app.get("library", "music", "never") { r async in await forwardPlaylist(r, "GET") }
+        app.post("library", "music", "never") { r async in await forwardPlaylist(r, "POST") }
+        // Liked (the plus on a song, an album, an artist, a playlist) is the
+        // server's (2026-12-27): the page's reads came through the catch-all,
+        // its changes had no route here and were lost.
+        app.post("library", "music", "liked") { r async in await forwardPlaylist(r, "POST") }
+        // Podcasts, the same: following a show, and the place in an episode.
+        app.post("library", "music", "podcasts", "follow") { r async in await forwardPlaylist(r, "POST") }
+        app.post("library", "music", "podcasts", "unfollow") { r async in await forwardPlaylist(r, "POST") }
+        app.post("library", "music", "podcasts", "place") { r async in await forwardFor(r, "POST") }
+        // The Games page rents a game and checks it in on the server. A web
+        // view's request straight to the server says nothing of which TV it
+        // is, and the server refuses it, so the page asks this Mac
+        // (/stations/server-info says relays_games) and this Mac asks the
+        // server. Only this Mac's own page may.
+        func forwardGames(_ req: Request) async -> Response {
+            guard RequestTrust.isLoopbackRequest(req) else {
+                return musicJSON(["detail": "only this TV's own screen rents a game here"], .forbidden)
+            }
+            return await forwardPlaylist(req, "POST")
+        }
+        app.post("games", "rent") { r async in await forwardGames(r) }
+        app.post("games", ":rental", "return") { r async in await forwardGames(r) }
+
         app.get("library", "music", "playlists") { r async in await forwardPlaylist(r, "GET") }
         app.post("library", "music", "playlists") { r async in await forwardPlaylist(r, "POST") }
         app.get("library", "music", "playlists", ":pid") { r async in await forwardPlaylist(r, "GET") }
@@ -1050,13 +1128,55 @@ actor PlayerServer {
         // Recently played is master-global too. POST (record on Play)
         // needs an explicit body-preserving proxy — the catch-all is
         // GET-only, same reason playlists got explicit routes above.
+        // A queue a phone handed to this Mac ("Play on a TV") plays for
+        // the phone's person (2026-12-12): the page names them ("person",
+        // in the body or the query) with each play it reports and when it
+        // asks for more songs, and the request goes to the server as
+        // theirs. Only this Mac's own page may say so.
+        func forwardFor(_ req: Request, _ method: String) async -> Response {
+            var named: String? = try? req.query.get(String.self, at: "person")
+            if named == nil, let buf = req.body.data, let bytes = buf.getBytes(at: buf.readerIndex, length: buf.readableBytes),
+               let json = (try? JSONSerialization.jsonObject(with: Data(bytes))) as? [String: Any] {
+                named = json["person"] as? String
+            }
+            guard let who = named, !who.isEmpty, who.count <= 64,
+                  RequestTrust.isLoopbackRequest(req), AuthLocal.requestIsPlayerWebview(req) else {
+                return await forwardPlaylist(req, method)
+            }
+            return await MasterPairing.$actingFor.withValue(who) { await forwardPlaylist(req, method) }
+        }
         app.get("library", "music", "recent") { r async in await forwardPlaylist(r, "GET") }
-        app.post("library", "music", "recent") { r async in await forwardPlaylist(r, "POST") }
+        app.post("library", "music", "recent") { r async in await forwardFor(r, "POST") }
+        // A song played (2026-12-11), kept per person on the server for
+        // Krevon radio and "Your most played".
+        app.post("library", "music", "played") { r async in await forwardFor(r, "POST") }
+        // More songs when a queue ends (the page's keep playing).
+        app.get("library", "music", "radio") { r async in await forwardFor(r, "GET") }
+        // My List in TV Shows (2026-12-10), each person's on the server:
+        // adding and taking off need these (the catch-all forwards GETs only).
+        app.put("library", "tv-shows", ":tag", "my-list") { r async in await forwardPlaylist(r, "PUT") }
+        app.delete("library", "tv-shows", ":tag", "my-list") { r async in await forwardPlaylist(r, "DELETE") }
+        // And in Movies (2026-12-12), from a movie's page and the rent dialog.
+        app.put("library", "movies", ":uuid", "my-list") { r async in await forwardPlaylist(r, "PUT") }
+        app.delete("library", "movies", ":uuid", "my-list") { r async in await forwardPlaylist(r, "DELETE") }
 
-        struct MusicTrackBody: Content { let path: String }
+        struct MusicTrackBody: Content {
+            let path: String
+            var title: String?
+            var artist: String?
+            var album: String?
+            var art: String?
+            var entry_id: Int?
+            var duration: Double?
+        }
         struct MusicPlayBody: Content {
             let tracks: [MusicTrackBody]
             let start_index: Int?
+            /// Where in the first song to start (a queue handed over mid-song).
+            var start_time: Double?
+            /// Whose queue it is when a phone handed it over ("Play on a
+            /// TV", 2026-12-12): that person's id.
+            var person: String?
         }
         struct MusicShuffleBody: Content { let on: Bool }
         struct MusicRepeatBody: Content { let mode: String }
@@ -1075,6 +1195,14 @@ actor PlayerServer {
                 return !p.split(separator: "/", omittingEmptySubsequences: false)
                     .contains { $0 == ".." || $0 == "." || $0.isEmpty }
             }
+            /// The episode's number when a track is a podcast episode (its
+            /// path is "podcast:<number>", as on the other TVs), else nil.
+            func podcastEpisode(_ path: String) -> Int? {
+                guard path.hasPrefix("podcast:") else { return nil }
+                let digits = path.dropFirst("podcast:".count)
+                guard !digits.isEmpty, digits.allSatisfy({ $0.isASCII && $0.isNumber }) else { return nil }
+                return Int(digits)
+            }
             let plain = body.tracks.map(\.path).filter(pathIsPlain)
             let category = MusicLibrary.categories(forRealpaths: plain)
             // Adult tracks play only inside an adult-PIN unlock window,
@@ -1086,6 +1214,7 @@ actor PlayerServer {
             }
             // (original position, path) of every track that may play.
             let allowed: [(Int, String)] = body.tracks.enumerated().compactMap { i, t in
+                if podcastEpisode(t.path) != nil { return (i, t.path) }
                 guard pathIsPlain(t.path),
                       category[t.path] == "music" || category[t.path] == "adult" else { return nil }
                 return (i, t.path)
@@ -1097,7 +1226,13 @@ actor PlayerServer {
             // realpath so master's /media/stream can resolve it; drop
             // tracks that don't resolve. (`let`, not a var captured
             // across the MainActor hop below.)
+            // An episode's audio is the server's to hand on: it asks the
+            // episode's host, this Mac never does.
+            let server = SettingsStore.shared.current.masterURL ?? ""
             let resolved: [(Int, String)] = allowed.compactMap { i, raw in
+                if let episode = podcastEpisode(raw) {
+                    return server.isEmpty ? nil : (i, "\(server)/library/music/podcasts/episodes/\(episode)/audio")
+                }
                 var p = raw
                 if p.hasPrefix("/app/") { p = String(p.dropFirst(5)) }
                 else if p.hasPrefix("/") { p = String(p.dropFirst()) }
@@ -1111,10 +1246,40 @@ actor PlayerServer {
             // The track asked for, or the next one that is left.
             let wanted = body.start_index ?? 0
             let start = resolved.firstIndex { $0.0 >= wanted } ?? (urls.count - 1)
-            await MainActor.run {
-                VideoPlayer.shared.playMusicQueue(urls: urls, startIndex: start)
+            // The queue as handed over, with a new number (the music page
+            // takes a queue started from elsewhere: a phone's "Play on a
+            // TV", 2026-12-10). Only the tracks that play, in that order.
+            let kept: [[String: Any]] = resolved.map { i, _ in
+                let t = body.tracks[i]
+                var d: [String: Any] = ["path": t.path]
+                if let v = t.title { d["title"] = v }
+                if let v = t.artist { d["artist"] = v }
+                if let v = t.album { d["album"] = v }
+                if let v = t.art { d["art"] = v }
+                if let v = t.entry_id { d["entry_id"] = v }
+                if let v = t.duration { d["duration"] = v }
+                return d
             }
-            return musicJSON(["ok": true, "count": urls.count, "start_index": start])
+            let gainBy = MusicLibrary.gains(forRealpaths: resolved.map { body.tracks[$0.0].path })
+            let gains: [Double?] = resolved.map { gainBy[body.tracks[$0.0].path] }
+            let queueID = await MainActor.run { () -> Int in
+                VideoPlayer.shared.playMusicQueue(urls: urls, startIndex: start, gains: gains)
+                return MusicQueueStore.replace(kept, person: body.person)
+            }
+            if let at = body.start_time, at > 1 {
+                Task { @MainActor in
+                    // Once the song is open, there.
+                    for _ in 0..<40 {
+                        if MusicQueueStore.id != queueID { return }
+                        if (VideoPlayer.shared.durationSeconds() ?? 0) > 0 {
+                            VideoPlayer.shared.seekAbsolute(Int(at))
+                            return
+                        }
+                        try? await Task.sleep(for: .milliseconds(200))
+                    }
+                }
+            }
+            return musicJSON(["ok": true, "count": urls.count, "start_index": start, "queue_id": queueID])
         }
         app.post("player", "music", "pause") { _ async -> Response in
             let paused = await MainActor.run { VideoPlayer.shared.togglePause() }
@@ -1145,8 +1310,26 @@ actor PlayerServer {
             return musicJSON(["ok": true, "repeat": m])
         }
         app.get("player", "music", "status") { _ async -> Response in
-            let st = await MainActor.run { VideoPlayer.shared.musicStatus() }
+            var st = await MainActor.run { VideoPlayer.shared.musicStatus() }
+            st["queue_id"] = await MainActor.run { MusicQueueStore.id }
             return musicJSON(st)
+        }
+        // Every song still to play, in the order they will (their places
+        // in the queue as it was handed over), and "play from here": the
+        // music page's Coming up screen (2026-12-12).
+        app.get("player", "music", "upcoming") { req async -> Response in
+            let limit = max(1, min((try? req.query.get(Int.self, at: "limit")) ?? 100, 2000))
+            let next = await MainActor.run { VideoPlayer.shared.musicUpcoming(limit: limit).map(\.orig) }
+            return musicJSON(["ok": true, "upcoming": next])
+        }
+        app.post("player", "music", "jump", ":index") { req async -> Response in
+            let index = Int(req.parameters.get("index") ?? "") ?? -1
+            let ok = await MainActor.run { VideoPlayer.shared.musicJump(toQueueIndex: index) }
+            return ok ? musicJSON(["ok": true, "pos": index]) : musicJSON(["ok": false])
+        }
+        app.get("player", "music", "queue") { _ async -> Response in
+            let (id, tracks, person) = await MainActor.run { (MusicQueueStore.id, MusicQueueStore.tracks, MusicQueueStore.person) }
+            return musicJSON(["ok": true, "queue_id": id, "tracks": tracks, "person": person])
         }
 
         // POST /player/commands/stop — Stop on a pay-per-view movie or a
@@ -1617,7 +1800,7 @@ actor PlayerServer {
         // anyway, but keeping registration order matching intent makes
         // the wiring easier to read.
         // POST/PUT/DELETE are NOT proxied — write actions belong on
-        // master directly via Krevon Studio. The player serves a read-
+        // the server directly (its web pages). The player serves a read-
         // mostly view of the same UI for casual use from any device on
         // the LAN.
         PortalProxy.register(on: app)
@@ -1715,7 +1898,7 @@ private struct TuneResponse: Content {
     let command: Command
 }
 
-/// /player/volume/* response. Shape from KrevonRemote's VolumeResponse:
+/// /player/volume/* response. The shape remote controls read:
 /// `{"volume": "50%"}` or `{"volume": "MUTE"}`. Just a single field.
 private struct VolumeResponse: Content {
     let volume: String
@@ -1727,7 +1910,7 @@ private struct ChannelDigitResponse: Content {
     let buffer: String
 }
 
-/// /player/playback/toggle response. Shape from KrevonRemote's PlaybackState:
+/// /player/playback/toggle response. The shape remote controls read:
 /// `{"ok": true, "paused": false}`.
 private struct PlaybackStateResponse: Content {
     let ok: Bool
@@ -2143,3 +2326,23 @@ refresh();
 </body>
 </html>
 """
+
+/// The music queue a TV was handed, and its number (2026-12-10): the music
+/// page watches the number in /player/music/status and, when it isn't the
+/// queue the page started, fetches this and shows it On air.
+@MainActor
+enum MusicQueueStore {
+    private(set) static var id = 0
+    private(set) static var tracks: [[String: Any]] = []
+    /// Whose queue it is when a phone handed it over (their id, "" for a
+    /// queue this Mac's page started): the page says it with each play it
+    /// reports, so the plays are the phone's person's (2026-12-12).
+    private(set) static var person = ""
+
+    static func replace(_ new: [[String: Any]], person who: String? = nil) -> Int {
+        tracks = new
+        person = (who ?? "").count <= 64 ? (who ?? "") : ""
+        id += 1
+        return id
+    }
+}

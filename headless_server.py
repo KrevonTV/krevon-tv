@@ -339,6 +339,17 @@ def main():
     except Exception as e:
         logger.warning("Failed to initialize Game rentals schema: %s", e)
 
+    # The one-time steps both ways of starting a server share
+    # (krevon/start_steps.py): retired settings out of the station files,
+    # the Coming Up cards that carried music, the account tiers. The
+    # first two were only ever in the TV's API process, so a headless
+    # server (this one) never took them.
+    try:
+        from krevon import start_steps
+        start_steps.once(conf)
+    except Exception as e:
+        logger.info("one-time start steps skipped: %s", e)
+
     # Guide bootstrap — guarantee a Guide station at channel 1.
     # Hardwired channel; users never create or delete it. Idempotent;
     # no-op if the Guide is already at ch 1. Same hook as the TV's
@@ -349,6 +360,28 @@ def main():
             guide_bootstrap.ensure_guide_station()
     except Exception as e:
         logger.warning("Guide bootstrap failed (continuing without auto-created Guide): %s", e)
+
+    # Loop stations are playlist stations now (krevon/loop_stations.py):
+    # each loop station's file is rewritten once and given a schedule, in
+    # the background (a schedule build takes a moment).
+    try:
+        if conf.get("role") in ("master", "standalone"):
+            import threading as _threading
+            from krevon import loop_stations
+            _threading.Thread(target=loop_stations.convert_at_start,
+                              name="loop-stations", daemon=True).start()
+    except Exception as e:
+        logger.warning("Loop stations not converted: %s", e)
+
+    # Album covers clearly not square (art taken from videos) show their
+    # middle square: the library's existing ones, once, in the background
+    # (krevon/music_cover.py; new ones are squared at import).
+    try:
+        if conf.get("role") in ("master", "standalone"):
+            from krevon import music_cover
+            music_cover.square_existing_in_background()
+    except Exception as e:
+        logger.warning("Album covers not squared: %s", e)
 
     # PPV bootstrap — guarantee a PPV station at channel 3. Same
     # hardwired-reserved-channel pattern as Guide (ch 1) + Games
@@ -407,6 +440,25 @@ def main():
             system_logos.give_missing()
     except Exception as e:
         logger.info("Built-in channel logos skipped: %s", e)
+
+    # The YouTube import became a Features switch, off by default
+    # (2026-12-09): a server that had used it keeps it, once. (Here as
+    # well as in the API's start: a Docker server starts this way, and
+    # with only the API's copy the step never ran there.)
+    try:
+        if conf.get("role") in ("master", "standalone"):
+            from krevon import youtube_tools
+            youtube_tools.switch_on_if_used()
+    except Exception as e:
+        logger.info("YouTube import switch skipped: %s", e)
+    # Adult channels became a Features switch, off by default: a server
+    # with an adult PIN keeps them, once.
+    try:
+        if conf.get("role") in ("master", "standalone"):
+            from krevon import adult_feature
+            adult_feature.switch_on_if_pin()
+    except Exception as e:
+        logger.info("Adult channels switch skipped: %s", e)
 
     # Installed add-ons (krevon/addons.py): make sure their stations
     # exist. A failing one is logged and skipped inside.
@@ -528,6 +580,54 @@ def main():
         genre_backfill_agent.start_singleton()
     except Exception as e:
         logger.warning("Failed to start genre backfill agent: %s", e)
+
+    # Each song's loudness, measured once in the background, so songs play
+    # at one level (krevon/music_loudness.py, 2026-12-10).
+    try:
+        from krevon import music_loudness
+        music_loudness.start_singleton()
+    except Exception as e:
+        logger.warning("Failed to start music loudness agent: %s", e)
+
+    # Genres from MusicBrainz for albums whose tags have none, for the
+    # genre mixes and the radio's dayparts (krevon/music_genre_online.py).
+    try:
+        from krevon import music_genre_online
+        music_genre_online.start_singleton()
+    except Exception as e:
+        logger.warning("Failed to start music genre lookup agent: %s", e)
+
+    # Away from home: the server on its owner's Tailscale network, while
+    # the owner has it on (krevon/away_net.py; off as installed).
+    try:
+        from krevon import away_net
+        away_net.apply()
+    except Exception as e:
+        logger.warning("Failed to start Away from home: %s", e)
+
+    # The Direct address: watching in a browser from anywhere at a name of
+    # the owner's own (krevon/direct_door.py; off as installed).
+    try:
+        from krevon import direct_door
+        direct_door.apply()
+    except Exception as e:
+        logger.warning("Failed to start the Direct address: %s", e)
+
+    # New episodes of the podcasts people follow (krevon/podcasts.py): asks
+    # nothing while nobody follows a show.
+    try:
+        from krevon import podcasts
+        podcasts.start_singleton()
+    except Exception as e:
+        logger.warning("Failed to start the podcast agent: %s", e)
+
+    # Lyrics from LRCLIB, saved beside the songs: only while the owner has
+    # "Lyrics lookup" on (krevon/music_lyrics_lookup.py; off as installed).
+    try:
+        from krevon import music_lyrics_lookup
+        music_lyrics_lookup.start_singleton()
+    except Exception as e:
+        logger.warning("Failed to start lyrics lookup agent: %s", e)
 
     # Media segments (intro/credits via chromaprint) — one season per
     # tick, feeds skip-intro + the credits-timed Up Next card. Master-
@@ -679,6 +779,15 @@ def main():
     except Exception as e:
         logger.warning("Failed to start server update check: %s", e)
 
+    # The YouTube downloader's yt-dlp and Deno: asked about weekly (once the
+    # YouTube import has been used), installed when an admin says so, or by
+    # itself when they switched that on (2026-12-09).
+    try:
+        from krevon import youtube_tools
+        youtube_tools.start_singleton()
+    except Exception as e:
+        logger.warning("Failed to start the YouTube downloader check: %s", e)
+
     # Music-video info enricher — auto-tags music videos on stations with
     # the music_video_info toggle (IMVDb + MusicBrainz → MTV strap data).
     try:
@@ -718,8 +827,10 @@ def main():
         # rest AND the agent — nightly DB maintenance silently never
         # ran (wide review 2026-10-01).
         import importlib
-        for _mod in ("krevon.sequence_housekeeping", "krevon.exports.tvguide",
-                     "krevon.transcode_quarantine", "krevon.db_maintenance"):
+        for _mod in ("krevon.sequence_housekeeping", "krevon.exports.program_guide",
+                     "krevon.transcode_quarantine", "krevon.db_maintenance",
+                     "krevon.trash_sweep", "krevon.player_pairing", "krevon.library_io",
+                     "krevon.show_art", "krevon.tv_for_you", "krevon.music_styles"):
             try:
                 importlib.import_module(_mod).register_housekeeping_tasks()
             except Exception as e:  # noqa: BLE001

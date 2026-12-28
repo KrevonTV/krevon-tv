@@ -40,7 +40,15 @@ _log = logging.getLogger("Krevon.episode_title_match")
 # One optional separator between the S and E halves covers the
 # "S12_E03" / "S12 E12" naming family ("Season" can't false-match:
 # [Ss] must be followed immediately by a digit).
-_SE_RE = re.compile(r"[Ss](\d{1,2})[ ._\-]?[Ee](\d{2,3})")
+# An episode number of one digit ("S1.E2", "S1E2", as some downloaders
+# write it) counts when the token stands by itself: nothing glued on
+# ahead of the S and no digit after. 2026-12-26: a show came in as
+# "…S1.E1" to "…S1.E10" and only E10 was read; the others were taken for
+# a running number with no season, which is right for season 1 only.
+_SE_RE = re.compile(
+    r"(?:(?<![A-Za-z0-9])(?=[Ss]\d{1,2}[ ._\-]?[Ee]\d(?!\d))"
+    r"|(?=[Ss]\d{1,2}[ ._\-]?[Ee]\d{2}))"
+    r"[Ss](\d{1,2})[ ._\-]?[Ee](\d{1,3})")
 
 # Release-group noise riding after the real title — "Witch (480p DVD
 # x265 Celdra)", "Pilot (1080p BluRay x265 Panda)", "BBQ (TVRip)".

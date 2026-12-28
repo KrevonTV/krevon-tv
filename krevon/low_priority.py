@@ -29,3 +29,11 @@ def popen_priority(level: int = 15) -> Dict[str, int]:
     if sys.platform == "win32" and level and level > 0:
         return {"creationflags": subprocess.BELOW_NORMAL_PRIORITY_CLASS}
     return {}
+
+
+def idle_io_prefix() -> List[str]:
+    """["ionice", "-c3"] on Linux (the disk only when nothing else wants
+    it: a small server streaming to its TVs is served first), else []."""
+    if sys.platform != "linux" or not shutil.which("ionice"):
+        return []
+    return ["ionice", "-c3"]

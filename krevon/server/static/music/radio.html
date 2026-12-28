@@ -1,0 +1,179 @@
+<!DOCTYPE html>
+<!-- Krevon radio, On air (2026-12-10): what a radio channel plays, shown on
+     the TV while the player plays the schedule underneath. The look is the
+     music channel's (onair.css, onair.js); there are no controls, as on any
+     channel: the song is where the schedule is, its bar runs with the clock.
+     ?channel=N (or ?network_name=...). Fed by GET /radio/now. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Krevon Radio</title>
+<link rel="stylesheet" href="/static/fonts/inter.css">
+<link rel="stylesheet" href="/static/music/onair.css?v=radio1">
+<style>
+  :root{
+    --bg:#0b1220;--panel:#0f1828;--panel2:#1a2238;
+    --txt:#e6edf3;--dim:#8b949e;--faint:#5e6372;
+    --accent:#79b8ff;--accent-fg:#061122;
+    --accent-soft:rgba(121,184,255,0.14);--ring:rgba(121,184,255,0.55);
+    --font:'Inter',ui-sans-serif,system-ui,-apple-system,'Segoe UI',Roboto,sans-serif;
+  }
+  *{box-sizing:border-box;margin:0;padding:0}
+  html,body{height:100%}
+  body{background:var(--bg);color:var(--txt);font-family:var(--font);
+    font-size:2.037vh;line-height:1.45;overflow:hidden;-webkit-font-smoothing:antialiased}
+  #stage{position:relative;width:100vw;height:100vh;max-width:calc(177.78vh);margin:auto;
+    display:flex;flex-direction:column;background:var(--bg)}
+  header,main{position:relative;z-index:1}
+  header{display:flex;align-items:center;justify-content:space-between;gap:3vh;padding:3vh 5.556vh 1vh}
+  .logo{font-weight:800;font-size:3.519vh;line-height:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .logo .k{color:var(--accent)}
+  .right{display:flex;align-items:center;gap:1.6vh;flex:0 0 auto}
+  #part{display:inline-flex;align-items:baseline;gap:1vh;background:rgba(255,255,255,.08);
+    border-radius:99vh;padding:.8vh 2vh;font-size:2vh;font-weight:700;white-space:nowrap}
+  #part span{color:var(--dim);font-weight:500;font-size:1.8vh}
+  #clock{background:rgba(255,255,255,.08);border-radius:99vh;padding:.8vh 2vh;font-size:2vh;
+    font-variant-numeric:tabular-nums}
+  main{flex:1;min-height:0;padding:0 5.556vh}
+  #npx-al b{color:var(--txt);font-weight:600}
+  #quiet{display:none;height:100%;align-items:center;justify-content:center;flex-direction:column;gap:1.4vh;
+    color:var(--dim);font-size:2.6vh;text-align:center}
+  #quiet b{color:var(--txt);font-size:4vh}
+  #stage.quiet #s-np{display:none}
+  #stage.quiet #quiet{display:flex}
+</style>
+</head>
+<body>
+<div id="stage" class="np-on">
+  <div id="np-bd"><div class="img"></div><div class="veil"></div></div>
+  <header>
+    <div class="logo" id="name"><span class="k">Krevon</span> Radio</div>
+    <div class="right"><div id="part"></div><div id="clock"></div></div>
+  </header>
+  <main>
+    <section id="s-np" class="on">
+      <div id="npx-top">
+        <div id="npx-main">
+          <div id="npx-art"><img id="art" alt=""></div>
+          <div id="npx-meta">
+            <div class="onair"><i></i>ON AIR</div>
+            <div id="npx-t"></div>
+            <div id="npx-a"></div>
+            <div id="npx-al"></div>
+            <div id="npx-scrub"><span id="el">0:00</span><div id="npx-bar"><i id="fill"></i></div><span id="du">0:00</span></div>
+          </div>
+        </div>
+      </div>
+      <div id="npx-next" class="none"><h3>Coming up</h3><div class="strip" id="strip"></div></div>
+    </section>
+    <div id="quiet"><b>Nothing on air just now</b><span id="quiet-why">The schedule for this channel starts soon.</span></div>
+  </main>
+</div>
+<script src="/static/music/onair.js?v=radio1"></script>
+<script>
+(function () {
+  "use strict";
+  var q = new URLSearchParams(location.search);
+  var feed = "/radio/now?" + (q.get("network_name") ? "network_name=" + encodeURIComponent(q.get("network_name"))
+                                                      : "channel=" + encodeURIComponent(q.get("channel") || ""));
+  var data = null, skew = 0, timer = null;
+  var $ = function (id) { return document.getElementById(id); };
+
+  function when(s) { return s ? new Date(String(s).replace(" ", "T")).getTime() : NaN; }
+  function now() { return Date.now() - skew; }        // the server's clock
+  function mmss(sec) {
+    sec = Math.max(0, Math.floor(sec || 0));
+    return Math.floor(sec / 60) + ":" + String(sec % 60).padStart(2, "0");
+  }
+  function hhmm(ms) {
+    var d = new Date(ms), h = d.getHours() % 12 || 12;
+    return h + ":" + String(d.getMinutes()).padStart(2, "0") + (d.getHours() < 12 ? " AM" : " PM");
+  }
+  function sized(art, px) {
+    if (!art) return "";
+    return /^\/runtime\/music_art\//.test(art) && art.indexOf("?") < 0 ? art + "?size=" + px : art;
+  }
+  function text(id, v) { $(id).textContent = v || ""; }
+
+  function paint() {
+    if (!data) return;
+    if (data.network_name) $("name").innerHTML = '<span class="k">' + (data.channel != null ? data.channel : "") +
+      "</span> " + String(data.network_name).replace(/[&<>]/g, function (c) { return {"&": "&amp;", "<": "&lt;", ">": "&gt;"}[c]; });
+    var p = data.daypart || {};
+    $("part").innerHTML = "";
+    $("part").appendChild(document.createTextNode(p.label || "Krevon Radio"));
+    if (p.until) {
+      var u = document.createElement("span");
+      u.textContent = "until " + hhmm(when(p.until));
+      $("part").appendChild(u);
+    }
+    var s = data.now;
+    $("stage").classList.toggle("quiet", !s);
+    if (!s) { KrevonOnAir.paintBackdrop(null); return; }
+    text("npx-t", s.title);
+    text("npx-a", s.artist);
+    $("npx-al").textContent = [s.album, s.year].filter(Boolean).join(" · ");
+    var art = sized(s.art, 640);
+    if ($("art").getAttribute("src") !== art) {
+      if (art) $("art").setAttribute("src", art); else $("art").removeAttribute("src");
+    }
+    KrevonOnAir.paintBackdrop({art: s.art ? sized(s.art, 320) : null});
+    var strip = $("strip");
+    strip.innerHTML = "";
+    (data.next || []).forEach(function (n, i) {
+      var el = document.createElement("div");
+      el.className = "nx";
+      var c = document.createElement("div");
+      c.className = "c";
+      if (n.art) c.style.backgroundImage = "url(\"" + sized(n.art, 160).replace(/"/g, "%22") + "\")";
+      var w = document.createElement("div");
+      w.className = "w";
+      var lab = document.createElement("div");
+      lab.className = "n";
+      var at = hhmm(when(n.start)).replace(/ [AP]M$/, "");
+      lab.textContent = i === 0 ? "Next · " + at : at;
+      var t = document.createElement("div"); t.className = "t"; t.textContent = n.title || "";
+      var a = document.createElement("div"); a.className = "a"; a.textContent = n.artist || "";
+      w.appendChild(lab); w.appendChild(t); w.appendChild(a);
+      el.appendChild(c); el.appendChild(w);
+      strip.appendChild(el);
+    });
+    $("npx-next").classList.toggle("none", !(data.next || []).length);
+    tick();
+  }
+
+  function tick() {
+    var d = new Date(now()), h = d.getHours() % 12 || 12;
+    $("clock").textContent = h + ":" + String(d.getMinutes()).padStart(2, "0") + (d.getHours() < 12 ? " AM" : " PM");
+    var s = data && data.now;
+    if (!s) return;
+    var a = when(s.start), b = when(s.end), t = now();
+    var len = (b - a) / 1000, at = Math.min(len, (t - a) / 1000);
+    $("el").textContent = mmss(at);
+    $("du").textContent = mmss(len);
+    $("fill").style.width = (len > 0 ? Math.max(0, Math.min(100, at / len * 100)) : 0) + "%";
+    if (t >= b + 500) load();                       // the next song is on
+  }
+
+  var loading = false;
+  function load() {
+    if (loading) return;
+    loading = true;
+    fetch(feed, {cache: "no-store"}).then(function (r) { return r.ok ? r.json() : null; }).then(function (d) {
+      loading = false;
+      if (!d) return;
+      var st = when(d.server_time);
+      if (!isNaN(st)) skew = Date.now() - st;
+      data = d;
+      paint();
+    }).catch(function () { loading = false; });
+  }
+
+  load();
+  setInterval(tick, 1000);
+  setInterval(load, 30000);
+})();
+</script>
+</body>
+</html>

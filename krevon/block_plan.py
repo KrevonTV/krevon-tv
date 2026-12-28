@@ -15,7 +15,8 @@ from typing import Optional
 class BlockPlanEntry:
     def __init__(self, the_path: str, skip: float = 0, duration: float = -1,
                  is_stream: bool = False, content_type: str = "feature",
-                 media_type: str = "video", credits_at: Optional[float] = None):
+                 media_type: str = "video", credits_at: Optional[float] = None,
+                 gain_db: Optional[float] = None):
         self.path: str = the_path
         # Seconds into the file where this stretch starts, and how long
         # it plays (-1: to the end).
@@ -29,6 +30,9 @@ class BlockPlanEntry:
         # shrink the picture there. None when unknown, or when the
         # credits are not inside this stretch.
         self.credits_at: Optional[float] = credits_at
+        # A song's level (krevon/music_loudness.py): play it this many dB
+        # louder (or, below 0, quieter). None when not measured.
+        self.gain_db: Optional[float] = gain_db
 
     def toJSON(self) -> dict:
         plan_item = {
@@ -43,6 +47,8 @@ class BlockPlanEntry:
         # field existed have no key at all, and readers treat both alike.
         if self.credits_at is not None:
             plan_item["credits_at"] = self.credits_at
+        if self.gain_db is not None:
+            plan_item["gain_db"] = self.gain_db
         return plan_item
 
     def __str__(self) -> str:

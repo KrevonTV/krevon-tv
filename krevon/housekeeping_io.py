@@ -41,6 +41,11 @@ def _db_path(db_path: Optional[str] = None) -> str:
     return StationManager().server_conf["db_path"]
 
 
+# The Program Guide's PDF prune before the printable guide was renamed
+# (2026-12-09; now program_guide_pdf_prune).
+RETIRED_TASKS = ("tvguide_pdf_prune",)
+
+
 def init_schema(*, db_path: Optional[str] = None) -> None:
     """Create the housekeeping_tasks table if it doesn't exist.
     Idempotent — safe to call on every boot."""
@@ -61,6 +66,10 @@ def init_schema(*, db_path: Optional[str] = None) -> None:
                 created_at TEXT DEFAULT CURRENT_TIMESTAMP
             )
         """)
+        # Tasks that were renamed or retired: their old rows go (nothing
+        # runs them any more, and they'd sit there for good).
+        cur.executemany("DELETE FROM housekeeping_tasks WHERE task_name = ?",
+                        [(n,) for n in RETIRED_TASKS])
         conn.commit()
 
 

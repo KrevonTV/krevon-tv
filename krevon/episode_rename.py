@@ -47,6 +47,29 @@ def _safe_title(title: str) -> str:
     return t
 
 
+NAME_MAX = 255       # bytes in one file name, on the filesystems Krevon files to
+SIDECAR_ROOM = 32    # for what travels with the video: ".en.forced.srt", ".chapters.json"
+
+
+def _fitted_title(title: str, rest: str) -> str:
+    """_safe_title(title), cut at a word where it must be so that the
+    whole file name fits: `rest` is everything else in the name (its
+    prefix, the SxxEyy, the separator, the extension). Room is left for
+    the longer endings of the files that travel with the video. TMDB
+    names one special by every story in it, some 220 letters after the
+    show's own name: filing it failed with "File name too long", and so
+    did moving a file to that number (2026-12-20). The title kept in the
+    library is not cut, only the file's name. "" when nothing fits."""
+    t = _safe_title(title)
+    room = NAME_MAX - SIDECAR_ROOM - len(rest.encode("utf-8"))
+    if len(t.encode("utf-8")) <= room:
+        return t
+    cut = t.encode("utf-8")[:max(room, 0)].decode("utf-8", "ignore")
+    if len(cut) < len(t) and not t[len(cut)].isspace() and " " in cut:
+        cut = cut[:cut.rindex(" ")]
+    return cut.strip(" .-,")
+
+
 def _sidecars(realpath: str) -> List[str]:
     """Files that travel with this video: subtitles, .nfo, chapters…
     Never another VIDEO with the same stem ("S01E05.mkv" beside
@@ -121,7 +144,9 @@ def preview(show_tag: str) -> Dict[str, Any]:
             item["status"] = "not_definite"
         else:
             stem, ext = os.path.splitext(os.path.basename(rp))
-            new_name = f"{stem} - {_safe_title(r['episode_title'])}{ext}"
+            new_name = (f"{stem} - "
+                        f"{_fitted_title(r['episode_title'], stem + ' - ' + ext)}"
+                        f"{ext}")
             new_rp = os.path.join(os.path.dirname(rp), new_name)
             # The new name must read back as this title, or the
             # title-match audit would flag the file we just fixed.

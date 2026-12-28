@@ -599,6 +599,33 @@ _YOUTUBE_HOSTS = ("youtube.com", "youtu.be", "youtube-nocookie.com")
 _YOUTUBE_EXTRACTORS = ("youtube", r"youtube:.+")
 
 
+class _YtLog:
+    """yt-dlp's logger: its errors are kept (ANSI colour and the "ERROR:"
+    prefix taken off), its chatter and warnings go to DEBUG."""
+
+    _ANSI = re.compile(r"\x1b\[[0-9;]*m")
+
+    def __init__(self, errors: list):
+        self.errors = errors
+
+    def debug(self, msg):
+        _log.debug("yt-dlp: %s", msg)
+
+    def info(self, msg):
+        _log.debug("yt-dlp: %s", msg)
+
+    def warning(self, msg):
+        _log.debug("yt-dlp warning: %s", msg)
+
+    def error(self, msg):
+        text = self._ANSI.sub("", str(msg)).strip()
+        if text.startswith("ERROR:"):
+            text = text[6:].strip()
+        if text and len(self.errors) < 20:
+            self.errors.append(text[:300])
+        _log.info("yt-dlp: %s", text[:300])
+
+
 def fetch_youtube(
     source_ref: str,
     decade_hint: Optional[int],
@@ -645,10 +672,15 @@ def fetch_youtube(
         raise ValueError(f"cannot resolve youtube source host "
                          f"{parsed.hostname!r}: {e}") from e
 
-    import yt_dlp
+    from krevon import youtube_tools
+    youtube_tools.note_used()
+    # The downloaded yt-dlp when there is one (kept up to date from the
+    # Commercial Vault), else the one installed with the server.
+    yt_dlp = youtube_tools.load_yt_dlp()
 
     staging = tempfile.mkdtemp(prefix="krevon_yt_")
     count = [0]
+    errors: list = []
     try:
         opts = {
             # Title-named so decade AND holiday parsing have the year and
@@ -676,7 +708,13 @@ def fetch_youtube(
             # address, including one a redirect points at after the
             # check above.
             "allowed_extractors": list(_YOUTUBE_EXTRACTORS),
+            # yt-dlp's own errors, kept to say why nothing came down
+            # (ignoreerrors + quiet used to leave a job "done", 0 clips,
+            # no reason given).
+            "logger": _YtLog(errors),
         }
+        # The Deno that works out YouTube's page scripts, when there is one.
+        opts.update(youtube_tools.ytdlp_options())
         with yt_dlp.YoutubeDL(opts) as ydl:
             ydl.download([source_ref])
         silent = []
@@ -700,6 +738,14 @@ def fetch_youtube(
             raise ValueError(
                 "downloaded without sound (" + ", ".join(silent[:3]) +
                 ") — no audio means no breaks to split at")
+        if not count[0] and errors:
+            first = errors[0]
+            if youtube_tools.looks_outdated(" ".join(errors)):
+                youtube_tools.note_failure(first)
+                raise ValueError(
+                    first + " — YouTube may have changed: update the YouTube "
+                    "downloader (Commercial Vault › YouTube downloader)")
+            raise ValueError(first)
     finally:
         shutil.rmtree(staging, ignore_errors=True)
     return count[0]

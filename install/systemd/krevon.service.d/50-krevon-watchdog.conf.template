@@ -38,6 +38,17 @@ TimeoutAbortSec=5
 # Start-up (until READY=1) has its own, longer limit: at power-on the
 # player may wait for a network that is not up yet.
 TimeoutStartSec=300
+# Stopping: the player first, so it shuts down in order (mpv, its API
+# server, the web-page helpers), and only what is still running 10 s
+# later is killed. The unit Krevon installs says the same; this carries it
+# to a TV whose own unit does not (a hand-made one, or an older one), where
+# systemd's default signalled every process at once: the web pages' helper
+# (Chromium's "zygote") died under the player and each stop logged
+# "Failed to send GetTerminationStatus message to zygote" (2026-12-09).
+# A start script must end in `exec` (launch-krevon.sh does), so that the
+# player is the process systemd signals.
+KillMode=mixed
+TimeoutStopSec=10s
 # After a watchdog stop, and only then, leave a note for the next start,
 # which reports it once in runtime/krevon.log. This adds to any
 # ExecStopPost= the unit already has. "-": a non-zero exit (every stop

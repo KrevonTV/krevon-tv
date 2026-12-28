@@ -306,6 +306,15 @@ def video_codec_args(
     no constant quality (VideoToolbox on an Intel Mac).
     """
     enc = encoder or configured_encoder()
+    if encoder is None and family(enc) == "nvenc":
+        # Never on the GPU beside a transcription that is computing: the
+        # two together fault the card (krevon/gpu_gate.py). This one
+        # encode runs on the CPU; transcription steps aside for the next.
+        import sys
+        from krevon import gpu_gate
+        who = sys._getframe(1).f_globals.get("__name__", "")      # noqa: SLF001
+        if not gpu_gate.encode_on_gpu(who.rsplit(".", 1)[-1]):
+            enc = CPU_ENCODER
     args: List[str] = ["-c:v", enc]
 
     fam = family(enc)
@@ -370,6 +379,13 @@ def live_encoder() -> str:
     Windows' Media Foundation encoder, which needs NV12 frames that mpv's
     --ovcopts can't ask for — libx264 there."""
     enc = configured_encoder()
+    if family(enc) == "nvenc":
+        # As video_codec_args: not beside a transcription that is
+        # computing. A channel that starts then is encoded on the CPU for
+        # as long as it is watched.
+        from krevon import gpu_gate
+        if not gpu_gate.encode_on_gpu("Live TV"):
+            return CPU_ENCODER
     return CPU_ENCODER if family(enc) == "mf" else enc
 
 

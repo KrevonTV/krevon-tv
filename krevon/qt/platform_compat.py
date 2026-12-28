@@ -594,12 +594,28 @@ def quiet_windows_connection_resets() -> None:
             logger.addFilter(_WindowsConnectionResetFilter())
 
 
+def is_raspberry_pi(model_path: str = "/proc/device-tree/model") -> bool:
+    """Whether this machine says it is a Raspberry Pi."""
+    try:
+        with open(model_path, "rb") as fh:
+            return fh.read(64).startswith(b"Raspberry Pi")
+    except OSError:
+        return False
+
+
 def default_hwdec() -> str:
     """mpv's hwdec when main_config has no player_hwdec: the GPU on
     Windows (auto-safe: nvdec on NVIDIA, d3d11va-copy on AMD, tried
-    2026-12-04/05), software elsewhere (Linux: see player_hwdec "direct";
-    the Mac player is its own app)."""
-    return "auto-safe" if IS_WINDOWS else "no"
+    2026-12-04/05); a Raspberry Pi's own decoder, copied back (drm-copy,
+    2026-12-11: on a Pi 5 a 1080p H.265 film took 35% of a core where
+    software took 160%; what the board cannot decode, H.264 on a Pi 5,
+    stays in software); software elsewhere (Linux: see player_hwdec
+    "direct"; the Mac player is its own app)."""
+    if IS_WINDOWS:
+        return "auto-safe"
+    if sys.platform.startswith("linux") and is_raspberry_pi():
+        return "drm-copy"
+    return "no"
 
 
 def hwdec_in_file(conf_path: str):

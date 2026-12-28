@@ -12,16 +12,6 @@ Player/    KrevonPlayer.app — macOS player. Embeds libmpv + libretro
            Runs as a kiosk-mode TV box, paired with a Krevon master
            that serves channel listings + media.
 
-Studio/    KrevonStudio.app — macOS admin app for editing station
-           configs, scheduling, library management. (Coming.)
-
-Remote/    KrevonRemote.app — iOS app for tuning channels, browsing
-           the guide, and triggering PPV/game rentals from your
-           phone. (Coming.)
-
-Shared/    Swift Package shared by the three apps above — Bonjour
-           discovery, master HTTP client, settings persistence,
-           common UI primitives. (Coming.)
 ```
 
 ## Build

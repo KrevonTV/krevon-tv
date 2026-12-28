@@ -164,12 +164,20 @@
             this.direct = !!opts.playlistUrl || this.live;
             this.directPlaylistUrl = opts.playlistUrl || opts.src || null;
             this.directStopUrl = opts.stopUrl || null;
+            // A stream the page started that is still a library entry (a
+            // rented movie, 2026-12-17): opts.keepPlace with opts.entryUuid
+            // saves the person's place under that entry as any movie's is,
+            // and opts.startAt starts there. Never for live TV.
+            this.keepPlace = this.direct && !this.live && !!opts.keepPlace && !!opts.entryUuid;
         }
 
         async start() {
             this._buildShell();
             window.addEventListener('keydown', this.boundOnKey);
             window.addEventListener('beforeunload', this.boundOnUnload);
+            // Music playing in Watch's bar (static/music_player.js) gives
+            // way to the picture, and goes on when this is closed.
+            try { if (window.krevonMusic && window.krevonMusic.holdForVideo) window.krevonMusic.holdForVideo(); } catch (_) {}
             if (this.direct) {
                 // Direct mode — caller pre-resolved a playlist URL.
                 // Build a synthetic `playable` so the rest of the
@@ -196,7 +204,10 @@
                 this._renderTitles();
                 this.currentVariant = 'hls';
                 this._refreshVariantPicker();
-                this._loadAndPlay(0);
+                const from = Number(this.opts.startAt);
+                const whole = Number(this.opts.durationSeconds || 0);
+                // Never into the last seconds (it would end as it began).
+                this._loadAndPlay(from > 0 ? (whole > 0 ? Math.min(from, Math.max(0, whole - 5)) : from) : 0);
                 return;
             }
             try {
@@ -212,6 +223,7 @@
         destroy() {
             if (this.destroyed) return;
             this.destroyed = true;
+            try { if (window.krevonMusic && window.krevonMusic.afterVideo) window.krevonMusic.afterVideo(); } catch (_) {}
             this._postProgressNow();   // final flush
             window.removeEventListener('keydown', this.boundOnKey);
             window.removeEventListener('beforeunload', this.boundOnUnload);
@@ -517,7 +529,13 @@
             const resumeAt = Number(this.playable.resume_at_seconds || 0);
             const total = Number(this.playable.duration_seconds || 0);
             const inRange = resumeAt >= RESUME_PROMPT_MIN_S && (total <= 0 || resumeAt < total * 0.95);
-            if (inRange && !this.playable.completed) {
+            // The page already asked (a movie's Resume and Start over
+            // buttons, 2026-12-16): opts.startAt is where to start, and
+            // nothing is asked again here.
+            if (typeof this.opts.startAt === 'number' && this.opts.startAt >= 0) {
+                const at = this.opts.startAt;
+                this._loadAndPlay(total > 0 ? Math.min(at, Math.max(0, total - 5)) : at);
+            } else if (inRange && !this.playable.completed) {
                 this._showResumePrompt(resumeAt);
             } else {
                 this._loadAndPlay(0);
@@ -1169,10 +1187,11 @@
         }
         async _postProgressNow() {
             if (!this.video) return;
-            // Direct mode (PPV, etc.) has no library entry to key
-            // watch-progress against. Caller owns its own bookkeeping
-            // (PPV finalize-watch via stopUrl on destroy).
-            if (this.direct) return;
+            // Direct mode has no library entry to key watch-progress
+            // against, unless the page named one and asked for the place
+            // to be kept (a rented movie). Its other bookkeeping is the
+            // caller's (PPV finalize-watch via stopUrl on destroy).
+            if (this.direct && !this.keepPlace) return;
             const total = this._totalDuration();
             if (total <= 0) return;
             const pos = this.video.currentTime || 0;

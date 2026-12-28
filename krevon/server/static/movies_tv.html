@@ -1,0 +1,635 @@
+<!DOCTYPE html>
+<!--
+  Movies: the channel a TV shows on channel 3 when PPV (pay-per-view) is
+  off (2026-12-12; Server > Features: Movies on, PPV off). With PPV on,
+  the channel is the rental slideshow (ppv/ppv.html),
+  which sends a TV here when the server says the look is "movies"
+  (GET /ppv/credits/status, "look").
+
+  TV Shows' frame and its way of moving (tv_shows_tv.html): one slim
+  header, a pick across the top, rows of covers, no instructions. Rows:
+  Continue watching, Recently added, a row per genre (the fullest first),
+  My List, "Because you watched …" (this person's), All movies. A movie's
+  page opens over the hub: its backdrop, what it is, Play or Resume and
+  Start over, My List, Remove (off Continue watching, to play from its
+  start again) and more like it. No credits and no renting here.
+
+  Sizes are in vh, as TV Shows.
+
+  Data (the host the page came from, on a TV the player):
+    GET  /ppv/{channel}                 the movies (posters, backdrops,
+                                        genres, when each was added)
+    GET  /watch-progress/movies         this person's movies in progress
+    GET  /watch-progress/{entry_uuid}   a movie's saved spot (its page)
+    GET  /library/movies/my-list        this person's My List; PUT and
+                                        DELETE /library/movies/{uuid}/my-list
+    GET  /library/movies/for-you        today's pick, Because you watched
+    POST /watch-progress/continue/remove  take a movie off Continue watching
+    POST /ppv/{channel}/play_file       play (free while PPV is off)
+    GET  /player/status                 the channel, when the URL has none
+  Keys forwarded by the player: the arrows, Enter, Escape, PageUp.
+-->
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Movies — Krevon</title>
+<link rel="stylesheet" href="/static/vendor/tabler-icons/tabler-icons-subset.css">
+<link rel="stylesheet" href="/static/fonts/inter.css">
+<style>
+:root{--font-sans:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;--border:#1f2a40}
+html,body{margin:0;height:100%;background:#05070c;overflow:hidden}
+.ktv-wrap{--acc:#46b6e8;--scr:#0e1422;--bar:#121a2c;--txt:#eef2f8;--mut:#9aa6bb;font-family:var(--font-sans);color:var(--txt)}
+.ktv-screen{position:relative;height:100vh;background:var(--scr);overflow:hidden}
+.ktv-scroll{position:absolute;inset:0;overflow:hidden;scroll-behavior:smooth}
+.ktv-scroll::-webkit-scrollbar{width:0;height:0}
+.ktv-bar{position:sticky;top:0;z-index:6;display:flex;align-items:center;gap:1.6vh;height:7.4vh;padding:0 3.7vh;background:var(--bar);border-bottom:0.093vh solid var(--border)}
+.ktv-ctx{font-size:2.3vh;letter-spacing:.22em}
+.ktv-right{margin-left:auto;display:flex;align-items:center;gap:2vh;color:var(--mut);font-size:2vh}
+.ktv-pill{display:flex;align-items:center;gap:0.9vh;padding:0.8vh 1.7vh;border-radius:92.5vh;border:0.093vh solid #2c3850;font-size:1.9vh}
+.ktv-clock{display:flex;align-items:center;gap:0.9vh}
+.ktv-stack{padding:3vh 3.7vh 4vh;min-height:50vh}
+.rail{margin-bottom:2vh}
+/* Today's pick (2026-12-10): the show's backdrop, why it was picked or when
+   it airs tonight, its logo or name, Play and More info. */
+.hero{position:relative;height:50vh;margin:-3vh -3.7vh 2vh;overflow:hidden}
+.hero-bd{position:absolute;inset:0}
+.hero-bd img{width:100%;height:100%;object-fit:cover;object-position:center 25%}
+.hero-scrim{position:absolute;inset:0;background:linear-gradient(90deg,rgba(12,17,28,.95) 0%,rgba(12,17,28,.55) 45%,rgba(12,17,28,.05) 75%),linear-gradient(0deg,rgba(12,17,28,1) 0%,rgba(12,17,28,0) 40%)}
+.hero-in{position:absolute;left:3.7vh;bottom:4vh;max-width:80vh}
+.hero-kick{font-size:1.9vh;font-weight:800;letter-spacing:.14em;text-transform:uppercase;color:#f2c14e;margin-bottom:1.2vh}
+.hero-logo{max-width:52vh;max-height:14vh;object-fit:contain;object-position:left bottom;display:block;margin-bottom:1.4vh}
+.hero-title{font-size:6vh;font-weight:700;line-height:1.02;margin-bottom:1.2vh}
+.hero-meta{font-size:2.3vh;color:#c4cbd8;margin-bottom:2.2vh}
+.hero-btns{display:flex;gap:1.6vh}
+.hero-btn{display:inline-flex;align-items:center;gap:1vh;padding:1.7vh 3.2vh;border-radius:0.9vh;font-size:2.6vh;font-weight:600;background:rgba(255,255,255,.16);color:var(--txt);border:none;font-family:inherit;cursor:pointer}
+.hero-btn.play{background:#eef2f8;color:#0e1422}
+.hero-btn.foc{box-shadow:0 0 0 0.37vh var(--acc),0 0 0 1.111vh rgba(70,182,232,.28)}
+.rail-h{font-size:2.7vh;font-weight:500;margin:0 0 0.3vh;color:var(--txt)}
+.rail-track{position:relative;display:flex;gap:2vh;overflow:visible;padding:2.8vh 0.9vh 1.8vh;will-change:transform;transition:transform .25s ease}
+.cell{flex:0 0 auto;cursor:pointer;border:none;background:none;padding:0;text-align:left;color:inherit;transition:transform .14s ease}
+.cell .art{position:relative;border-radius:1.1vh;overflow:hidden;display:flex;align-items:flex-end;transition:box-shadow .14s ease}
+.cell .art img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
+.cell.foc{transform:scale(1.08);z-index:3}
+.cell.foc .art{box-shadow:0 0 0 0.37vh var(--acc),0 0 0 1.111vh rgba(70,182,232,.28)}
+.still{width:30.5vh;height:17.2vh}
+.poster{width:19.5vh;height:29.1vh}
+.art-word{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;text-align:center;padding:1.1vh;font-weight:500;font-size:2.6vh;line-height:1.2;color:rgba(255,255,255,.92);text-shadow:0 0.093vh 0.556vh rgba(0,0,0,.5)}
+/* No poster: a title card (2026-12-10), its name large with the K, as the
+   Krevon mixes' tiles. The picture, when it loads, covers it. */
+.poster .art-word{align-items:flex-end;justify-content:flex-start;text-align:left;padding:1.8vh;font-weight:800;font-size:3.1vh;line-height:1.08;background:linear-gradient(160deg,rgba(255,255,255,.10),rgba(0,0,0,.35))}
+.poster .art-word:before{content:"K";position:absolute;top:1.3vh;right:1.3vh;width:3vh;height:3vh;border-radius:0.5vh;background:var(--acc);color:#06101f;font-size:2vh;font-weight:900;display:flex;align-items:center;justify-content:center}
+.cell .pbar{position:absolute;left:0;bottom:0;height:0.7vh;background:var(--acc);z-index:2}
+.cell .gloss{position:absolute;inset:0;background:linear-gradient(0deg,rgba(0,0,0,.34),rgba(0,0,0,0) 60%);z-index:1}
+.c-meta{padding:1.1vh 0.2vh 0;max-width:30.5vh}
+.c-show{font-size:2vh;color:var(--mut);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.c-ep{font-size:2.2vh;color:var(--txt);line-height:1.3;display:-webkit-box;-webkit-line-clamp:1;-webkit-box-orient:vertical;overflow:hidden}
+.c-left{font-size:1.85vh;color:var(--mut);margin-top:0.35vh}
+.c-left.c-next{color:#7fcdec;font-weight:500}
+.p-meta{padding:1.1vh 0.2vh 0;max-width:19.5vh}
+.p-title{font-size:2.2vh;color:var(--txt);line-height:1.25;display:-webkit-box;-webkit-line-clamp:1;-webkit-box-orient:vertical;overflow:hidden}
+.p-counts{font-size:1.85vh;color:var(--mut);margin-top:0.3vh}
+.ktv-empty{padding:6vh 3.7vh;color:var(--mut);font-size:2.6vh}
+.ktv-toast{position:fixed;left:50%;transform:translateX(-50%);bottom:3.5vh;z-index:9;background:rgba(8,12,20,.96);border:0.093vh solid #2c3850;color:var(--txt);font-size:2.1vh;padding:1.4vh 2.3vh;border-radius:1.1vh;display:flex;align-items:center;gap:1.1vh;opacity:0;transition:opacity .18s ease;pointer-events:none}
+.ktv-toast.on{opacity:1}
+/* Search pill: Play/Pause opens it too (its key shown first) */
+.ktv-pill-key{color:var(--acc);font-weight:600;letter-spacing:-0.1em}
+/* The play sign in Krevon's own typeface (2026-12-12): from the system's
+   fonts a Linux TV took it from its emoji font, an orange square in the
+   Search pill, on Play and on "Up next". Music draws its own for the same
+   reason. */
+.ktv-pill-key,.hero-btn,.c-left.c-next{font-family:'Inter',var(--font-sans)}
+.ktv-pill.foc .ktv-pill-key{color:#06222f}
+/* Search pill focus (reached by pressing Up from the top rail) */
+.ktv-pill.foc{background:var(--acc);color:#06222f;border-color:var(--acc);box-shadow:0 0 0 0.28vh rgba(70,182,232,.4)}
+/* ---- Search overlay: the Krevon keyboard (krevon_keyboard.js) + live results ---- */
+.sr-ov{position:fixed;inset:0;z-index:20;background:#0b1220;display:none;flex-direction:column;color:var(--txt)}
+.sr-ov.on{display:flex}
+.sr-field{padding-top:6.5vh}
+.sr-results{flex:1;overflow-y:auto;overflow-x:hidden;padding:2.2vh 3.7vh 3vh}
+.sr-results::-webkit-scrollbar{width:0;height:0}
+.sr-rhead{font-size:2.2vh;color:var(--mut);margin:0 0 1.6vh 0.9vh}
+.sr-grid{display:flex;flex-wrap:wrap;justify-content:center;gap:2vh 2vh;align-content:flex-start;padding:0.9vh}
+.sr-empty{color:var(--mut);font-size:2.6vh;padding:3vh 0.9vh;text-align:center}
+/* ---- A movie's page, over the hub: its backdrop, what it is, Play ---- */
+.mv-ov{position:fixed;inset:0;z-index:15;background:var(--scr);display:none;overflow:hidden;color:var(--txt)}
+.mv-ov.on{display:block}
+.mv-bd{position:absolute;inset:0}
+.mv-bd img{width:100%;height:100%;object-fit:cover;object-position:center 20%}
+.mv-bd img.soft{filter:blur(3.4vh) saturate(1.2);transform:scale(1.15);opacity:.75}
+.mv-scrim{position:absolute;inset:0;background:linear-gradient(90deg,rgba(12,17,28,.97) 0%,rgba(12,17,28,.78) 44%,rgba(12,17,28,.2) 80%),linear-gradient(0deg,rgba(12,17,28,1) 0%,rgba(12,17,28,.55) 34%,rgba(12,17,28,0) 62%)}
+.mv-in{position:absolute;left:3.7vh;top:11vh;max-width:96vh}
+.mv-back{font-size:2vh;color:var(--mut);margin-bottom:3.4vh}
+.mv-title{font-size:7vh;font-weight:700;line-height:1.03;margin-bottom:1.4vh}
+.mv-meta{font-size:2.4vh;color:#c4cbd8;margin-bottom:1.8vh}
+.mv-plot{font-size:2.4vh;line-height:1.45;color:#c4cbd8;margin-bottom:2.4vh;display:-webkit-box;-webkit-line-clamp:5;-webkit-box-orient:vertical;overflow:hidden}
+.mv-left{font-size:2.1vh;color:#7fcdec;font-weight:500;margin-bottom:1.6vh;min-height:2.6vh}
+.mv-btns{display:flex;gap:1.6vh}
+.mv-more{position:absolute;left:0;right:0;bottom:0;padding:0 3.7vh 1vh;overflow:hidden}
+.mv-more .rail{margin-bottom:0}
+</style>
+</head>
+<body>
+<div class="ktv-wrap">
+  <div class="ktv-screen">
+    <div class="ktv-scroll" id="ktv-scroll">
+      <div class="ktv-bar">
+        <div class="ktv-ctx">MOVIES</div>
+        <div class="ktv-right">
+          <span class="ktv-pill" id="ktv-search-pill"><b class="ktv-pill-key">▶❚❚</b> <i class="ti ti-search" aria-hidden="true"></i> Search</span>
+          <span class="ktv-clock"><i class="ti ti-clock" aria-hidden="true"></i> <span id="ktv-clock-t">--:--</span></span>
+        </div>
+      </div>
+      <div class="ktv-stack" id="ktv-stack"><div class="ktv-empty">Loading…</div></div>
+    </div>
+    <div class="ktv-toast" id="ktv-toast"><i class="ti ti-player-play" aria-hidden="true"></i><span id="ktv-toast-t"></span></div>
+  </div>
+  <!-- A movie's page -->
+  <div class="mv-ov" id="mv-ov">
+    <div class="mv-bd" id="mv-bd"></div><div class="mv-scrim"></div>
+    <div class="mv-in">
+      <div class="mv-back"><i class="ti ti-chevron-left" aria-hidden="true"></i> Movies</div>
+      <div class="mv-title" id="mv-title"></div>
+      <div class="mv-meta" id="mv-meta"></div>
+      <div class="mv-plot" id="mv-plot"></div>
+      <div class="mv-left" id="mv-left"></div>
+      <div class="mv-btns" id="mv-btns"></div>
+    </div>
+    <div class="mv-more" id="mv-more"></div>
+  </div>
+  <!-- Search overlay: the Krevon keyboard (one row of keys) + live-filtered results -->
+  <div class="sr-ov" id="sr-ov">
+    <div class="sr-field" id="sr-field"></div>
+    <div id="sr-row"></div>
+    <div class="sr-results" id="sr-results"></div>
+  </div>
+</div>
+<script src="/static/krevon_keyboard.js"></script>
+<script src="/static/profile_picker.js"></script>
+<script>
+(function(){
+  var PAL=['#23415f','#5a3550','#3a5a3f','#6b5a2e','#2e4a6b','#4a2e6b','#5a3a2e','#2e5a55'];
+  function colr(t){var s=0;t=t||'';for(var i=0;i<t.length;i++)s+=t.charCodeAt(i);return PAL[s%PAL.length];}
+  function esc(s){return s==null?'':String(s).replace(/[&<>"']/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c];});}
+  function minsLeft(pos,dur){ return (dur>0)?Math.max(0,Math.round((dur-pos)/60)):0; }
+  function clockOf(sec){ sec=Math.max(0,Math.round(sec)); var h=Math.floor(sec/3600), m=Math.floor(sec%3600/60), s=sec%60;
+    return (h?h+':'+String(m).padStart(2,'0'):String(m))+':'+String(s).padStart(2,'0'); }
+  function nameOf(m){ return (m&&((m.nfo&&m.nfo.title)||m.filename))||''; }
+  function yearOf(m){ var y=/(\d{4})/.exec((m.nfo&&m.nfo.info)||''); return y?Number(y[1]):0; }
+  function infoOf(m){ return [(m.nfo&&m.nfo.info)||'',(m.genres||[]).slice(0,3).join(' · ')].filter(function(x){return x;}).join(' · '); }
+
+  // ---- real-time clock ----
+  function tick(){
+    var d=new Date(), h=d.getHours(), m=d.getMinutes();
+    var ap=h>=12?'PM':'AM'; h=h%12; if(h===0)h=12;
+    document.getElementById('ktv-clock-t').textContent=h+':'+String(m).padStart(2,'0')+' '+ap;
+  }
+  tick(); setInterval(tick,15000);
+
+  var stack=document.getElementById('ktv-stack');
+  var scroller=document.getElementById('ktv-scroll');
+  var rows=[], r=0, c=0, first=true;
+  var headFocus=false;
+  // The channel's number: in the address the player opened, else asked of it.
+  var CH=(new URLSearchParams(location.search)).get('channel')||'';
+  var MOVIES=[];            // every movie, A to Z
+  var PROG={};              // entry_uuid -> {pos, dur}: this person's movies in progress
+  var BYUUID={};            // entry_uuid -> its movie
+  var MYLIST=[];            // this person's My List (entry uuids, the newest first)
+  var dirty=false;          // a movie's page changed the rows: they are made again when it closes
+  var srOpen=false, srQuery='', srZone='kb', srKb=null;
+  var srResCells=[], srResIdx=0, srResCols=1;
+  // A movie's page: which movie, its rows (the buttons, then more like it).
+  var mvOpen=false, mvAt=-1, mvRows=[], mvR=0, mvC=0, mvFrom=0;
+
+  function imgEl(src){
+    if(!src) return '';
+    return '<img src="'+esc(src)+'" loading="lazy" onerror="this.remove()">';
+  }
+  function posterCell(m){
+    var title=nameOf(m);
+    return '<button class="cell" data-i="'+m._i+'" data-label="'+esc(title)+'">'
+      +'<div class="art poster" style="background:'+colr(title)+'"><div class="art-word">'+esc(title)+'</div>'+imgEl(m.image_url)+'<div class="gloss"></div></div>'
+      +'<div class="p-meta"><div class="p-title">'+esc(title)+'</div><div class="p-counts">'+esc((m.nfo&&m.nfo.info)||'')+'</div></div></button>';
+  }
+  // A movie in progress: its backdrop, how far along, how long is left.
+  function stillCell(m){
+    var title=nameOf(m), p=PROG[m.entry_uuid]||{pos:0,dur:0};
+    var pct=(p.dur>0)?Math.min(100,(p.pos/p.dur)*100):0, left=minsLeft(p.pos,p.dur);
+    return '<button class="cell" data-i="'+m._i+'" data-label="'+esc(title)+'">'
+      +'<div class="art still" style="background:'+colr(title)+'"><div class="art-word">'+esc(title)+'</div>'+imgEl(m.backdrop_url||m.image_url)+'<div class="gloss"></div>'
+      +(pct>0?'<div class="pbar" style="width:'+pct.toFixed(1)+'%"></div>':'')+'</div>'
+      +'<div class="c-meta"><div class="c-ep">'+esc(title)+'</div>'
+      +'<div class="c-left">'+(left>0?left+' min left':'in progress')+'</div></div></button>';
+  }
+  async function getJSON(url){
+    try{ var r=await fetch(url,{credentials:'same-origin'}); if(!r.ok) return null; return await r.json(); }
+    catch(e){ return null; }
+  }
+  function heroHtml(m, kick){
+    var name=esc(nameOf(m)), p=PROG[m.entry_uuid];
+    return '<div class="hero"><div class="hero-bd"><img src="'+esc(m.backdrop_url)+'" alt=""></div><div class="hero-scrim"></div>'
+      +'<div class="hero-in"><div class="hero-kick">'+esc(kick)+'</div>'
+      +'<div class="hero-title">'+name+'</div>'
+      +'<div class="hero-meta">'+esc(infoOf(m))+'</div>'
+      +'<div class="hero-btns"><button class="hero-btn play" data-hero="play" data-i="'+m._i+'" data-label="'+name+'">▶ '+(p?'Resume':'Play')+'</button>'
+      +'<button class="hero-btn" data-hero="info" data-i="'+m._i+'" data-label="'+name+'">More info</button></div></div></div>';
+  }
+  function rail(title,cells){
+    return '<div class="rail"><div class="rail-h">'+esc(title)+'</div><div class="rail-track">'+cells+'</div></div>';
+  }
+
+  async function load(){
+    if(!CH){ var st=await getJSON('/player/status'); CH=(st&&st.channel_number)?String(st.channel_number):''; }
+    // PPV on: the rental channel is this channel's page.
+    // (?look=movies in the address shows this page whatever the server says: for trying it.)
+    var look=(new URLSearchParams(location.search)).get('look')==='movies'?null:await getJSON('/ppv/credits/status');
+    if(look&&look.look==='ppv'){
+      location.replace('/static/ppv/ppv.html?variation=krevon&channel='+encodeURIComponent(CH));
+      return;
+    }
+    var data = CH ? await getJSON('/ppv/'+encodeURIComponent(CH)) : null;
+    var prog = await getJSON('/watch-progress/movies?limit=12');      // null when not signed in
+    var mine = await getJSON('/library/movies/my-list');              // this person's My List
+    var fy = await getJSON('/library/movies/for-you');                // today's pick, Because you watched
+    MOVIES=((data&&data.contents)||[]).slice().sort(function(a,b){
+      return nameOf(a).localeCompare(nameOf(b),undefined,{sensitivity:'base'});
+    });
+    MOVIES.forEach(function(m,i){ m._i=i; });
+    var byUuid={}; MOVIES.forEach(function(m){ if(m.entry_uuid) byUuid[m.entry_uuid]=m; });
+    BYUUID=byUuid; dirty=false;
+    MYLIST=((mine&&mine.movies)||[]).filter(function(u){ return byUuid[u]; });
+    PROG={};
+    var cont=((prog&&prog.items)||[]).filter(function(it){ return byUuid[it.entry_uuid]; });
+    cont.forEach(function(it){ PROG[it.entry_uuid]={pos:Number(it.position_seconds||0),dur:Number(it.duration_seconds||0)}; });
+    var contMovies=cont.map(function(it){ return byUuid[it.entry_uuid]; });
+
+    // Recently added: the last 30 days, the newest first, twelve at most.
+    var cutoff=Date.now()-30*86400000;
+    var recent=MOVIES.filter(function(m){
+      var t=Date.parse(String(m.added_at||'').replace(' ','T')); return !isNaN(t)&&t>=cutoff;
+    }).sort(function(a,b){ return String(b.added_at||'').localeCompare(String(a.added_at||'')); }).slice(0,12);
+
+    // Across the top: the movie this person is partway through; else the
+    // server's pick for them today (from their list, or because of what
+    // they watched); else the newest one; else today's for everyone.
+    var withBd=MOVIES.filter(function(m){ return m.backdrop_url; });
+    var forYou=fy&&fy.hero&&byUuid[fy.hero.entry_uuid];
+    var pick=null, kick='';
+    if(contMovies.length&&contMovies[0].backdrop_url){ pick=contMovies[0]; kick='Continue watching'; }
+    else if(forYou&&forYou.backdrop_url){ pick=forYou; kick=fy.hero.reason||'Picked for you today'; }
+    else if(recent.length&&recent[0].backdrop_url){ pick=recent[0]; kick='Just added'; }
+    else if(withBd.length){ pick=withBd[Math.floor(Date.now()/86400000)%withBd.length]; kick='Tonight’s movie'; }
+
+    var html='';
+    if(pick) html+=heroHtml(pick,kick);
+    if(contMovies.length) html+=rail('Continue watching', contMovies.map(stillCell).join(''));
+    if(MYLIST.length) html+=rail('My List', MYLIST.map(function(u){ return posterCell(byUuid[u]); }).join(''));
+    // "Because you watched …": this person's, from what they watched lately.
+    ((fy&&fy.rows)||[]).forEach(function(row){
+      var list=(row.movies||[]).map(function(u){ return byUuid[u]; }).filter(Boolean);
+      if(list.length>=3) html+=rail(row.title, list.map(posterCell).join(''));
+    });
+    if(recent.length) html+=rail('Recently added', recent.map(posterCell).join(''));
+    if(MOVIES.length){
+      // A row per genre, the fullest first; a movie is in each of its genres.
+      var byGenre={};
+      MOVIES.forEach(function(m){ (m.genres||[]).forEach(function(g){ if(g){ (byGenre[g]=byGenre[g]||[]).push(m); } }); });
+      Object.keys(byGenre).sort(function(a,b){ return (byGenre[b].length-byGenre[a].length)||a.localeCompare(b); })
+        .forEach(function(g){ if(byGenre[g].length>=3) html+=rail(g, byGenre[g].map(posterCell).join('')); });
+      html+=rail('All movies', MOVIES.map(posterCell).join(''));
+    }
+    if(!html){
+      stack.innerHTML='<div class="ktv-empty">'+(data?'No movies in the library yet.':'Couldn’t reach the library.')+'</div>';
+      return;
+    }
+    stack.innerHTML=html;
+    buildRows();
+    if(rows.length){ r=0; c=0; first=true; paint(); }
+  }
+
+  function buildRows(){
+    rows=[];
+    var hb=Array.prototype.slice.call(stack.querySelectorAll('.hero-btn'));
+    if(hb.length) rows.push(hb);
+    Array.prototype.slice.call(stack.querySelectorAll('.rail-track')).forEach(function(rt){
+      rows.push(Array.prototype.slice.call(rt.querySelectorAll('.cell')));
+    });
+    rows.forEach(function(row,ri){ row.forEach(function(el,ci){
+      el.addEventListener('click',function(){ r=ri;c=ci;first=false;paint();activate(); });
+    }); });
+  }
+  // Keep the focused cover in the middle of its row.
+  function slide(el, within){
+    var track=el.closest('.rail-track');
+    if(!track) return;
+    var cur=parseFloat(track.dataset.tx||'0');
+    var tr=el.getBoundingClientRect(), srx=within.getBoundingClientRect();
+    var next=cur+(srx.left+srx.width/2)-(tr.left+tr.width/2);
+    if(next>0)next=0;
+    track.dataset.tx=next;
+    track.style.transition=first?'none':'transform .25s ease';
+    track.style.transform='translateX('+next+'px)';
+  }
+  function paint(){
+    rows.forEach(function(row){row.forEach(function(el){el.classList.remove('foc');});});
+    var el=rows[r][c]; el.classList.add('foc');
+    slide(el, scroller);
+    var top=0;
+    if(r>0){var er=el.getBoundingClientRect(),sr=scroller.getBoundingClientRect();top=er.top-sr.top+scroller.scrollTop-(scroller.clientHeight*0.15);}
+    var maxT=scroller.scrollHeight-scroller.clientHeight;
+    top=Math.max(0,Math.min(maxT,top));
+    scroller.scrollTo({top:top,behavior:first?'auto':'smooth'});
+    first=false;
+  }
+  function move(dr,dc){
+    if(!rows.length) return;
+    if(dc){c=Math.max(0,Math.min(rows[r].length-1,c+dc));}
+    // Up and Down land on the first cover of the row, as TV Shows.
+    if(dr){r=Math.max(0,Math.min(rows.length-1,r+dr));c=0;}
+    paint();
+  }
+  var toast=document.getElementById('ktv-toast'),toastT=document.getElementById('ktv-toast-t'),tmr;
+  function say(txt){toastT.textContent=txt;toast.classList.add('on');clearTimeout(tmr);tmr=setTimeout(function(){toast.classList.remove('on');},2200);}
+  function activate(){
+    if(!rows.length) return;
+    var el=rows[r][c], m=MOVIES[Number(el.getAttribute('data-i'))];
+    if(!m) return;
+    if(el.getAttribute('data-hero')==='play'){ var p=PROG[m.entry_uuid]; play(m, p?p.pos:0); return; }
+    openMovie(m._i);
+  }
+
+  // ---------------- Playing ----------------
+  var leaving=false;
+  window.addEventListener('pagehide',function(){ leaving=true; });
+  window.addEventListener('pageshow',function(){ leaving=false; });
+  async function play(m, from){
+    say('Playing '+nameOf(m));
+    try{
+      var res=await fetch('/ppv/'+encodeURIComponent(CH)+'/play_file',{method:'POST',
+        headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({file_path:m.video_path,entry_uuid:m.entry_uuid||null,resume_seconds:Number(from)||0})});
+      if(res.status===402){
+        // Renting was switched on while this page was open: the rental
+        // channel is the place for it.
+        location.replace('/static/ppv/ppv.html?variation=krevon&channel='+encodeURIComponent(CH));
+        return;
+      }
+      if(!res.ok) say('That wouldn’t play. Try it again in a moment');
+    }catch(e){
+      // The TV took the movie and closed this page while the answer was
+      // on its way: no error.
+      if(!leaving) say('That wouldn’t play. Try it again in a moment');
+    }
+  }
+
+  // ---------------- A movie's page ----------------
+  var mvOv=document.getElementById('mv-ov');
+  function mvPaint(){
+    mvRows.forEach(function(row){row.forEach(function(el){el.classList.remove('foc');});});
+    var el=mvRows[mvR]&&mvRows[mvR][mvC]; if(!el) return;
+    el.classList.add('foc');
+    slide(el, mvOv);
+  }
+  function mvButtons(m){
+    var box=document.getElementById('mv-btns'), left=document.getElementById('mv-left');
+    var keep=mvR===0?mvC:0;
+    // My List (＋ off it, ✓ on it), as a show's page has.
+    var listBtn=m.entry_uuid?'<button class="hero-btn" data-act="list">'+(MYLIST.indexOf(m.entry_uuid)>=0?'✓':'＋')+' My List</button>':'';
+    if(mvFrom>10){
+      // Remove: off Continue watching, and it plays from its start again.
+      box.innerHTML='<button class="hero-btn play" data-act="resume">▶ Resume '+clockOf(mvFrom)+'</button>'
+        +'<button class="hero-btn" data-act="start">Start over</button>'+listBtn
+        +'<button class="hero-btn" data-act="remove">Remove</button>';
+      var p=PROG[m.entry_uuid], l=p?minsLeft(mvFrom,p.dur):0;
+      left.textContent=l>0?l+' min left':'';
+    }else{
+      box.innerHTML='<button class="hero-btn play" data-act="start">▶ Play</button>'+listBtn;
+      left.textContent='';
+    }
+    var btns=Array.prototype.slice.call(box.querySelectorAll('.hero-btn'));
+    btns.forEach(function(b,i){ b.addEventListener('click',function(){ mvR=0; mvC=i; mvPaint(); mvActivate(); }); });
+    mvRows[0]=btns;
+    if(mvR===0) mvC=Math.min(keep,btns.length-1);
+  }
+  async function openMovie(i){
+    var m=MOVIES[i]; if(!m) return;
+    mvOpen=true; mvAt=i; mvR=0; mvC=0; mvRows=[[],[]];
+    var p=PROG[m.entry_uuid]; mvFrom=p?p.pos:0;
+    // Its backdrop; a movie with none has its poster there, out of focus.
+    document.getElementById('mv-bd').innerHTML=(m.backdrop_url||m.image_url)?'<img'+(m.backdrop_url?'':' class="soft"')+' src="'+esc(m.backdrop_url||m.image_url)+'" alt="">':'';
+    document.getElementById('mv-title').textContent=nameOf(m);
+    document.getElementById('mv-meta').textContent=infoOf(m);
+    document.getElementById('mv-plot').textContent=(m.nfo&&m.nfo.description)||'';
+    // More like it: the movies sharing the most of its genres, the ones
+    // nearest its year first. Two genres in common when it has two (one
+    // shared genre put a cartoon beside a horror film), unless that
+    // leaves fewer than six.
+    var mine=m.genres||[], my=yearOf(m);
+    var like=MOVIES.filter(function(o){ return o._i!==i; }).map(function(o){
+      var n=0; (o.genres||[]).forEach(function(g){ if(mine.indexOf(g)>=0) n++; });
+      return {o:o, n:n, d:(my&&yearOf(o))?Math.abs(my-yearOf(o)):99};
+    }).filter(function(x){ return x.n>0; });
+    var close=like.filter(function(x){ return x.n>=(mine.length>=2?2:1); });
+    if(close.length<6) close=like;
+    close.sort(function(a,b){ return (b.n-a.n)||(a.d-b.d)||nameOf(a.o).localeCompare(nameOf(b.o)); });
+    like=close.slice(0,18).map(function(x){ return x.o; });
+    var more=document.getElementById('mv-more');
+    more.innerHTML=like.length>=3?rail('More like this', like.map(posterCell).join('')):'';
+    var cells=Array.prototype.slice.call(more.querySelectorAll('.cell'));
+    cells.forEach(function(el,ci){ el.addEventListener('click',function(){ mvR=1; mvC=ci; mvActivate(); }); });
+    mvRows[1]=cells;
+    mvButtons(m);
+    mvOv.classList.add('on');
+    first=true; mvPaint(); first=false;
+    // The saved spot of a movie that is not among the latest twelve.
+    if(!p&&m.entry_uuid){
+      var got=await getJSON('/watch-progress/'+encodeURIComponent(m.entry_uuid));
+      if(mvOpen&&mvAt===i&&got&&!got.completed_at&&!got.completed&&Number(got.position_seconds||0)>10){
+        mvFrom=Number(got.position_seconds||0);
+        PROG[m.entry_uuid]={pos:mvFrom,dur:Number(got.duration_seconds||0)};
+        mvButtons(m); mvPaint();
+      }
+    }
+  }
+  function closeMovie(){
+    mvOpen=false; mvOv.classList.remove('on');
+    if(srOpen){ paintSearch(); return; }
+    // My List or Continue watching changed: the rows are made again.
+    if(dirty){ load(); return; }
+    if(rows.length) paint();
+  }
+  async function send(method, url, body){
+    try{
+      var r=await fetch(url,{method:method,credentials:'same-origin',
+        headers:body?{'Content-Type':'application/json'}:{},body:body?JSON.stringify(body):undefined});
+      return r.ok?await r.json():null;
+    }catch(e){ return null; }
+  }
+  async function mvActivate(){
+    var el=mvRows[mvR]&&mvRows[mvR][mvC], m=MOVIES[mvAt]; if(!el||!m) return;
+    if(mvR===1){ openMovie(Number(el.getAttribute('data-i'))); return; }
+    var act=el.getAttribute('data-act');
+    if(act==='list'){
+      var on=MYLIST.indexOf(m.entry_uuid)<0;
+      var got=await send(on?'PUT':'DELETE','/library/movies/'+encodeURIComponent(m.entry_uuid)+'/my-list');
+      if(!got){ say('My List couldn’t be changed just now'); return; }
+      MYLIST=(got.movies||[]).filter(function(u){ return BYUUID[u]; });
+      dirty=true;
+      if(mvOpen&&MOVIES[mvAt]===m){ mvButtons(m); mvPaint(); }
+      say(on?'On My List':'Off My List');
+      return;
+    }
+    if(act==='remove'){
+      var gone=await send('POST','/watch-progress/continue/remove',{entry_uuid:m.entry_uuid});
+      if(!gone){ say('That couldn’t be removed just now'); return; }
+      delete PROG[m.entry_uuid]; mvFrom=0; dirty=true;
+      if(mvOpen&&MOVIES[mvAt]===m){ mvR=0; mvC=0; mvButtons(m); mvPaint(); }
+      say('Off Continue watching: it plays from the start');
+      return;
+    }
+    play(m, act==='resume'?mvFrom:0);
+  }
+  function mvKey(k){
+    if(k==='Escape'||k==='Backspace'){ closeMovie(); return; }
+    var row=mvRows[mvR]||[];
+    if(k==='ArrowLeft'){ if(mvC>0){ mvC--; mvPaint(); } }
+    else if(k==='ArrowRight'){ if(mvC<row.length-1){ mvC++; mvPaint(); } }
+    else if(k==='ArrowDown'){ if(mvR===0&&mvRows[1].length){ mvR=1; mvC=0; mvPaint(); } }
+    else if(k==='ArrowUp'){ if(mvR===1){ mvR=0; mvC=0; mvPaint(); } }
+    else if(k==='Enter'||k===' '){ mvActivate(); }
+  }
+
+  // ---------------- Header (Search pill) focus ----------------
+  var searchPill=document.getElementById('ktv-search-pill');
+  var personChip=window.KrevonProfile?window.KrevonProfile.chip('ktv-pill'):null;
+  if(personChip&&searchPill) searchPill.parentNode.insertBefore(personChip,searchPill.nextSibling);
+  var headAt=0;   // 0 Search, 1 the person
+  function paintHead(){
+    if(searchPill) searchPill.classList.toggle('foc',headFocus&&headAt===0);
+    if(personChip) personChip.classList.toggle('foc',headFocus&&headAt===1);
+  }
+  function setHead(on){
+    headFocus=on;
+    if(!on) headAt=0;
+    paintHead();
+    if(on){
+      rows.forEach(function(row){row.forEach(function(el){el.classList.remove('foc');});});
+      scroller.scrollTo({top:0,behavior:'smooth'});
+    }
+  }
+  if(searchPill) searchPill.addEventListener('click',openSearch);
+
+  // ---------------- Search overlay ----------------
+  var srOv=document.getElementById('sr-ov');
+  var srResEl=document.getElementById('sr-results');
+  var srFieldEl=document.getElementById('sr-field');
+  var srRowEl=document.getElementById('sr-row');
+  function gridCols(cells){
+    if(!cells.length) return 1;
+    var t=cells[0].offsetTop, n=0;
+    for(var i=0;i<cells.length;i++){ if(cells[i].offsetTop===t) n++; else break; }
+    return Math.max(1,n);
+  }
+  function renderResults(){
+    var words=srQuery.trim().toLowerCase().split(/\s+/).filter(function(w){return w;});
+    var list = words.length ? MOVIES.filter(function(m){
+      var t=nameOf(m).toLowerCase(); return words.every(function(w){ return t.indexOf(w)>=0; });
+    }) : MOVIES;
+    var head = words.length ? (list.length+' result'+(list.length===1?'':'s'))
+                            : (MOVIES.length+' movie'+(MOVIES.length===1?'':'s'));
+    var cells = list.map(posterCell).join('').replace(/ loading="lazy"/g,'');
+    var grid = list.length ? '<div class="sr-grid" id="sr-grid">'+cells+'</div>'
+                           : '<div class="sr-empty">No movies match “'+esc(srQuery)+'”</div>';
+    srResEl.innerHTML='<div class="sr-rhead">'+esc(head)+'</div>'+grid;
+    srResEl.scrollTop=0;
+    srResCells=Array.prototype.slice.call(srResEl.querySelectorAll('.cell'));
+    srResCells.forEach(function(el,i){
+      el.addEventListener('click',function(){ srResIdx=i; srZone='results'; srActivate(); });
+    });
+    srResIdx=0;
+    srResCols=gridCols(srResCells);
+  }
+  function paintSearch(){
+    if(srKb) srKb.active(srZone==='kb');
+    srResCells.forEach(function(el){el.classList.remove('foc');});
+    if(srZone==='results' && srResCells[srResIdx]){
+      var rel=srResCells[srResIdx];
+      rel.classList.add('foc');
+      rel.scrollIntoView({block:'nearest',behavior:'smooth'});
+    }
+  }
+  function openSearch(){
+    setHead(false);
+    srOpen=true; srQuery=''; srZone='kb';
+    srOv.classList.add('on');
+    srKb=KrevonKeyboard.create({
+      field:srFieldEl, row:srRowEl, kind:'search', prompt:'Movie title',
+      onText:function(q){ srQuery=q; renderResults(); paintSearch(); }
+    });
+    renderResults();
+    paintSearch();
+  }
+  function closeSearch(){
+    if(srKb){ srKb.close(); srKb=null; }
+    srOpen=false; srOv.classList.remove('on');
+    if(rows.length) paint();
+  }
+  function toResults(){
+    if(!srResCells.length) return;
+    srZone='results';
+    srResIdx=Math.max(0,Math.min(srResIdx,srResCells.length-1));
+    paintSearch();
+  }
+  function srActivate(){
+    var el=srResCells[srResIdx]; if(!el) return;
+    openMovie(Number(el.getAttribute('data-i')));
+  }
+  function srKey(e){
+    var k=e.key;
+    if(srZone==='kb'){
+      if(k==='Escape'){ closeSearch(); return; }
+      if(k==='ArrowDown'||k==='PageDown'){ toResults(); return; }
+      if(k==='ArrowUp') return;
+      srKb.key(e);
+      return;
+    }
+    var cols=srResCols, n=srResCells.length;
+    if(!n||k==='Escape'||k==='PageUp'){ srZone='kb'; paintSearch(); return; }
+    if(k==='ArrowLeft'){ if(srResIdx%cols>0){ srResIdx--; paintSearch(); } }
+    else if(k==='ArrowRight'){ if(srResIdx%cols!==cols-1 && srResIdx<n-1){ srResIdx++; paintSearch(); } }
+    else if(k==='ArrowUp'){ if(srResIdx-cols>=0){ srResIdx-=cols; paintSearch(); } else { srZone='kb'; paintSearch(); } }
+    else if(k==='ArrowDown'){ if(srResIdx+cols<n){ srResIdx+=cols; paintSearch(); } }
+    else if(k==='Enter'||k===' '){ srActivate(); }
+  }
+
+  document.addEventListener('keydown',function(e){
+    var k=e.key;
+    if(mvOpen){ mvKey(k); e.preventDefault(); return; }
+    if(srOpen){ srKey(e); e.preventDefault(); return; }
+    if(headFocus){
+      if(k==='ArrowDown'){ setHead(false); r=0;c=0;first=false; if(rows.length) paint(); }
+      else if(k==='ArrowRight'&&personChip&&personChip.style.display!=='none'){ headAt=1; paintHead(); }
+      else if(k==='ArrowLeft'){ headAt=0; paintHead(); }
+      else if((k==='Enter'||k===' ')&&headAt===1){ window.KrevonProfile.open(); }
+      else if(k==='Enter'||k===' '){ openSearch(); }
+      else if(k==='Escape'){ setHead(false); if(rows.length) paint(); }
+      else { return; }
+      e.preventDefault(); return;
+    }
+    if(k==='ArrowRight'){move(0,1);}
+    else if(k==='ArrowLeft'){move(0,-1);}
+    else if(k==='ArrowDown'){move(1,0);}
+    else if(k==='ArrowUp'){ if(!rows.length||r===0){ setHead(true); } else { move(-1,0); } }
+    else if(k==='Enter'||k===' '){activate();}
+    else if(k==='PageUp'||k==='p'||k==='P'||k==='MediaPlayPause'){ openSearch(); }
+    else return;
+    e.preventDefault();
+  });
+
+  // The TV's person first (asked the first time), then their rows.
+  if(window.KrevonProfile) window.KrevonProfile.ready().then(load); else load();
+})();
+</script>
+</body>
+</html>

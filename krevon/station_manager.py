@@ -337,6 +337,11 @@ class StationManager(object):
             _log().error("*" * 60)
             sys.exit(-1)
 
+    def _role_is_master(self) -> bool:
+        """A TV's own config carries no feature switches: the master's
+        decide what the TVs get (adult channels arrive hidden or not)."""
+        return (self.server_conf or {}).get("role") in ("master", "standalone", None, "")
+
     def _apply_feature_hidden_overrides(self, stations=None):
         """Apply server_conf.features toggles to per-station hidden flag.
 
@@ -397,6 +402,11 @@ class StationManager(object):
         except Exception:  # noqa: BLE001
             def _is_music_hub(_station):
                 return False
+        try:
+            from krevon.weather_bootstrap import is_weather_station as _is_weather
+        except Exception:  # noqa: BLE001
+            def _is_weather(_station):
+                return False
 
         # Game channel range is configurable in main_config; pull from
         # the same place game_rentals_pool reads so we stay in sync.
@@ -418,6 +428,14 @@ class StationManager(object):
         music_off = features.get("music") is False
         tvshows_off = features.get("tvshows") is False
         studio_off = features.get("studio") is False
+        weather_off = features.get("weather") is False
+        # Adult channels: off unless switched on (krevon/adult_feature.py).
+        adult_off = features.get("adult") is not True
+        try:
+            from krevon.adult_feature import is_adult_station as _is_adult
+        except Exception:  # noqa: BLE001
+            def _is_adult(_station, _conf):
+                return False
         # Channels bound to an add-on's switch. On a master the switch
         # decides. A player's own main_config carries no features (the
         # master's toggles don't sync down), so there only an explicit
@@ -462,6 +480,15 @@ class StationManager(object):
             elif studio_channel is not None and ch == studio_channel:
                 is_feature_bound = True
                 bound_off = studio_off
+            elif _is_weather(station):
+                is_feature_bound = True
+                bound_off = weather_off
+            elif self._role_is_master() and _is_adult(station, self.server_conf or {}):
+                # Hidden while the switch is off; back on, each keeps its
+                # own setting (the adult page decides who sees it).
+                is_feature_bound = True
+                bound_off = adult_off
+                slot_one_way_hide_only = True
             elif ch in addon_off:
                 is_feature_bound = True
                 bound_off = addon_off[ch]

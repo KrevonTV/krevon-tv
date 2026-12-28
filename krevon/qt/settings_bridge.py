@@ -635,6 +635,15 @@ class SettingsBridge(QObject):
         except Exception as e:  # noqa: BLE001
             _log.warning("pactl set-default-sink failed: %s", e)
 
+    def _away_row(self) -> dict:
+        """Away from home (krevon/away_player.py): this TV on its owner's
+        own private network through its server, so it reaches the server
+        anywhere. A switch; what it says comes from the process that keeps
+        the TV there."""
+        from krevon import away_player
+        return {"title": "Away from home", "status": away_player.describe(),
+                "actionable": True, "key": "away:toggle"}
+
     def _launch_at_login_row(self) -> dict:
         """A real switch on the installed Windows player (the Run entry,
         krevon/qt/windows_autostart.py); elsewhere still the placeholder:
@@ -649,6 +658,17 @@ class SettingsBridge(QObject):
         return {"title": "Launch at login",
                 "status": "Coming later — start this player automatically at boot",
                 "actionable": False, "key": ""}
+
+    @staticmethod
+    def _tv_setting(key: str) -> bool:
+        """One of this TV's own settings (krevon/tv_settings.py), as it
+        is now; its default when the config can't be read."""
+        from krevon import tv_settings
+        try:
+            from krevon.station_manager import StationManager
+            return bool(tv_settings.current(StationManager().server_conf).get(key, True))
+        except Exception:  # noqa: BLE001
+            return bool(tv_settings.SETTINGS.get(key, ("", True))[1])
 
     def _build_section_rows(self, idx: int) -> list:
         """Rows for section `idx`. Index order matches Player.qml's
@@ -752,6 +772,9 @@ class SettingsBridge(QObject):
                 {"title": "Address",
                  "status": net_addresses.describe(),
                  "actionable": False, "key": ""},
+                # A TV with a server of its own (not one that is the
+                # server's computer).
+                *([self._away_row()] if master else []),
                 # Disabled "coming later" rows (rule: show the
                 # slot, don't fake the control). Kiosk = the deferred
                 # boot-without-desktop session work; Launch-at-login =
@@ -809,6 +832,17 @@ class SettingsBridge(QObject):
                            else "Off — subtitles start hidden "
                                 "(OK to turn on)"),
                 "actionable": True, "key": "subs:toggle",
+            })
+            # A show's theme on its page (krevon/show_themes.py): this
+            # TV's own switch, also on the server's TVs page.
+            theme_on = self._tv_setting("theme_music_enabled")
+            rows.append({
+                "title": "Theme music on TV Shows",
+                "status": ("On — a show's theme plays quietly on its page "
+                           "(OK to turn off)" if theme_on
+                           else "Off — a show's page is silent "
+                                "(OK to turn on)"),
+                "actionable": True, "key": "theme:toggle",
             })
             sinks, default_sink = self._pactl_sinks()
             if sinks is None:
@@ -1184,6 +1218,11 @@ class SettingsBridge(QObject):
             self._sp_active = True   # so the refresh builds picker rows
             self._refresh_section_rows()
             return
+        if idx == 0 and key == "away:toggle":
+            from krevon import away_player
+            away_player.set_wanted(away_player.wanted(away_player.read_conf()) is not True)
+            self._refresh_section_rows()
+            return
         if idx == 0 and key == "login:toggle":
             from krevon.qt import windows_autostart
             windows_autostart.set_enabled(not windows_autostart.enabled())
@@ -1259,6 +1298,10 @@ class SettingsBridge(QObject):
                             _mpv.clear_sticky_subs()
                     except Exception:
                         pass
+                elif key == "theme:toggle":
+                    from krevon import tv_settings
+                    tv_settings.apply({"theme_music_enabled":
+                                       not self._tv_setting("theme_music_enabled")})
                 elif key.startswith("sink:"):
                     self._pactl_set_default_sink(key[len("sink:"):])
                 self._section_rows = self._stamp_actionable_pos(
@@ -1309,6 +1352,22 @@ class SettingsBridge(QObject):
         if snap["content_index"] != self._content_index:
             self._content_index = snap["content_index"]
             self.contentIndexChanged.emit()
+
+        # Away from home's row says what another process is doing (joining,
+        # then on the network under a name): while This Player is on
+        # screen its words are read again every couple of seconds.
+        if snap["visible"] and snap["selected_index"] == 0:
+            self._away_looks = getattr(self, "_away_looks", 0) + 1
+            if self._away_looks % 8 == 0:
+                try:
+                    from krevon import away_player
+                    words = away_player.describe()
+                except Exception:  # noqa: BLE001
+                    words = ""
+                if words != getattr(self, "_away_words", words):
+                    self._away_words = words
+                    self._refresh_section_rows()
+                self._away_words = words
 
         # Keypad gate mirrors (Part B). Mirror channels_unlocked
         # BEFORE the row-rebuild below so _build_section_rows sees the
@@ -1672,7 +1731,12 @@ class _PhoneTyping:
                         state = SettingsState.shared()
                         if isinstance(box.get("text"), str):
                             state.kb_set_text(box["text"])
-                        if box.get("done"):
+                        # The server's address is finished on the TV
+                        # itself (its OK): the typing box can be reached by
+                        # anything on the network, and finishing it there
+                        # changed which server the TV uses (review
+                        # 2026-12-09). The words still arrive.
+                        if box.get("done") and snap.get("kb_field") != "server":
                             state.kb_done()
                         state.notify_changed()
                 except Exception as e:  # noqa: BLE001

@@ -1,6 +1,6 @@
 {
   "station_conf": {
-    "network_name": "New Playlist Channel",
+    "network_name": "New Playlist",
     "channel_number": 50,
     "network_type": "playlist",
     "playlist_dir": "",

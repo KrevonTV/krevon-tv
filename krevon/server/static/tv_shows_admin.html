@@ -223,7 +223,9 @@
 </head>
 <body>
     <script src="/static/krevon_client.js"></script>
-    <script src="/static/common.js?v=portal81"></script>
+    <script src="/static/common.js?v=portal102"></script>
+    <script src="/static/help_panel.js"></script>
+    <script src="/static/help_topics.js"></script>
     <script>
         let pageOffset = 0;
         const PAGE_SIZE = 25;
@@ -333,7 +335,7 @@
 
         document.addEventListener('DOMContentLoaded', async () => {
             const content = `
-                <nav class="p-subnav" aria-label="TV Shows sections">
+                <nav class="p-subnav krevon-watch-crossing" aria-label="TV Shows sections">
                     <a href="/static/tv_shows.html" class="p-subnav-link">Watch</a>
                     <a href="/static/tv_shows_admin.html" class="p-subnav-link active krevon-master-only" data-cap="library.browse">Manage</a>
                 </nav>
@@ -574,10 +576,7 @@
                         <strong>${totalRows} file${totalRows === 1 ? '' : 's'}</strong>
                         across <strong>${tagCount} folder${tagCount === 1 ? '' : 's'}</strong>
                         ${tagCount === 1 ? 'is' : 'are'} tagged for a different TMDB show than the folder's dominant identity.
-                        <div class="audit-help">
-                            Common causes: stale auto-enrichment (folder-is-king fix may still need to re-enrich some rows),
-                            or intentional sequence-chain folders. Click <em>Review</em> on a row to fix or annotate from the show's detail page (use <em>Set per-subfolder override</em> for sequence-chain layouts).
-                        </div>
+                        <div class="audit-help">Usually old details, or a folder two shows share.<button type="button" class="kh-q" data-help="folder_mismatch" aria-label="About Shows in the wrong folder" title="About Shows in the wrong folder">?</button></div>
                     </div>
                 </div>
                 <div class="audit-body">${groups}</div>

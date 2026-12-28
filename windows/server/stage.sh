@@ -65,6 +65,14 @@ cp "$work/mpv/LICENSE.GPL" "$OUT/tools/mpv-LICENSE.txt"
 rm -rf "$work"
 cp "$(fetch python)" "$OUT/python.tar.gz"
 
+# Away from home (krevon/away_net.py): the program that puts the server on
+# its owner's Tailscale network, built here from away/ (a plain Go program;
+# needs Go on this machine), and the copies it hands its Linux TVs.
+echo "==> [win] Away from home"
+GOOS=windows GOARCH=amd64 sh "$REPO/away/build.sh" "$OUT/tools/krevon-away.exe" > /dev/null
+sh "$REPO/away/build.sh" tvs "$OUT/tools/away-tv" > /dev/null
+cp "$REPO/away/THIRD_PARTY_LICENSES.txt" "$OUT/tools/krevon-away-LICENSES.txt"
+
 echo "==> [win] libs: Pango (the printed Guide) and Tesseract (picture subtitles)"
 # One folder, libs\, for MSYS2's DLLs, so the ones both need are shipped
 # once. What WeasyPrint loads (pango-1.0, pangoft2-1.0, gobject-2.0,

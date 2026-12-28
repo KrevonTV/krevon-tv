@@ -200,6 +200,20 @@
           "type": "integer",
           "description": "Playlist stations only. Minimum minutes between bumps. Bumps only land between videos, never mid-video. Set to 0 to disable bumps for this station even if the toggle above is on. Typical: 15, 30, 60."
         },
+        "playlist_mode": {
+          "type": "string",
+          "enum": ["", "playlist", "radio"],
+          "description": "Playlist stations only. radio: a radio channel of the music folder in playlist_dir. Songs are chosen by the time of day (the dayparts in radio) under radio rotation rules: no artist twice within a few songs, no song twice within some hours. Empty (the default): a plain playlist."
+        },
+        "radio": {
+          "type": "object",
+          "description": "Radio channels only (playlist_mode radio). rotation: {artist_separation, song_separation_hours, album_separation}; prefer_formats: the file formats to play a song from when the library has it in several, best first; dayparts: [{id, label, description, days (mon..sun), start and end (HH:MM; an end at or before the start runs past midnight), rules: {genres, decades, artists, exclude_artists, folders, mix, playlist_id, max_seconds}}]. The first daypart that holds a moment is on then."
+        },
+        "playlist_order": {
+          "type": "string",
+          "enum": ["shuffle", "in_order"],
+          "description": "Playlist stations only. shuffle (the default): the least-played videos first, so the whole folder plays before anything repeats. in_order: by file name (numbers as numbers: 2 before 10), then round again from the first."
+        },
 
         "runtime_dir": {
           "type": "string",
@@ -233,6 +247,10 @@
         "livetv_multi_aspect": {
           "type": ["boolean", "null"],
           "description": "Browser streams (Live TV). true: always encode a 16:9 and a 4:3 version of this station side by side; false: never. Unset: follow main_config livetv_multi_aspect_default."
+        },
+        "tuner_offered": {
+          "type": "boolean",
+          "description": "Plex, Jellyfin and other TV apps (Server > Plex & Jellyfin). false: leave this station out of the channels the tuner offers. Unset: offered (standard and playlist stations that are not hidden or adult)."
         },
         "livetv_aspect": {
           "type": "string",

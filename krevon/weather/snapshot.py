@@ -330,10 +330,29 @@ def _build_payload_sync() -> Dict[str, Any]:
     }
 
 
+class WeatherOff(Exception):
+    """The Weather switch (Features) is off: nothing is asked of the
+    weather services."""
+
+
+def weather_on() -> bool:
+    """The Features switch "weather" (on unless turned off, 2026-12-09).
+    A TV's own config carries no switches: there it is always on, and
+    the TV asks its server, which answers for the house."""
+    try:
+        from krevon.station_manager import StationManager
+        feats = (StationManager().server_conf or {}).get("features") or {}
+    except Exception:  # noqa: BLE001
+        return True
+    return not (isinstance(feats, dict) and feats.get("weather") is False)
+
+
 async def get_snapshot() -> Dict[str, Any]:
     """Return a cached snapshot or recompute. Concurrent callers
     coalesce on the asyncio lock so only one upstream fetch is in
     flight at a time."""
+    if not weather_on():
+        raise WeatherOff("Weather is turned off (Server › Features)")
     payload, at = _get_cached()
     if payload is not None and (time.monotonic() - at) < _CACHE_TTL_SECONDS:
         return payload
@@ -345,6 +364,24 @@ async def get_snapshot() -> Dict[str, Any]:
         if payload is not None and (time.monotonic() - at) < _CACHE_TTL_SECONDS:
             return payload
 
+        fresh = await asyncio.to_thread(_build_payload_sync)
+        return _settle(fresh)
+
+
+# How often the server rebuilds the snapshot by itself: sooner than the
+# kept one goes stale, so it never does while the server is up.
+REFRESH_EVERY_SECONDS = 240.0
+
+
+async def refresh() -> Dict[str, Any]:
+    """Build a new snapshot now, whatever the age of the kept one, and
+    keep it. The server does this by itself every few minutes
+    (server._keep_weather_warm): a snapshot that had gone stale was
+    rebuilt by whoever asked next, who waited on the weather services
+    (under a second most days, many seconds on a bad one, and a TV that
+    gave up waiting asked them itself): "slow the first time, then
+    fine", on every kind of device (2026-12-13)."""
+    async with _recompute_lock:
         fresh = await asyncio.to_thread(_build_payload_sync)
         return _settle(fresh)
 

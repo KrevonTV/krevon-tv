@@ -83,6 +83,13 @@ SEEN_TTL_S = 600
 # and polling — a caller can't claim another TV's commands by naming its
 # hostname.
 _HOST_DEVICE: Dict[str, Tuple[str, float]] = {}
+# address -> {host polled for: last poll}. The Mac player and the Apple
+# TV poll under their own name (Settings > This Player) while their other
+# requests carry the computer's name, so the TVs page, which knows a TV
+# by those, finds here the name its commands must go to (2026-12-09:
+# commands from the page sent to "living-room.local" were never claimed by a
+# TV polling as "Living Room").
+_POLL_IPS: Dict[str, Dict[str, float]] = {}
 #: A regen of several stations is one burst of generate_range calls —
 #: wait this long after the LAST one, then sync every player once.
 FLEET_SYNC_DEBOUNCE_S = 20.0
@@ -303,6 +310,37 @@ def complete(
         rec["result"] = result
         rec["error"] = error
         return dict(rec)
+
+
+def note_poll_address(ip: Optional[str], host: str) -> None:
+    """Remember that `host` polled from address `ip` (cmd_poll)."""
+    if not ip or not host:
+        return
+    now = time.time()
+    with _LOCK:
+        hosts = _POLL_IPS.setdefault(ip, {})
+        hosts[host] = now
+        for h in [h for h, t in hosts.items() if now - t > SEEN_TTL_S]:
+            hosts.pop(h, None)
+        if len(_POLL_IPS) > 100:
+            oldest = sorted(_POLL_IPS, key=lambda a: max(_POLL_IPS[a].values(), default=0))
+            for a in oldest[: len(_POLL_IPS) - 100]:
+                _POLL_IPS.pop(a, None)
+
+
+def command_host(ip: Optional[str], hostname: Optional[str]) -> Optional[str]:
+    """The name to send a TV's commands to, for a TV the server knows by
+    address and (maybe) a header name: that name when the TV polls under
+    it; else the one name polling from that address lately. None when it
+    can't be told (nothing polls from there, or several TVs do)."""
+    now = time.time()
+    with _LOCK:
+        hosts = {h for h, t in (_POLL_IPS.get(ip or "") or {}).items() if now - t <= SEEN_TTL_S}
+        if hostname and (hostname in hosts or now - _SEEN.get(hostname, 0) <= SEEN_TTL_S):
+            return hostname
+    if len(hosts) == 1:
+        return next(iter(hosts))
+    return None
 
 
 def history_for_host(host: str, limit: int = 5) -> List[Dict[str, Any]]:

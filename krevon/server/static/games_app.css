@@ -1,0 +1,187 @@
+/* Games on Watch, in a browser (games_app.js). The same frame as Movies
+   and TV Shows there: something across the top, rows of one line each
+   with "See all" for the rest. Box art is shown whole in its own shape
+   (3:4); the old page cut it down to a wide strip. Nothing scrolls
+   sideways. */
+.gmx { --gmx-cover: 150px; --gmx-wide: 250px; }
+.gmx h1 { font-size: 1.9em; margin: 0.2em 0 0.4em; }
+.gmx-top { display: flex; align-items: center; gap: 1em; margin-bottom: 1.1em; flex-wrap: wrap; }
+.gmx-top .back { color: var(--p-text-muted); text-decoration: none; font-weight: 600; }
+.gmx-top .back:hover { color: var(--p-accent); }
+.gmx-top .back[hidden] { display: none; }
+.gmx-credits {
+    display: inline-flex; align-items: baseline; gap: 0.45em;
+    background: var(--p-surface); border: 1px solid var(--p-border-strong);
+    border-radius: var(--p-radius-pill); padding: 0.35em 0.95em;
+    color: var(--p-text-muted); font-size: 0.9em;
+}
+.gmx-credits b { color: var(--p-text); font-size: 1.1em; }
+.gmx-credits[hidden] { display: none; }
+.gmx-search { margin-left: auto; flex: 0 1 20em; }
+.gmx-search input {
+    width: 100%; box-sizing: border-box;
+    background: var(--p-surface); color: var(--p-text);
+    border: 1px solid var(--p-border-strong); border-radius: var(--p-radius-pill);
+    padding: 0.5em 1em; font: inherit;
+}
+.gmx-search input:focus { outline: 2px solid var(--p-accent-ring); border-color: var(--p-accent); }
+
+/* ---- today's game, a game's own page, a system's banner ---- */
+.gmx-hero {
+    position: relative; overflow: hidden; border-radius: var(--p-radius-xl);
+    min-height: 320px; display: flex; align-items: flex-end;
+    background: var(--p-surface); border: 1px solid var(--p-border);
+    margin-bottom: 0.4em;
+}
+.gmx-hero .bd { position: absolute; inset: 0; }
+.gmx-hero .bd img { width: 100%; height: 100%; object-fit: cover; display: block; }
+/* A game has no wide picture: its cover, soft, behind everything. */
+.gmx-hero .bd.soft img { filter: blur(34px) saturate(1.2) brightness(0.55); transform: scale(1.25); }
+.gmx-hero .scrim {
+    position: absolute; inset: 0;
+    background:
+        linear-gradient(90deg, rgba(12,17,28,0.92) 0%, rgba(12,17,28,0.55) 55%, rgba(12,17,28,0.2) 100%),
+        linear-gradient(0deg, rgba(12,17,28,0.85) 0%, rgba(12,17,28,0) 50%);
+}
+.gmx-hero .in { position: relative; padding: 1.6em 1.8em; display: flex; gap: 1.6em; align-items: flex-end; width: 100%; box-sizing: border-box; }
+.gmx-hero .box {
+    flex: none; width: 170px; aspect-ratio: 3 / 4; border-radius: 8px; overflow: hidden;
+    background: var(--p-surface-2); box-shadow: 0 10px 30px rgba(0,0,0,0.5);
+}
+.gmx-hero .box img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.gmx-hero .words { min-width: 0; max-width: 42em; }
+.gmx-hero .kick {
+    color: var(--p-accent); font-size: 0.75em; font-weight: 800;
+    letter-spacing: 0.14em; text-transform: uppercase; margin-bottom: 0.6em;
+}
+.gmx-hero .title { font-size: 2.2em; font-weight: 800; line-height: 1.05; margin-bottom: 0.25em; }
+.gmx-hero .meta { color: #c4cbd8; margin-bottom: 0.9em; }
+.gmx-hero .about {
+    color: #dfe4ee; line-height: 1.5; margin: 0 0 1.1em;
+    display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden;
+}
+.gmx-hero.page { min-height: 380px; }
+.gmx-hero.page .box { width: 210px; }
+.gmx-hero.page .about { -webkit-line-clamp: 9; }
+.gmx-hero.banner { min-height: 0; aspect-ratio: 16 / 5; max-height: 300px; }
+.gmx-hero.banner .in { align-items: flex-end; }
+.gmx-said { min-height: 1.4em; margin-top: 0.8em; color: #c4cbd8; font-size: 0.92em; }
+.gmx-said.bad { color: var(--p-danger, #f08a8a); }
+.gmx-btns { display: flex; flex-wrap: wrap; gap: 0.6em; align-items: center; }
+.gmx-btn {
+    display: inline-flex; align-items: center; gap: 0.4em;
+    background: var(--p-surface-2); color: var(--p-text);
+    border: 1px solid var(--p-border-strong); border-radius: var(--p-radius-pill);
+    padding: 0.5em 1.2em; font: inherit; font-weight: 600; cursor: pointer; text-decoration: none;
+}
+.gmx-btn:hover { border-color: var(--p-accent); background: var(--p-surface-3); color: var(--p-text); text-decoration: none; }
+.gmx-btn.play { background: var(--p-accent); border-color: var(--p-accent); color: var(--p-accent-fg); font-weight: 700; }
+.gmx-btn.play:hover { background: var(--p-accent-hover); border-color: var(--p-accent-hover); color: var(--p-accent-fg); }
+.gmx-btn:disabled { opacity: 0.55; cursor: default; }
+.gmx-on {
+    display: inline-flex; align-items: center; gap: 0.5em;
+    background: rgba(12,17,28,0.6); border: 1px solid var(--p-accent);
+    border-radius: var(--p-radius-pill); padding: 0.5em 1.1em; font-weight: 700;
+}
+.gmx-on .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--p-success, #4ade80); flex: none; }
+
+/* ---- rows: one line of cards, "See all" for the rest ---- */
+.gmx-row { margin: 1.7em 0 0; }
+.gmx-row-h { display: flex; align-items: baseline; justify-content: space-between; gap: 1em; margin-bottom: 0.7em; }
+.gmx-row-h h2 { margin: 0; font-size: 1.2em; }
+.gmx-row-h a { color: var(--p-text-muted); font-size: 0.9em; text-decoration: none; font-weight: 600; white-space: nowrap; }
+.gmx-row-h a:hover { color: var(--p-accent); }
+.gmx-row-h a[hidden] { display: none; }
+.gmx-track {
+    display: grid; gap: 0 1em; overflow: hidden; padding: 4px 2px 0;
+    grid-template-columns: repeat(auto-fill, minmax(var(--gmx-cover), 1fr));
+    grid-template-rows: auto; grid-auto-rows: 0;
+}
+.gmx-track.wide { grid-template-columns: repeat(auto-fill, minmax(var(--gmx-wide), 1fr)); }
+.gmx-grid {
+    display: grid; gap: 1.3em 1em;
+    grid-template-columns: repeat(auto-fill, minmax(var(--gmx-cover), 1fr));
+}
+.gmx-grid.wide { grid-template-columns: repeat(auto-fill, minmax(var(--gmx-wide), 1fr)); }
+
+/* ---- a game's box ---- */
+.gmx-game { position: relative; display: block; color: var(--p-text); text-decoration: none; min-width: 0; }
+.gmx-game:hover { text-decoration: none; color: var(--p-text); }
+.gmx-art {
+    position: relative; aspect-ratio: 3 / 4; overflow: hidden; border-radius: 8px;
+    background: var(--p-surface-2); display: flex; align-items: center; justify-content: center;
+    transition: transform 0.12s ease;
+}
+.gmx-game:hover .gmx-art { transform: translateY(-3px); }
+.gmx-art img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; display: block; }
+.gmx-art .word { color: #5d6678; font-weight: 700; text-align: center; padding: 0.6em; font-size: 0.95em; }
+.gmx-tag {
+    position: absolute; top: 8px; left: 8px; z-index: 1;
+    background: var(--p-accent); color: var(--p-accent-fg);
+    border-radius: var(--p-radius-pill); padding: 2px 9px;
+    font-size: 11px; font-weight: 800; letter-spacing: 0.05em;
+}
+.gmx-cap { padding: 0.5em 0.15em 0; }
+.gmx-title {
+    font-weight: 700; font-size: 0.92em; margin: 0 0 0.1em;
+    display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
+}
+.gmx-game:hover .gmx-title { color: var(--p-accent-hover); }
+.gmx-sub { color: var(--p-text-muted); font-size: 0.8em; }
+
+/* ---- a system: its banner, or its name ---- */
+.gmx-system { display: block; color: var(--p-text); text-decoration: none; min-width: 0; }
+.gmx-system:hover { text-decoration: none; color: var(--p-text); }
+.gmx-system .plate {
+    position: relative; aspect-ratio: 16 / 7; overflow: hidden; border-radius: 10px;
+    background: linear-gradient(135deg, var(--p-surface-3), var(--p-surface));
+    border: 1px solid var(--p-border); display: flex; align-items: center; justify-content: center;
+    transition: transform 0.12s ease, border-color 0.12s ease;
+}
+.gmx-system:hover .plate { transform: translateY(-3px); border-color: var(--p-accent); }
+.gmx-system .plate img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; display: block; }
+.gmx-system .plate .name { font-size: 1.7em; font-weight: 800; letter-spacing: 0.02em; text-align: center; padding: 0 0.5em; }
+.gmx-system .label { font-weight: 700; margin-top: 0.5em; }
+.gmx-system:hover .label { color: var(--p-accent-hover); }
+.gmx-system .counts { color: var(--p-text-muted); font-size: 0.82em; margin-top: 0.5em; }
+.gmx-system .label + .counts { margin-top: 0; }
+
+/* ---- a system's page ---- */
+.gmx-sys-h { display: flex; align-items: baseline; gap: 0.9em; flex-wrap: wrap; margin: 0.6em 0 0.2em; }
+.gmx-sys-h h1 { margin: 0; }
+.gmx-sys-h .n { color: var(--p-text-muted); }
+.gmx-letters { display: flex; flex-wrap: wrap; gap: 0.3em; margin: 0.9em 0 1.2em; }
+.gmx-letters button {
+    min-width: 2.2em; padding: 0.3em 0.55em; font: inherit; font-weight: 700; font-size: 0.9em; cursor: pointer;
+    background: var(--p-surface); color: var(--p-text);
+    border: 1px solid var(--p-border-strong); border-radius: var(--p-radius-pill);
+}
+.gmx-letters button:hover:not(:disabled) { border-color: var(--p-accent); }
+.gmx-letters button.on { background: var(--p-accent); border-color: var(--p-accent); color: var(--p-accent-fg); }
+.gmx-letters button:disabled { opacity: 0.3; cursor: default; }
+.gmx-more { display: flex; justify-content: center; margin: 1.6em 0 0; }
+.gmx-note { padding: 2em 0; color: var(--p-text-muted); }
+.gmx-sub-h { margin: 2em 0 0.9em; font-size: 1.2em; }
+.gmx-credit-line {
+    margin-top: 2.5em; padding-top: 1em; border-top: 1px solid var(--p-border);
+    text-align: center; color: var(--p-text-muted); font-size: 0.82em;
+}
+.gmx-credit-line a { color: var(--p-text-muted); text-decoration: underline; }
+
+.gmx-toast {
+    position: fixed; left: 50%; bottom: 28px; transform: translateX(-50%);
+    background: var(--p-popover, #1b2333); color: var(--p-text);
+    border: 1px solid var(--p-border-strong); border-radius: var(--p-radius-pill);
+    padding: 0.55em 1.3em; font-weight: 600; z-index: 9000;
+    box-shadow: 0 8px 24px rgba(0,0,0,0.45); max-width: calc(100vw - 32px);
+}
+
+@media (max-width: 700px) {
+    .gmx { --gmx-cover: 104px; --gmx-wide: 200px; }
+    .gmx-hero { min-height: 0; }
+    .gmx-hero .in { padding: 1.1em; gap: 1em; flex-wrap: wrap; }
+    .gmx-hero .box, .gmx-hero.page .box { width: 110px; }
+    .gmx-hero .title { font-size: 1.5em; }
+    .gmx-hero.banner { aspect-ratio: 16 / 7; }
+    .gmx-search { flex: 1 1 100%; margin-left: 0; }
+}

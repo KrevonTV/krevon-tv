@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import datetime
 import logging
+import os
 import sqlite3
 from typing import Optional
 
@@ -65,11 +66,24 @@ _DISMISS_DDL = (
     "  PRIMARY KEY (user_id, show_key))")
 
 
+# The spot a dismissal cleared (2026-12-08): a player left paused on the
+# episode (or a phone sending a spot it kept offline) went on reporting
+# that same spot, and the first report after the dismissal made a new
+# progress row, newer than the dismissal, so the show came straight back
+# on every TV and the web. A report of the cleared spot is not watching.
+_CLEARED_DDL = (
+    "CREATE TABLE IF NOT EXISTS continue_cleared ("
+    "  user_id TEXT NOT NULL, entry_uuid TEXT NOT NULL,"
+    "  position_seconds REAL NOT NULL, cleared_at TIMESTAMP NOT NULL,"
+    "  PRIMARY KEY (user_id, entry_uuid))")
+
+
 def ensure_table(conn) -> None:
-    """Create continue_dismissed when missing: at start
-    (krevon/db_schema.py, release review 2026-11-28) and before a show
-    is dismissed. Reading never creates it."""
+    """Create continue_dismissed and continue_cleared when missing: at
+    start (krevon/db_schema.py, release review 2026-11-28) and before a
+    show is dismissed. Reading never creates them."""
     conn.execute(_DISMISS_DDL)
+    conn.execute(_CLEARED_DDL)
 
 
 def _show_key(derived_tag: Optional[str], entry_uuid: str) -> str:
@@ -170,9 +184,20 @@ def _media_headers() -> dict:
         if not sec:
             from krevon.media_secret_refresh import _load_cached
             sec = (_load_cached()[1] or "").strip()
-        return {"X-Krevon-Media-Auth": sec} if sec else {}
+        headers = {"X-Krevon-Media-Auth": sec} if sec else {}
     except Exception:  # noqa: BLE001
-        return {}
+        headers = {}
+    # The person this TV's TV Shows and Movies are set to (profiles,
+    # 2026-12-10): resume, watched and Continue Watching are theirs.
+    # Not chosen yet: none, the household as before.
+    try:
+        from krevon import player_settings_store, profiles
+        person = player_settings_store.get_profile_id()
+        if person:
+            headers[profiles.PROFILE_HEADER] = person
+    except Exception:  # noqa: BLE001
+        pass
+    return headers
 
 
 def _master_get(path: str) -> Optional[dict]:
@@ -298,6 +323,22 @@ def record_progress(db_path: str, user_id: str, entry_uuid: str,
                 and (old[1] is not None) == (completed_at is not None):
             cur.close()
             return old[1]
+        if old is None:
+            # The spot taken off Continue Watching, reported again by a
+            # player still sitting on it: not watching, nothing written.
+            try:
+                cleared = cur.execute(
+                    "SELECT position_seconds FROM continue_cleared "
+                    "WHERE user_id = ? AND entry_uuid = ?",
+                    (user_id, entry_uuid)).fetchone()
+            except sqlite3.OperationalError:
+                cleared = None
+            if cleared is not None:
+                if abs(float(cleared[0] or 0) - position_seconds) < _STILL_SECONDS:
+                    cur.close()
+                    return None
+                cur.execute("DELETE FROM continue_cleared WHERE user_id = ? AND entry_uuid = ?",
+                            (user_id, entry_uuid))
         cur.execute(
             """
             INSERT INTO watch_progress
@@ -389,7 +430,12 @@ def get_continue_watching(request: Request, limit: int = 20):
                            ORDER BY wp.updated_at DESC) AS rn
                   FROM watch_progress wp
                   LEFT JOIN library_entries le ON le.uuid = wp.entry_uuid
-                 WHERE wp.user_id = ?)
+                 WHERE wp.user_id = ?
+                   -- Shows only, before the ranking: a movie in a
+                   -- subfolder has a derived_tag too, showed here, and
+                   -- could push out a show sharing that tag (review
+                   -- 2026-12-09).
+                   AND le.category = 'shows')
              WHERE rn = 1
              ORDER BY updated_at DESC
             """,
@@ -415,8 +461,12 @@ def get_continue_watching(request: Request, limit: int = 20):
             if len(out) >= limit:
                 break
             derived_tag = r["derived_tag"]
-            # Non-show entries (movies, unmatched uuids) key by uuid so
-            # they can't collide; shows dedupe by tag.
+            # Episodes only: this is TV Shows' rail (the web's TV Shows,
+            # the TVs' and phones' TV Shows). A movie's spot is resumed
+            # from Movies; here it showed as "Untitled", linking nowhere
+            # (2026-12-08: a movie played from a phone's downloads).
+            if not derived_tag:
+                continue
             show_key = _show_key(derived_tag, r["entry_uuid"])
             if show_key in seen_shows:
                 continue
@@ -494,6 +544,81 @@ def get_continue_watching(request: Request, limit: int = 20):
 
     return {"items": out, "generated_at":
             datetime.datetime.now().isoformat(timespec="seconds")}
+
+
+# A saved spot this short is no spot: the movie was opened, not started
+# (the players' rule: they offer Resume past ten seconds).
+MOVIE_STARTED_SECONDS = 10.0
+
+
+def rented_only() -> Optional[set]:
+    """While channel 3 is the rental channel (PPV on), a movie is resumed
+    only while it is rented: the file names rented this week. None with
+    PPV off (every movie resumes), and when the ledger can't be read (a
+    spot is then shown, not hidden)."""
+    try:
+        from krevon.ppv_credit_io import PPVCreditIO
+        io = PPVCreditIO()
+        if io.week_status().get("enabled", True) is False:
+            return None
+        return set(io.rented_filenames_this_week())
+    except Exception as e:  # noqa: BLE001
+        _log.debug("rentals unreadable, movie spots shown: %s", e)
+        return None
+
+
+@router.get("/movies")
+def get_movies_in_progress(request: Request, limit: int = 12):
+    """The movies this person is partway through, the latest first: the
+    Continue watching row of movies (2026-12-12; /continue is TV Shows'
+    and leaves movies out). [{entry_uuid, position_seconds,
+    duration_seconds, updated_at, title}]. Not in it: a finished movie;
+    one only opened (ten seconds or less: one opened for six seconds and
+    backed out of was offered as "Resume"); one taken off Continue
+    watching, until it is watched again; and, while PPV is on, any movie
+    that is not rented now."""
+    user_id = _require_user(request)
+    limit = max(1, min(int(limit or 12), 100))
+    if _is_player():
+        data = _master_get(f"/watch-progress/movies?limit={limit}")
+        if data is not None:
+            return data
+    rented = rented_only()
+    with db_util.connect_db(_db_path()) as conn:
+        conn.row_factory = sqlite3.Row
+        rows = conn.execute(
+            """
+            SELECT wp.entry_uuid, wp.position_seconds, wp.duration_seconds, wp.updated_at,
+                   le.title, le.duration AS entry_duration, le.realpath, le.derived_tag
+              FROM watch_progress wp
+              JOIN library_entries le ON le.uuid = wp.entry_uuid
+             WHERE wp.user_id = ? AND wp.completed_at IS NULL
+               AND le.category = 'movies' AND COALESCE(wp.position_seconds, 0) > ?
+             ORDER BY wp.updated_at DESC
+            """, (user_id, MOVIE_STARTED_SECONDS)).fetchall()
+        try:
+            dismissed = {k: _ts(v) for k, v in conn.execute(
+                "SELECT show_key, dismissed_at FROM continue_dismissed WHERE user_id = ?", (user_id,))}
+        except sqlite3.OperationalError as e:
+            if "no such table" not in str(e):
+                raise
+            dismissed = {}
+    items = []
+    for r in rows:
+        if len(items) >= limit:
+            break
+        if rented is not None and os.path.basename(r["realpath"] or "") not in rented:
+            continue
+        gone = dismissed.get(_show_key(r["derived_tag"], r["entry_uuid"]))
+        seen = _ts(r["updated_at"])
+        if gone is not None and (seen is None or seen <= gone):
+            continue
+        dur = r["duration_seconds"] if r["duration_seconds"] is not None else r["entry_duration"]
+        items.append({"entry_uuid": r["entry_uuid"],
+                      "position_seconds": float(r["position_seconds"] or 0),
+                      "duration_seconds": float(dur) if dur is not None else None,
+                      "updated_at": r["updated_at"], "title": r["title"]})
+    return {"items": items}
 
 
 @router.get("/by-show")
@@ -583,6 +708,57 @@ def get_progress_by_show(request: Request):
     return {"shows": shows}
 
 
+@router.get("/show/{derived_tag}")
+def get_show_progress(derived_tag: str, request: Request):
+    """Where this person is in a show (TV Shows, 2026-12-10): `next`, what
+    its page's one button plays (kind "resume" mid-episode, "next" after
+    one finished, "start" never watched; none when they've seen the last
+    one), and `episodes`: entry uuid -> {done, position, duration} for the
+    ticks and bars on its episodes. In the show's broadcast order, as
+    Continue Watching's next episode is. Registered before /{entry_uuid}."""
+    user_id = _require_user(request)
+    if _is_player():
+        from urllib.parse import quote
+        data = _master_get(f"/watch-progress/show/{quote(derived_tag, safe='')}")
+        if data is not None:
+            return data
+    from krevon.episode_order import broadcast_order
+    with db_util.connect_db(_db_path()) as conn:
+        conn.row_factory = sqlite3.Row
+        eps = [dict(r) for r in conn.execute(
+            """SELECT uuid, season_number, episode_number, episode_title, duration, episode_still_path,
+                      episode_air_date, realpath, tmdb_show_id
+                 FROM library_entries
+                WHERE category = 'shows' AND derived_tag = ?
+                  AND season_number IS NOT NULL AND episode_number IS NOT NULL""", (derived_tag,))]
+        order = broadcast_order(eps)
+        got = {r["entry_uuid"]: dict(r) for r in conn.execute(
+            """SELECT wp.entry_uuid, wp.position_seconds, wp.duration_seconds, wp.completed_at, wp.updated_at
+                 FROM watch_progress wp JOIN library_entries le ON le.uuid = wp.entry_uuid
+                WHERE wp.user_id = ? AND le.derived_tag = ? AND le.category = 'shows'""",
+            (user_id, derived_tag))}
+    episodes = {u: {"done": bool(p["completed_at"]), "position": p["position_seconds"] or 0,
+                    "duration": p["duration_seconds"]} for u, p in got.items()}
+
+    def card(ep, kind, position=0.0):
+        return {"kind": kind, "entry_uuid": ep["uuid"], "season_number": ep["season_number"],
+                "episode_number": ep["episode_number"], "episode_title": ep["episode_title"],
+                "position_seconds": position, "duration_seconds": ep["duration"]}
+
+    nxt = None
+    if order:
+        last = max(got.values(), key=lambda p: str(p["updated_at"] or ""), default=None)
+        at = next((i for i, e in enumerate(order) if last and e["uuid"] == last["entry_uuid"]), None)
+        if last is None or at is None:
+            nxt = card(order[0], "start")
+        elif not last["completed_at"] and (last["position_seconds"] or 0) > 0:
+            nxt = card(order[at], "resume", last["position_seconds"] or 0)
+        elif at + 1 < len(order):
+            nxt = card(order[at + 1], "next")
+    return {"next": nxt, "episodes": episodes, "watched": sum(1 for e in episodes.values() if e["done"]),
+            "total": len(order)}
+
+
 @router.get("/{entry_uuid}")
 def get_progress(entry_uuid: str, request: Request):
     """Return the saved position for this user+entry, or zero. The
@@ -603,7 +779,18 @@ def get_progress(entry_uuid: str, request: Request):
             (user_id, entry_uuid),
         )
         row = cur.fetchone()
+        movie = None
+        if row is not None and row[2] is None and float(row[0] or 0) > 0:
+            movie = cur.execute("SELECT realpath FROM library_entries WHERE uuid = ? AND category = 'movies'",
+                                (entry_uuid,)).fetchone()
         cur.close()
+    if movie is not None:
+        # While PPV is on, a movie that is not rented now starts from its
+        # beginning: its spot is kept (it is the person's history), not
+        # offered (2026-12-12: "Resume" on a movie that was not rented).
+        rented = rented_only()
+        if rented is not None and os.path.basename(movie[0] or "") not in rented:
+            row = None
     if row is None:
         return {
             "entry_uuid": entry_uuid,
@@ -656,11 +843,20 @@ def remove_from_continue(db_path: str, user_id: str, entry_uuid: str) -> dict:
         row = cur.execute("SELECT derived_tag FROM library_entries "
                           " WHERE uuid = ?", (entry_uuid,)).fetchone()
         key = _show_key(row[0] if row else None, entry_uuid)
+        now = datetime.datetime.now().isoformat(timespec="seconds")
+        spot = cur.execute("SELECT position_seconds FROM watch_progress WHERE user_id = ? "
+                           "AND entry_uuid = ? AND completed_at IS NULL",
+                           (user_id, entry_uuid)).fetchone()
+        if spot is not None:
+            cur.execute(
+                "INSERT INTO continue_cleared (user_id, entry_uuid, position_seconds, cleared_at) "
+                "VALUES (?, ?, ?, ?) ON CONFLICT(user_id, entry_uuid) DO UPDATE SET "
+                "position_seconds = excluded.position_seconds, cleared_at = excluded.cleared_at",
+                (user_id, entry_uuid, float(spot[0] or 0), now))
         cur.execute("DELETE FROM watch_progress WHERE user_id = ? AND "
                     "entry_uuid = ? AND completed_at IS NULL",
                     (user_id, entry_uuid))
         cleared = cur.rowcount
-        now = datetime.datetime.now().isoformat(timespec="seconds")
         cur.execute(
             "INSERT INTO continue_dismissed (user_id, show_key, dismissed_at) "
             "VALUES (?, ?, ?) ON CONFLICT(user_id, show_key) DO UPDATE SET "

@@ -469,6 +469,25 @@ If the TV is not listed there:
 3. Read the player log for errors that mention the master. A `401` means the
    pairing is no longer accepted. The TV will ask to pair again.
 
+### Every TV lost the server after a router change
+
+**Cause.** The server got a new address on your network, and the TVs still
+use the old one.
+
+**Fix.** Wait a few minutes: a TV that can't reach its server tries the
+server's other addresses, then looks for it on the home network, and moves
+to it once the server proves it is the one the TV paired with. The player
+log says `the server answers at … now`. If a TV stays lost:
+
+- Check **Address switching** is on under **Server → Features**,
+  **Apps & network** tab. Off, TVs stay where they were set up.
+- A TV learns the server's addresses while it can reach it. One that never
+  reached it with this release (updated after the move, or set up long ago
+  and never on since) doesn't know them: give it the new address once under
+  **Settings → This Player → Server** on the TV.
+- Give the server a fixed address on your router (a DHCP reservation), so it
+  keeps the one it has.
+
 ### The player log says "the server runs a newer Krevon"
 
 **Cause.** The master was updated and this TV was not. The TV keeps syncing
@@ -598,7 +617,7 @@ The channel shows the off-air video or stays dark.
 3. Check that **Auto-Extend** (tab **Auto-Extend**) is still on. It is on by
    default and extends schedules before they run out.
 4. For unprogrammed hours, set fallback content under **Server → Features**,
-   section **Scheduling**.
+   **Schedules** tab, **Fallback content**.
 
 See [first-channel.md](first-channel.md).
 
@@ -668,8 +687,8 @@ music videos is `other`.
 
 **Cause.** On a Docker server, the transcription packages are not in the
 image: a default build leaves them out, and the task idles. (The Mac and
-Windows server apps have them built in.) **Server → Features**, section
-**Local LLM**, says whether they are installed, and whether transcription is
+Windows server apps have them built in.) **Server → Features**, **Library** tab,
+**Transcripts and a local LLM**, says whether they are installed, and whether transcription is
 switched on.
 
 **Fix.** On Docker, set `KREVON_TRANSCRIPTS=gpu` (or `cpu`) in `.env` and
@@ -687,7 +706,7 @@ library, and on a CPU that is slow.
 
 **Fix.** One of:
 
-- Open **Server → Features**, section **Local LLM**, and switch transcripts
+- Open **Server → Features**, **Library** tab, **Transcripts and a local LLM**, and switch transcripts
   off.
 - On Docker, rebuild with `KREVON_TRANSCRIPTS=off`.
 - Give the container a working GPU. See
@@ -699,7 +718,7 @@ library, and on a CPU that is slow.
 `http://127.0.0.1:11434`), the model isn't pulled there, or transcripts are
 off. All three need transcripts.
 
-**Fix.** Under **Server → Features**, section **Local LLM**, click **Test**: it
+**Fix.** Under **Server → Features**, **Library** tab, **Transcripts and a local LLM**, click **Test**: it
 says whether Ollama answers and whether the model is there. See
 [optional-services.md](optional-services.md#local-llm).
 
@@ -802,7 +821,7 @@ Picodrive (Genesis / Mega Drive) is licensed for non-commercial use only.
 
 **Cause.** No location is set. That is the built-in default.
 
-**Fix.** **Server → Features**, section **Weather**.
+**Fix.** **Server → Features**, **Channels** tab, **Weather**.
 
 ## Remote controls and the TV box
 

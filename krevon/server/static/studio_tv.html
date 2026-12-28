@@ -941,16 +941,80 @@ async function openStationSheet() {
         meta: `CH ${STCONF.channel_number} · ${COMMERCIALS_TXT[STCONF.commercials] || COMMERCIALS_TXT.classic}`,
         acts: [{label: 'Rename the station…'},
                {label: 'Change channel number…'},
-               {label: 'Commercials…'},
-               {label: 'Claims & priorities…'},
-               {label: 'Cancel'}],
+               {label: 'Commercials…'}]
+            .concat(breaksApply() ? [{label: 'Breaks and the Coming Up card…'}] : [])
+            .concat([{label: 'Claims & priorities…'},
+                     {label: 'Cancel'}]),
         cb: (i, label) => {
             if (label.startsWith('Rename')) startStRename();
             else if (label.startsWith('Change channel')) startStChannel();
             else if (label.startsWith('Commercials'))
                 chooseStCommercials();
+            else if (label.startsWith('Breaks')) openBreaksSheet();
             else if (label.startsWith('Claims')) openClaimsSheet();
         }});
+}
+// Where the breaks go, the Coming Up card and the mid-show promo: for a
+// station with commercial breaks (without them there are no breaks to
+// place and the card is always on), on a server that answers with them.
+const BREAK_MODE_OPTS = [
+    {value: 'scheduled', label: 'Every planned break'},
+    {value: 'natural', label: 'Only at proven break points'},
+    {value: 'end', label: 'All at the end of the show'}];
+function breaksApply() {
+    return !!STCONF && typeof STCONF.break_mode === 'string'
+        && (STCONF.commercials || 'classic') === 'classic';
+}
+function breakModeLabel(v) {
+    return (BREAK_MODE_OPTS.find(o => o.value === v) || BREAK_MODE_OPTS[0]).label;
+}
+function openBreaksSheet() {
+    const mid = STCONF.break_mode !== 'end';
+    const acts = [{label: 'Where breaks go: ' + breakModeLabel(STCONF.break_mode) + '…', go: 'mode'},
+                  {label: 'Coming Up card: ' + (STCONF.coming_up_bumper ? 'on' : 'off'), go: 'card'}]
+        .concat(mid ? [{label: 'Mid-show promo: ' + (STCONF.mid_show_promo ? 'on' : 'off'), go: 'promo'}] : [])
+        .concat([{label: 'Done'}]);
+    openSheet({title: 'Breaks on ' + ST,
+        meta: 'The Coming Up card ends each show with what is on now, next and later. The mid-show promo shows it before a show\'s last break too. Airs as schedules rebuild.',
+        acts,
+        cb: i => {
+            const go = (acts[i] || {}).go;
+            if (go === 'mode') chooseStBreakMode();
+            else if (go === 'card') saveBreaks({coming_up_bumper: !STCONF.coming_up_bumper},
+                'Coming Up card ' + (STCONF.coming_up_bumper ? 'off' : 'on'));
+            else if (go === 'promo') saveBreaks({mid_show_promo: !STCONF.mid_show_promo},
+                'Mid-show promo ' + (STCONF.mid_show_promo ? 'off' : 'on'));
+        }});
+}
+function chooseStBreakMode() {
+    const cur = STCONF.break_mode;
+    openSheet({title: 'Where breaks go on ' + ST,
+        meta: 'Proven break points: places the server is sure a show pauses. A show with none plays through and its commercials follow it. At the end: no breaks inside a show. Airs as schedules rebuild.',
+        acts: BREAK_MODE_OPTS.map(o => ({label: (o.value === cur ? '✓ ' : '') + o.label}))
+            .concat([{label: 'Cancel'}]),
+        cb: i => {
+            const o = BREAK_MODE_OPTS[i];
+            if (!o || o.value === cur) { openBreaksSheet(); return; }
+            saveBreaks({break_mode: o.value}, 'Breaks: ' + o.label.toLowerCase());
+        }});
+}
+// Saves one of them and comes back to the sheet with what the server
+// kept (the promo and the card move each other).
+async function saveBreaks(set, okMsg) {
+    try {
+        const r = await api('/studio/station-conf', {method: 'POST',
+            body: JSON.stringify({station: ST, set})});
+        const b = await r.json().catch(() => ({}));
+        if (!r.ok) {
+            const det = typeof b.detail === 'string' ? b.detail : JSON.stringify(b.detail);
+            errSheet('Couldn\'t save that', det); return;
+        }
+        for (const k of ['break_mode', 'coming_up_bumper', 'mid_show_promo']) {
+            if (k in b) STCONF[k] = b[k];
+        }
+        toast(okMsg);
+        openBreaksSheet();
+    } catch (e) {}
 }
 async function saveStationConf(set, okMsg, newName) {
     try {
@@ -969,8 +1033,8 @@ async function saveStationConf(set, okMsg, newName) {
 }
 function startStRename() {
     startWiz({flow: 'st-rename', steps: [
-        {type: 'text', key: 'name', title: `Rename ${ST}`,
-         sub: 'Everything follows the new name — rules, schedule, history'}]});
+        {type: 'text', key: 'name', title: `Rename ${ST}`, max: 16,
+         sub: 'Up to 16 characters · everything follows the new name — rules, schedule, history'}]});
     WIZ.data.name = ST;
 }
 async function startStChannel() {
@@ -1478,8 +1542,8 @@ async function startNewStationFlow() {
         if (!r.ok) { errSheet('Couldn\'t start', NSINFO.detail); return; }
     } catch (e) { return; }
     startWiz({flow: 'new-station', ret: 'home', steps: [
-        {type: 'text', key: 'name', title: 'Name the station',
-         sub: 'Arrows + OK type · Shift for capitals'},
+        {type: 'text', key: 'name', title: 'Name the station', max: 16,
+         sub: 'Up to 16 characters · arrows + OK type · Shift for capitals'},
         {type: 'number', key: 'channel', title: 'Channel number',
          sub: 'Left/Right nudge · Up/Down jump 10 — taken channels are skipped'},
         {type: 'opts', key: 'commercials', title: 'Commercials?', opts: [
@@ -1819,7 +1883,7 @@ function syncKb() {
         SKB.mount(field, row);
     } else if (st.type === 'text') {
         SKB = window.KrevonKeyboard.create({
-            field, row, kind: 'name', prompt: st.title || '', text: WIZ.data[st.key] || '',
+            field, row, kind: 'name', prompt: st.title || '', text: WIZ.data[st.key] || '', max: st.max,
             onText: t => { WIZ.data[st.key] = t.slice(0, 40); },
             onDone: t => {
                 const v = t.trim();

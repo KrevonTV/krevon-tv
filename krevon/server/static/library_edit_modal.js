@@ -157,6 +157,32 @@
         }).join('');
     }
 
+    // A movie's sound and subtitle language (2026-12-15): what a show's
+    // page sets for all its episodes (tv_show_detail.html, the same
+    // choices), here for one movie. Played by the TVs and by a rented
+    // movie's browser stream. Shown only when the row carries the two
+    // columns: a row without them must not save them away as empty.
+    const LANG_CHOICES = [['eng', 'English'], ['jpn', 'Japanese'], ['spa', 'Spanish'], ['fra', 'French']];
+    let langKnown = false;
+    function langOptions(first, current) {
+        const cur = (current || '').toLowerCase();
+        const known = LANG_CHOICES.some(([v]) => v === cur);
+        // A language set some other way stays, shown by its code.
+        const extra = (cur && !known) ? [[cur, cur.toUpperCase()]] : [];
+        return [['', first]].concat(LANG_CHOICES, extra).map(([v, label]) =>
+            `<option value="${escHtml(v)}"${cur === v ? ' selected' : ''}>${escHtml(label)}</option>`).join('');
+    }
+    function renderLanguages(row, movie) {
+        const has = k => Object.prototype.hasOwnProperty.call(row || {}, k);
+        langKnown = !!movie && has('preferred_audio_lang') && has('preferred_subtitle_lang');
+        document.getElementById('f-lang-field').style.display = langKnown ? '' : 'none';
+        if (!langKnown) return;
+        document.getElementById('f-audio-lang').innerHTML =
+            langOptions('Default (the file’s own first track)', row.preferred_audio_lang);
+        document.getElementById('f-sub-lang').innerHTML =
+            langOptions('Off (no subtitles to start with)', row.preferred_subtitle_lang);
+    }
+
     // Collect the checked genre names → array (for the JSON column).
     function collectGenres() {
         return Array.from(document.querySelectorAll('#f-genres .f-genre-cb:checked'))
@@ -348,8 +374,21 @@
                         <label>Genres <span style="color:#8b949e; font-weight:normal;">(drive the PPV + Movies genre filter)</span></label>
                         <div id="f-genres" style="display:grid; grid-template-columns:repeat(auto-fill, minmax(170px, 1fr)); gap:0.5em 1em; padding:0.3em 0;"></div>
                     </div>
+                    <div class="field" id="f-lang-field" style="display:none;">
+                        <label>Languages <span style="color:#8b949e; font-weight:normal;">(for a movie with more than one sound track, or to start with subtitles on)</span></label>
+                        <div class="field-row">
+                            <div class="field">
+                                <label for="f-audio-lang" style="font-weight:normal;">Sound</label>
+                                <select id="f-audio-lang" class="p-input"></select>
+                            </div>
+                            <div class="field">
+                                <label for="f-sub-lang" style="font-weight:normal;">Subtitles</label>
+                                <select id="f-sub-lang" class="p-input"></select>
+                            </div>
+                        </div>
+                    </div>
                     <div class="field">
-                        <label for="f-backdrop">Backdrop URL <span style="color:#8b949e; font-weight:normal;">(landscape, 16:9 — used by the on-TV guide top panel)</span></label>
+                        <label for="f-backdrop">Backdrop URL <span style="color:#8b949e; font-weight:normal;">(landscape, 16:9 — used by the Guide top panel)</span></label>
                         <input type="text" id="f-backdrop" placeholder="https://image.tmdb.org/t/p/w500/…">
                         <img id="f-backdrop-preview" style="display:none; width:240px; aspect-ratio:16/9; object-fit:cover; margin-top:6px; border:1px solid #30363d; border-radius:3px;">
                     </div>
@@ -525,26 +564,57 @@
                         These break points drive commercial placement when this file airs in a schedule.
                         <strong>Intrinsic</strong> chapters are baked into the file at encode time;
                         <strong>derived</strong> are auto-detected by signal analysis;
-                        <strong>operator override</strong> means you replaced the intrinsic ones with detected break points.
+                        <strong>operator override</strong> means you replaced the intrinsic ones with detected break points;
+                        <strong>edited by hand</strong> means you moved, added or removed them yourself: breaks are then chosen only from the places you left.
                     </p>
                     <div id="chapter-status" style="font-size: 0.9em; margin-bottom: 0.5em;"></div>
                     <div id="chapter-points-list" style="font-family: monospace; font-size: 0.85em; max-height: 8em; overflow-y: auto; padding: 0.4em 0.6em; background: var(--p-bg-subtle); border: 1px solid var(--p-border); border-radius: 4px; margin-bottom: 0.5em;"></div>
                     <div>
                         <button type="button" id="btn-chapter-override" class="p-btn p-btn-default p-btn-sm" onclick="window.libmd.chapterOverride()">Override with Derived</button>
                         <button type="button" id="btn-chapter-reset" class="p-btn p-btn-outline p-btn-sm" onclick="window.libmd.chapterReset()" style="margin-left: 0.4em;">Reset to Intrinsic</button>
+                        <button type="button" id="btn-chapter-manual" class="p-btn p-btn-outline p-btn-sm" onclick="window.libmd.chapterEditStart()" style="margin-left: 0.4em;">Edit break points…</button>
                         <span id="chapter-busy" style="display:none; margin-left: 0.5em; font-size:0.85em; color:var(--p-text-muted);">Working…</span>
+                    </div>
+                    <div id="chapter-editor" style="display:none; margin-top: 0.8em; padding: 0.7em; border: 1px solid var(--p-border); border-radius: 6px;">
+                        <p style="font-size: 0.85em; color: var(--p-text-muted); margin: 0 0 0.6em 0;">
+                            Each marker is a place a commercial break may go. Drag one to move it, click the bar to add one, and remove any you don't want.
+                            When this airs, its breaks are chosen from the markers you leave (how many depends on its length): none is added, and none of yours is moved or turned down.
+                            With no markers it plays through and its commercials follow it. Takes effect as schedules rebuild.
+                        </p>
+                        <div id="chapter-timeline" style="position:relative; height:52px; margin: 0 10px; touch-action:none; user-select:none; -webkit-user-select:none; cursor: copy;">
+                            <div style="position:absolute; left:0; right:0; top:21px; height:10px; border-radius:5px; background: var(--p-bg-subtle); border:1px solid var(--p-border);"></div>
+                            <div id="chapter-timeline-marks"></div>
+                        </div>
+                        <div id="chapter-timeline-scale" style="display:flex; justify-content:space-between; font-size:0.75em; color:var(--p-text-muted); margin: 0 10px 0.5em;"></div>
+                        <div id="chapter-editor-sel" style="display:flex; flex-wrap:wrap; align-items:center; gap:0.3em; min-height:2.2em;"></div>
+                        <div id="chapter-editor-preview" style="display:none; margin-top: 0.7em;">
+                            <div style="display:flex; flex-wrap:wrap; gap: 0.6em; align-items:flex-start;">
+                                <figure style="margin:0; flex: 1 1 200px; max-width: 320px;">
+                                    <img id="chapter-still-before" alt="" style="width:100%; border-radius:4px; background:#000; display:block; aspect-ratio:16/9; object-fit:contain;">
+                                    <figcaption style="font-size:0.8em; color:var(--p-text-muted);">Last thing before the break</figcaption>
+                                </figure>
+                                <figure style="margin:0; flex: 1 1 200px; max-width: 320px;">
+                                    <img id="chapter-still-after" alt="" style="width:100%; border-radius:4px; background:#000; display:block; aspect-ratio:16/9; object-fit:contain;">
+                                    <figcaption style="font-size:0.8em; color:var(--p-text-muted);">First thing after it</figcaption>
+                                </figure>
+                            </div>
+                            <div id="chapter-clip-wrap" style="display:none; margin-top: 0.6em; max-width: 480px;">
+                                <video id="chapter-clip" controls playsinline style="width:100%; border-radius:4px; background:#000; display:block;"></video>
+                                <div id="chapter-clip-note" style="font-size:0.8em; color:var(--p-text-muted); margin-top:0.2em;"></div>
+                            </div>
+                        </div>
+                        <div style="margin-top: 0.7em;">
+                            <button type="button" id="btn-chapter-edit-save" class="p-btn p-btn-primary p-btn-sm" onclick="window.libmd.chapterEditSave()">Save</button>
+                            <button type="button" class="p-btn p-btn-outline p-btn-sm" onclick="window.libmd.chapterEditCancel()" style="margin-left: 0.4em;">Cancel</button>
+                            <button type="button" class="p-btn p-btn-outline p-btn-sm" onclick="window.libmd.chapterEditAdd()" style="margin-left: 0.4em;">Add a marker</button>
+                            <span id="chapter-editor-msg" style="margin-left: 0.6em; font-size: 0.85em;"></span>
+                        </div>
                     </div>
                 </div>
 
                 <div id="transcode-section" style="display:none; border-top: 1px solid var(--p-border); padding-top: 0.9em; margin-top: 0.6em;">
                     <h3 style="margin: 0 0 0.4em 0; font-size: 1em;">Convert</h3>
-                    <p style="font-size: 0.85em; color: var(--p-text-muted); margin: 0 0 0.5em 0;">
-                        Re-encode this file to a streaming-friendly container. Useful when streaming playback stutters
-                        (typically old DivX / Xvid AVIs over HTTP).
-                        With <strong>"Replace original"</strong> on, the new file inherits this entry's place
-                        in the library (same UUID, metadata, tag, chapter markers) and the source is moved to a
-                        timestamped quarantine folder.
-                    </p>
+                    <p style="font-size: 0.85em; color: var(--p-text-muted); margin: 0 0 0.5em 0;">Re-encode this file, for one that stutters while it plays.<button type="button" class="kh-q" data-help="convert" aria-label="About converting" title="About converting">?</button></p>
                     <div id="transcode-status" style="font-size: 0.9em; margin-bottom: 0.5em;"></div>
                     <div class="field-row" style="align-items:end; gap:0.6em;">
                         <div class="field" style="flex:0 0 130px;">
@@ -673,7 +743,7 @@
         } else {
             poster.style.display = 'none';
         }
-        // Movie landscape backdrop (16:9). Used by the on-TV guide top
+        // Movie landscape backdrop (16:9). Used by the Guide top
         // panel + anywhere else that wants a hero image instead of the
         // portrait poster.
         document.getElementById('f-backdrop').value = row.movie_backdrop_path || '';
@@ -719,6 +789,7 @@
         // Toggle category-specific sections. Game category hides BOTH
         // movie + tv sections — those fields aren't relevant to a ROM.
         document.getElementById('movie-section').style.display = (tv || game) ? 'none' : '';
+        renderLanguages(row, movie);
         document.getElementById('tv-section').style.display = tv ? '' : 'none';
         document.getElementById('game-section').style.display = game ? '' : 'none';
         document.getElementById('btn-refetch-movie').style.display = movie ? '' : 'none';
@@ -807,11 +878,17 @@
         const list = document.getElementById('chapter-points-list');
         const points = rec.points || [];
         const source = rec.source;
+        // Kept for the by-hand editor: what it starts from, and the
+        // file's length (an answer to a save has none: the last one stays).
+        if (rec.duration == null && lastChapterRec) rec.duration = lastChapterRec.duration;
+        lastChapterRec = rec;
+        chapterEditClose();
 
         const sourceLabels = {
             'intrinsic': 'Intrinsic (baked in)',
             'derived': 'Derived (auto-detected)',
             'manual_override': 'Operator override (detected, replacing intrinsic)',
+            'manual': 'Edited by hand',
         };
         const sourceLabel = source ? (sourceLabels[source] || source) : 'Not yet scanned';
         const lastUpdated = rec.last_updated ? ` · last updated ${escHtml(rec.last_updated)}` : '';
@@ -846,6 +923,312 @@
         const m = Math.floor(s / 60);
         const sec = s % 60;
         return `${m}m ${String(sec).padStart(2, '0')}s`;
+    }
+
+    // ------------------------------------------------------------------
+    // Break points edited by hand (2026-12-16): the file as a bar with a
+    // marker at each place a break may go. A marker is dragged to move
+    // it, a click on the bar adds one, the chosen one can be stepped by
+    // seconds, looked at (the picture either side), played (a few seconds
+    // with sound) or removed. Saved to POST /library/chapters/manual; the
+    // schedule builder then chooses its breaks from these and no others.
+    // ------------------------------------------------------------------
+    let lastChapterRec = null;
+    let chapterEdit = null;      // {duration, breaks: [seconds], sel, found: [seconds]}
+    let chapterClipUrl = null;
+    let chapterDrag = null;      // {i, moved}
+
+    // "1:02:03", "12:34", "754", "12:34.5" → seconds; NaN when unreadable.
+    function parseTs(text) {
+        const t = String(text || '').trim();
+        if (!/^\d+(:\d{1,2}){0,2}(\.\d+)?$/.test(t)) return NaN;
+        return t.split(':').reduce((acc, part) => acc * 60 + Number(part), 0);
+    }
+    // Seconds as typed back: whole seconds, or one decimal when it has one.
+    function editTs(seconds) {
+        const whole = Math.floor(seconds + 1e-6);
+        const frac = Math.round((seconds - whole) * 10);
+        const base = formatTs(whole);
+        return frac > 0 && frac < 10 ? `${base}.${frac}` : base;
+    }
+    function chapterPath() {
+        return currentRow ? (currentRow.realpath || currentRow.path) : '';
+    }
+    function clampBreak(t) {
+        return Math.max(1, Math.min(chapterEdit.duration - 1, t));
+    }
+
+    function chapterEditStart() {
+        if (!currentRow || !lastChapterRec) return;
+        const points = lastChapterRec.points || [];
+        const duration = Number(lastChapterRec.duration)
+            || (points.length ? Number(points[points.length - 1].chapter_end) : 0);
+        if (!duration) {
+            setBanner('This file has not been scanned yet: its length is not known.', 'error');
+            return;
+        }
+        // Starts from the break points it has now (each segment after the
+        // first begins at one). Where they were stays on the bar as faint
+        // ticks while the markers are moved.
+        const breaks = points.slice(1)
+            .map(p => Math.round(Number(p.chapter_start) * 10) / 10)
+            .filter(t => t > 0 && t < duration);
+        chapterEdit = {duration, breaks, sel: -1, found: breaks.slice()};
+        document.getElementById('chapter-editor').style.display = '';
+        document.getElementById('chapter-editor-msg').textContent = '';
+        const bar = document.getElementById('chapter-timeline');
+        bar.onpointerdown = chapterBarDown;
+        const scale = document.getElementById('chapter-timeline-scale');
+        scale.innerHTML = [0, 0.25, 0.5, 0.75, 1]
+            .map(f => `<span>${escHtml(formatTs(duration * f))}</span>`).join('');
+        renderChapterEditor();
+    }
+
+    function chapterEditClose() {
+        chapterEdit = null;
+        chapterDrag = null;
+        const ed = document.getElementById('chapter-editor');
+        if (ed) ed.style.display = 'none';
+        const clip = document.getElementById('chapter-clip');
+        if (clip) { try { clip.pause(); } catch (_) {} clip.removeAttribute('src'); }
+        if (chapterClipUrl) { URL.revokeObjectURL(chapterClipUrl); chapterClipUrl = null; }
+        const prev = document.getElementById('chapter-editor-preview');
+        if (prev) prev.style.display = 'none';
+    }
+    function chapterEditCancel() { chapterEditClose(); }
+
+    function pct(t) { return (100 * t / chapterEdit.duration).toFixed(3) + '%'; }
+
+    function renderChapterEditor() {
+        const marks = document.getElementById('chapter-timeline-marks');
+        const sel = document.getElementById('chapter-editor-sel');
+        if (!chapterEdit) { marks.innerHTML = ''; sel.innerHTML = ''; return; }
+        const ticks = chapterEdit.found.map(t =>
+            `<div title="Where it was: ${escHtml(editTs(t))}" style="position:absolute; left:${pct(t)}; top:14px; width:2px; height:24px; margin-left:-1px; background: var(--p-text-muted); opacity:0.45; pointer-events:none;"></div>`);
+        const markers = chapterEdit.breaks.map((t, i) => {
+            const on = i === chapterEdit.sel;
+            return `<div class="chapter-marker" data-i="${i}" role="slider" tabindex="0"
+                aria-label="Break point ${i + 1}" aria-valuemin="0" aria-valuemax="${Math.round(chapterEdit.duration)}"
+                aria-valuenow="${Math.round(t)}" aria-valuetext="${escHtml(editTs(t))}"
+                title="${escHtml(editTs(t))}"
+                style="position:absolute; left:${pct(t)}; top:${on ? 4 : 8}px; width:14px; height:${on ? 44 : 36}px; margin-left:-7px; border-radius:7px; cursor:grab; background: var(--p-accent, #5aa9ff); border: 2px solid ${on ? '#fff' : 'transparent'}; box-sizing:border-box; opacity:${on ? 1 : 0.8};"></div>`;
+        });
+        marks.innerHTML = ticks.join('') + markers.join('');
+        marks.querySelectorAll('.chapter-marker').forEach(el => {
+            el.onkeydown = chapterMarkerKey;
+            el.onfocus = () => { const i = Number(el.dataset.i); if (i !== chapterEdit.sel) chapterEditSelect(i, false); };
+        });
+        renderChapterSel();
+    }
+
+    // The chosen marker's own controls: its time, steps, look, play, remove.
+    function renderChapterSel() {
+        const sel = document.getElementById('chapter-editor-sel');
+        if (!chapterEdit) { sel.innerHTML = ''; return; }
+        const n = chapterEdit.breaks.length;
+        const i = chapterEdit.sel;
+        if (i < 0 || i >= n) {
+            sel.innerHTML = `<span style="font-size:0.9em; opacity:0.75;">${n
+                ? `${n} break point${n === 1 ? '' : 's'}. Pick a marker to adjust it.`
+                : 'No break points: it plays through. Click the bar to add one.'}</span>`;
+            return;
+        }
+        const nudge = (d, label) =>
+            `<button type="button" class="p-btn p-btn-outline p-btn-sm" title="${d > 0 ? 'Later' : 'Earlier'} by ${Math.abs(d)} s" onclick="window.libmd.chapterEditNudge(${i}, ${d})">${label}</button>`;
+        sel.innerHTML = `
+            <span style="font-size:0.9em;">Break point ${i + 1} of ${n} at</span>
+            <input type="text" id="chapter-sel-time" value="${escHtml(editTs(chapterEdit.breaks[i]))}" aria-label="Its time" style="width:6.5em;" onchange="window.libmd.chapterEditSet(${i}, this.value)">
+            ${nudge(-5, '−5')}${nudge(-1, '−1')}${nudge(1, '+1')}${nudge(5, '+5')}
+            <button type="button" class="p-btn p-btn-outline p-btn-sm" onclick="window.libmd.chapterEditPlay(${i})">Play</button>
+            <button type="button" class="p-btn p-btn-outline p-btn-sm" onclick="window.libmd.chapterEditRemove(${i})">Remove</button>`;
+    }
+
+    function chapterTimeAt(clientX) {
+        const r = document.getElementById('chapter-timeline').getBoundingClientRect();
+        const f = Math.max(0, Math.min(1, (clientX - r.left) / Math.max(1, r.width)));
+        return clampBreak(Math.round(f * chapterEdit.duration));
+    }
+
+    // A press on the bar: on a marker it starts a drag, elsewhere it adds one.
+    function chapterBarDown(ev) {
+        if (!chapterEdit || ev.button > 0) return;
+        const marker = ev.target.closest ? ev.target.closest('.chapter-marker') : null;
+        const bar = document.getElementById('chapter-timeline');
+        if (!marker) {
+            const t = chapterTimeAt(ev.clientX);
+            chapterEdit.breaks.push(t);
+            chapterEditSort(t);
+            return;
+        }
+        ev.preventDefault();
+        const i = Number(marker.dataset.i);
+        chapterDrag = {i, moved: false};
+        if (i !== chapterEdit.sel) { chapterEdit.sel = i; }
+        try { bar.setPointerCapture(ev.pointerId); } catch (_) {}
+        bar.onpointermove = (e) => {
+            if (!chapterDrag) return;
+            const t = chapterTimeAt(e.clientX);
+            if (t === chapterEdit.breaks[chapterDrag.i]) return;
+            chapterDrag.moved = true;
+            chapterEdit.breaks[chapterDrag.i] = t;
+            // The marker and its time follow the pointer; the pictures
+            // wait for the marker to be let go.
+            const el = document.querySelector(`.chapter-marker[data-i="${chapterDrag.i}"]`);
+            if (el) { el.style.left = pct(t); el.title = editTs(t); }
+            const box = document.getElementById('chapter-sel-time');
+            if (box) box.value = editTs(t);
+        };
+        const done = (e) => {
+            bar.onpointermove = null;
+            bar.onpointerup = null;
+            bar.onpointercancel = null;
+            try { bar.releasePointerCapture(e.pointerId); } catch (_) {}
+            const d = chapterDrag;
+            chapterDrag = null;
+            if (!d || !chapterEdit) return;
+            chapterEditSort(chapterEdit.breaks[d.i]);
+        };
+        bar.onpointerup = done;
+        bar.onpointercancel = done;
+        renderChapterSel();
+    }
+
+    // The arrow keys move the marker that has the keyboard (Shift: 5 s).
+    function chapterMarkerKey(ev) {
+        if (!chapterEdit) return;
+        const i = Number(ev.currentTarget.dataset.i);
+        const step = ev.shiftKey ? 5 : 1;
+        if (ev.key === 'ArrowLeft' || ev.key === 'ArrowDown') { ev.preventDefault(); chapterEditNudge(i, -step, true); }
+        else if (ev.key === 'ArrowRight' || ev.key === 'ArrowUp') { ev.preventDefault(); chapterEditNudge(i, step, true); }
+        else if (ev.key === 'Delete' || ev.key === 'Backspace') { ev.preventDefault(); chapterEditRemove(i); }
+    }
+
+    function chapterEditSelect(i, look) {
+        if (!chapterEdit) return;
+        chapterEdit.sel = i;
+        renderChapterEditor();
+        if (look !== false) chapterEditLook(i);
+    }
+
+    function chapterEditSet(i, text) {
+        if (!chapterEdit) return;
+        const t = parseTs(text);
+        const msg = document.getElementById('chapter-editor-msg');
+        if (!isFinite(t) || t <= 0 || t >= chapterEdit.duration) {
+            msg.innerHTML = `<span style="color:var(--p-danger)">A time between 0:01 and ${escHtml(formatTs(chapterEdit.duration))}, like 12:34.</span>`;
+            renderChapterSel();
+            return;
+        }
+        msg.textContent = '';
+        chapterEdit.breaks[i] = t;
+        chapterEditSort(t);
+    }
+    // In time order, keeping the one just changed chosen and in view.
+    function chapterEditSort(keep, focus) {
+        chapterEdit.breaks.sort((a, b) => a - b);
+        chapterEdit.sel = chapterEdit.breaks.indexOf(keep);
+        renderChapterEditor();
+        if (chapterEdit.sel >= 0) {
+            chapterEditLook(chapterEdit.sel);
+            if (focus) {
+                const el = document.querySelector(`.chapter-marker[data-i="${chapterEdit.sel}"]`);
+                if (el) el.focus();
+            }
+        }
+    }
+    function chapterEditNudge(i, delta, focus) {
+        if (!chapterEdit) return;
+        const t = clampBreak(chapterEdit.breaks[i] + delta);
+        chapterEdit.breaks[i] = t;
+        chapterEditSort(t, focus);
+    }
+    function chapterEditRemove(i) {
+        if (!chapterEdit) return;
+        chapterEdit.breaks.splice(i, 1);
+        chapterEdit.sel = -1;
+        document.getElementById('chapter-editor-preview').style.display = 'none';
+        renderChapterEditor();
+    }
+    // A new marker in the middle of the longest stretch without one.
+    function chapterEditAdd() {
+        if (!chapterEdit) return;
+        const bounds = [0, ...chapterEdit.breaks, chapterEdit.duration];
+        let at = 0, gap = -1;
+        for (let i = 0; i < bounds.length - 1; i++) {
+            if (bounds[i + 1] - bounds[i] > gap) {
+                gap = bounds[i + 1] - bounds[i];
+                at = Math.round((bounds[i] + bounds[i + 1]) / 2);
+            }
+        }
+        chapterEdit.breaks.push(at);
+        chapterEditSort(at);
+    }
+
+    // The picture just before and just after break point `i`.
+    function chapterEditLook(i) {
+        if (!chapterEdit || i < 0 || i >= chapterEdit.breaks.length) return;
+        const t = chapterEdit.breaks[i];
+        const q = '/library/chapters/preview-frame?realpath=' + encodeURIComponent(chapterPath()) + '&t=';
+        document.getElementById('chapter-editor-preview').style.display = '';
+        document.getElementById('chapter-still-before').src = q + Math.max(0, t - 1).toFixed(2);
+        document.getElementById('chapter-still-after').src = q + Math.min(chapterEdit.duration - 0.2, t + 0.5).toFixed(2);
+    }
+
+    // A few seconds either side of break point `i`, with its sound.
+    async function chapterEditPlay(i) {
+        if (!chapterEdit || i < 0 || i >= chapterEdit.breaks.length) return;
+        chapterEditLook(i);
+        const t = chapterEdit.breaks[i];
+        const wrap = document.getElementById('chapter-clip-wrap');
+        const clip = document.getElementById('chapter-clip');
+        const note = document.getElementById('chapter-clip-note');
+        wrap.style.display = '';
+        note.textContent = 'Getting a few seconds around it…';
+        try {
+            const r = await fetch('/library/chapters/preview-clip?realpath='
+                + encodeURIComponent(chapterPath()) + '&t=' + t.toFixed(2), {cache: 'no-store'});
+            if (!r.ok) throw new Error(`HTTP ${r.status}`);
+            const at = Number(r.headers.get('X-Break-At') || 0);
+            const blob = await r.blob();
+            if (chapterClipUrl) URL.revokeObjectURL(chapterClipUrl);
+            chapterClipUrl = URL.createObjectURL(blob);
+            clip.src = chapterClipUrl;
+            const say = () => {
+                const left = at - clip.currentTime;
+                note.textContent = left > 0.15
+                    ? `The break would come in ${Math.ceil(left)} s.`
+                    : 'The commercials would start here; this is what comes after them.';
+            };
+            clip.ontimeupdate = say;
+            say();
+            clip.play().catch(() => {});
+        } catch (e) {
+            note.innerHTML = `<span style="color:var(--p-danger)">Couldn't get the clip: ${escHtml(e.message)}</span>`;
+        }
+    }
+
+    async function chapterEditSave() {
+        if (!currentRow || !chapterEdit) return;
+        const btn = document.getElementById('btn-chapter-edit-save');
+        const msg = document.getElementById('chapter-editor-msg');
+        btn.disabled = true;
+        msg.textContent = 'Saving…';
+        try {
+            const r = await fetch('/library/chapters/manual', {
+                method: 'POST',
+                headers: {'Content-Type': 'application/json'},
+                body: JSON.stringify({realpath: chapterPath(), breaks: chapterEdit.breaks}),
+            });
+            const body = await r.json().catch(() => ({}));
+            if (!r.ok) throw new Error(typeof body.detail === 'string' ? body.detail : `HTTP ${r.status}`);
+            const n = Math.max(0, (body.points || []).length - 1);
+            renderChapterRecord(body);
+            setBanner(n ? `Saved: ${n} break point${n === 1 ? '' : 's'}. Its breaks are chosen from them as schedules rebuild.`
+                        : 'Saved: no break points. It plays through, as schedules rebuild.', 'success');
+        } catch (e) {
+            msg.innerHTML = `<span style="color:var(--p-danger)">${escHtml(e.message)}</span>`;
+        }
+        btn.disabled = false;
     }
 
     async function chapterOverride() {
@@ -1126,6 +1509,10 @@
         // in the `genres` column.
         if (isMovieCategory(cat)) {
             fields.genres = JSON.stringify(collectGenres());
+        }
+        if (isMovieCategory(cat) && langKnown) {
+            fields.preferred_audio_lang = document.getElementById('f-audio-lang').value || null;
+            fields.preferred_subtitle_lang = document.getElementById('f-sub-lang').value || null;
         }
         if (tv) {
             const sNum = document.getElementById('f-season').value;
@@ -1839,6 +2226,9 @@
         fetchSubtitles,
         uploadSeasonPoster, deleteSeasonPoster,
         chapterOverride, chapterReset,
+        chapterEditStart, chapterEditCancel, chapterEditSave, chapterEditAdd,
+        chapterEditSet, chapterEditNudge, chapterEditRemove, chapterEditLook, chapterEditPlay,
+        chapterEditSelect,
         startTranscode,
         removeFromLibrary, undoRemove,
     };

@@ -66,6 +66,11 @@ final class ChannelInputBuffer {
         // with the ChannelFlashBanner in the top-right corner.
         PlayerState.shared.hideChannelDigits()
         guard let channel = Int(raw), channel > 0 else { return nil }
+        // A phone: TV Shows, PPV and Music open their tabs.
+        if let open = PlaybackController.openSectionInstead,
+           let station = (try? StationsCatalog.station(forChannel: channel)) ?? nil, open(station) {
+            return channel
+        }
         do {
             // Only return the channel as "committed" if PlaybackController
             // actually applied it. Returns nil for unknown channels;

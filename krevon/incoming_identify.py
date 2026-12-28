@@ -52,6 +52,24 @@ def _clean_show(s: str) -> str:
     return re.sub(r"\s+", " ", s).strip(" -|｜–—:")
 
 
+_CATALOGUE_NO = re.compile(r"^(?:tt)?\d{7,8}[ \-_]+(?=\S)", re.I)
+_SLUG = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)+")
+
+
+def _unslug(name: str) -> str:
+    """A show's name as a downloader's file gives it, made a name
+    again: "0321021-without-a-trace" is "without a trace". The number
+    in front is the downloader's own (a film database's, seven or eight
+    digits, which no show's name starts with). Hyphens are spaces only
+    in a name written all in small letters with no spaces, where two
+    or more of the words have letters: "9-1-1" and "Spider-Man" stay."""
+    name = _CATALOGUE_NO.sub("", name).strip(" -")
+    if _SLUG.fullmatch(name) and \
+            sum(1 for w in name.split("-") if re.search(r"[a-z]", w)) >= 2:
+        name = name.replace("-", " ")
+    return name
+
+
 # Folders a downloader nests episodes in that say nothing about the show
 # ("incoming/output/peacock/law and order svu/episodes/…",
 # 2026-11-21). The show folder is the one nearest the file that isn't
@@ -154,6 +172,8 @@ def parse_name(relpath: str) -> Dict[str, Any]:
     if out["name_show"]:
         out["name_show"] = re.sub(r"^\d{1,3}(?:\s+-\s+|\.\s+)", "",
                                   out["name_show"]).strip() or None
+    if out["name_show"]:
+        out["name_show"] = _unslug(out["name_show"]) or None
     # A title that is just the show's own name carries nothing — the
     # file's or its folder's ("2 сезон/05 - Кухня.mp4").
     if out["title"] and normalize(out["title"]) in {
@@ -352,6 +372,24 @@ def identify_episode(parsed: Dict[str, Any], pool: List[Dict[str, Any]],
             reasons.append(f"title names {len(picks)} episodes")
             return result(slots, "medium")
 
+    # One part of a story TMDB lists whole, by a name that says so: that
+    # episode, whatever else holds some of the same words.
+    whole = part_of_whole(parsed, pool) if title else None
+    if whole:
+        ep, part = whole
+        cand(ep, f"part {part} of it")
+        reasons.append(
+            f"part {part} of \u201c{whole_story(ep.get('name'))}\u201d, which TMDB "
+            f"lists as one episode, S{int(ep['season']):02d}E{int(ep['episode']):02d}")
+        agrees = s is None or e is None or (
+            int(s) == int(ep["season"])
+            and int(e) == int(ep["episode"]) + part - 1)
+        if agrees and s is not None and e is not None:
+            reasons.append("number agrees")
+        out = result([_slot(ep)], "high" if agrees else "medium")
+        out["part_of_whole"] = part
+        return out
+
     if title:
         best, sc, margin = _by_title(title, pool, show_names)
         # Two episodes share the name (S02E06 and S05E06 "Halloween"):
@@ -480,6 +518,93 @@ def identify_episode(parsed: Dict[str, Any], pool: List[Dict[str, Any]],
     return result([], "low")
 
 
+# What a title written into a file by a tool, not by whoever named the
+# episode, looks like.
+_NOT_A_TITLE = re.compile(
+    r"handbrake|encod|ripped|\brip\b|rarbg|yts|www\.|https?:|\.(?:com|net|org)\b|"
+    r"\b(?:x26[45]|h\.?26[45]|hevc|1080p|720p|2160p|480p|web-?dl|webrip|bluray|dvdrip)\b", re.I)
+
+
+def clean_own_title(own: Optional[str], show_names: Optional[List[str]] = None) -> str:
+    """The episode title in what a file says of itself (its title tag), ""
+    when there is none worth going by: "Metalocalypse - S02E17 - Black Fire
+    Upon Us" is "Black Fire Upon Us"; the show's name alone, a release
+    name, a tool's signature and a bare number are nothing."""
+    own = (own or "").strip()
+    if not own or _NOT_A_TITLE.search(own):
+        return ""
+    title = (parse_name(own + ".mkv").get("title") or "").strip()
+    norm = normalize(title)
+    if len(norm) < 4 or not re.search(r"[^\W\d_]{3}", title):
+        return ""
+    for name in show_names or []:
+        n = normalize(name)
+        if n and (norm == n or norm.startswith(n + " ") and len(norm) - len(n) < 4):
+            return ""
+    return title[:120]
+
+
+def own_title_says(ident: Dict[str, Any], own: str, parsed: Dict[str, Any],
+                   pool: List[Dict[str, Any]], *, show_names: Optional[List[str]] = None,
+                   title_ok: float = TITLE_OK, title_margin: float = TITLE_MARGIN) -> Dict[str, Any]:
+    """What a file's own title adds when its name gave a number and no
+    title (2026-12-14). Such a file was filed by its number alone, under
+    TMDB's name for that number, and what the file said of itself was never
+    looked at: Metalocalypse's "S02E17" carried "Black Fire Upon Us" inside
+    and was renamed to another episode's title without a word.
+
+    `ident`: identify_episode's answer for the name. Returned as it was
+    when the title agrees with the number or is close to it; with the
+    title's episode in front, and asked, when the title names another
+    episode; asked, with both said, when it matches nothing TMDB lists."""
+    s, e = parsed.get("season"), parsed.get("episode")
+    if not own or s is None or e is None or len(ident.get("targets") or []) != 1:
+        return ident
+    by_slot = {_slot(ep): ep for ep in pool}
+    num_ep = by_slot.get((s, e))
+    if num_ep is None or tuple(ident["targets"][0]) != (s, e):
+        return ident
+    out = dict(ident, reasons=list(ident["reasons"]), candidates=list(ident["candidates"]))
+    num_name = num_ep.get("name") or ""
+    best, sc, margin = _by_title(own, pool, show_names or [])
+    names_it = best is not None and _title_names_it(sc, margin, title_ok, title_margin, own,
+                                                    best.get("name") or "")
+    if names_it and _slot(best) == (s, e):
+        out["reasons"].append(f"the file's own title agrees (\u201c{own}\u201d)")
+        return out
+    if names_it:
+        bs, be = _slot(best)
+        out["targets"] = [(bs, be)]
+        out["confidence"] = "medium"
+        out["candidates"] = [{"season": bs, "episode": be, "name": best.get("name") or "",
+                              "why": f"the file's own title {sc:.2f}"}] + [
+            c for c in out["candidates"] if (c["season"], c["episode"]) != (bs, be)]
+        out["reasons"].append(
+            f"the file's own title is \u201c{own}\u201d, which is TMDB's S{bs:02d}E{be:02d}; its name says "
+            f"S{s:02d}E{e:02d} (\u201c{num_name}\u201d). Offered by its title: check which it is")
+        return out
+    if score_titles(own, num_name) >= SCORE_LOW:
+        return out                                      # worded a little differently: the same episode
+    out["confidence"] = "medium"
+    out["reasons"].append(
+        f"the file's own title is \u201c{own}\u201d, but TMDB calls S{s:02d}E{e:02d} \u201c{num_name}\u201d "
+        "and lists no episode by the file's title. Check it is the right episode before filing")
+    return out
+
+
+def title_as_named(relpath: str, parsed_title: Optional[str]) -> str:
+    """The title a file's name gives, kept as written for a person to
+    start from: a downloader's " _ " between an episode's stories (it
+    stands for the "/" a filename cannot hold) is given back as " / ".
+    parse_name's own title is for matching and has them as spaces."""
+    stem = os.path.splitext(os.path.basename(relpath.replace("\\", "/")))[0]
+    m = _SE_RE.search(stem)
+    tail = stem[m.end():].strip(" _-.") if m else ""
+    if tail and " _ " in tail:
+        return " / ".join(t.strip() for t in tail.split(" _ ") if t.strip())
+    return parsed_title or ""
+
+
 _PART_RE = re.compile(
     r"\b(?:pt|part)\.?\s*(\d{1,2}|one|two|three|four|i{1,3}|iv)\b"
     r"|\((\d)\)\s*$", re.I)
@@ -501,16 +626,73 @@ def _story(name: Optional[str]) -> str:
     return _PART_RE.sub("", name or "").strip(" -:,.").lower()
 
 
+_PART_N = r"(?:\d{1,2}|one|two|three|four|five|six|i{1,3}|iv)\b"
+_WHOLE_RE = re.compile(
+    r"[\s,:;(\[\-\u2013\u2014]*\b(?:parts?|pts?)\.?\s*" + _PART_N
+    + r"(?:\s*(?:and|&|\+|,|-|to)\s*" + _PART_N + r")+\s*[)\]]?\s*$", re.I)
+
+
+def whole_story(name: Optional[str]) -> Optional[str]:
+    """The story an episode's name says it holds every part of:
+    "Beginning of the End, Parts One and Two" → "Beginning of the End".
+    None for a name that says no such thing (one part, or no parts)."""
+    m = _WHOLE_RE.search(name or "")
+    if not m:
+        return None
+    return (name or "")[:m.start()].strip(" -:,.;") or None
+
+
+def _same_story(a: str, b: str) -> bool:
+    """Two story names that are one story, give or take a leading
+    article and spelling. Never by one holding the other: "The End" is
+    not "Beginning of the End"."""
+    na, nb = (re.sub(r"^(?:the|a|an) ", "", normalize(x)) for x in (a, b))
+    if not na or not nb:
+        return False
+    return na == nb or difflib.SequenceMatcher(None, na, nb).ratio() >= 0.92
+
+
+def part_of_whole(parsed: Dict[str, Any], pool: List[Dict[str, Any]]
+                  ) -> Optional[Tuple[Dict[str, Any], int]]:
+    """A file that says it is one part of a story ("Beginning of the End
+    Part Two") which TMDB lists as ONE episode, named as holding the
+    parts ("Beginning of the End, Parts One and Two"): that episode and
+    the part number. A two-hour finale is one entry on TMDB and two
+    files from the service that shows it in halves (2026-12-20: the two
+    halves were offered as a later season's "The End" and as a special
+    of deleted scenes, because those names held the same words). The
+    file's season settles it when two seasons have such a story; None
+    when nothing fits or it cannot be told which."""
+    title = parsed.get("title")
+    part = part_number(title)
+    story = _story(title) if part else ""
+    if not story:
+        return None
+    hits = [ep for ep in pool if int(ep["season"]) > 0
+            and _same_story(story, whole_story(ep.get("name")) or "")]
+    if len(hits) > 1 and parsed.get("season") is not None:
+        hits = [ep for ep in hits
+                if int(ep["season"]) == int(parsed["season"])]
+    return (hits[0], part) if len(hits) == 1 else None
+
+
 def parts_in_file(duration: Optional[float], target: Tuple[int, int],
-                  by_slot: Dict[Tuple[int, int], Dict[str, Any]]
+                  by_slot: Dict[Tuple[int, int], Dict[str, Any]],
+                  usual_min: Optional[float] = None
                   ) -> List[Tuple[int, int]]:
     """A file twice (three times…) an episode's length whose episode is
     one part of a story TMDB lists in parts: the parts that follow it
     are in the file too (The Outer Limits' 93-min "Final Appeal" =
     TMDB S06E21 "(1)" + S06E22 "(2)", 2026-10-04). Returns the extra
-    slots, or [] when the length or the titles don't say so."""
+    slots, or [] when the length or the titles don't say so.
+
+    usual_min: how long the season's episodes run going by the files
+    there are, for when TMDB gives the episode no running time
+    (Metalocalypse season 2, 2026-12-13: 23-minute "Snakes N Barrels II"
+    was filed as part (1) alone, and its part (2) went to the next
+    file)."""
     ep = by_slot.get(tuple(target)) or {}
-    rt = ep.get("runtime")
+    rt = ep.get("runtime") or usual_min
     if not duration or not rt or part_number(ep.get("name")) is None:
         return []
     n = round(float(duration) / (float(rt) * 60))
@@ -540,3 +722,19 @@ def runtime_note(duration: Optional[float], runtime_min: Optional[float],
         return (f"{duration / 60:.0f} min vs ~{expect / 60:.0f} — "
                 "two episodes in one file?")
     return None
+
+
+def long_for_its_season(duration: Optional[float], usual_min: Optional[float]) -> Optional[str]:
+    """Said about a file about twice (or more) as long as its season's
+    episodes run, going by the files there are: what it probably is, and
+    how to say so on the page. None when the length is ordinary or there
+    is nothing to go by."""
+    if not duration or not usual_min:
+        return None
+    if float(duration) < 1.7 * float(usual_min) * 60:
+        return None
+    n = max(2, round(float(duration) / (float(usual_min) * 60)))
+    count = {2: "two", 3: "three", 4: "four"}.get(n, str(n))
+    return (f"{duration / 60:.0f} min, where this season's episodes run about "
+            f"{usual_min:.0f}: it may hold {count} episodes. Pick the first one it "
+            "holds, then \u201cand it holds \u2026 through\u201d the last")

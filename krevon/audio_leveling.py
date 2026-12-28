@@ -17,11 +17,16 @@ spread 12.7 dB raw -> 3.5 dB.
 from __future__ import annotations
 
 
+# The limiter at the end of the chain; on its own it is all a song gets
+# (krevon/music_loudness.py).
+LIMITER = "alimiter=limit=0.84:attack=5:release=50:level=disabled"
+
+
 def leveling_filters(target_lufs: int = -24) -> str:
     """The libavfilter chain (no lavfi=[] wrapper)."""
     return (f"acompressor=threshold={int(target_lufs) - 2}dB:ratio=4:attack=10:"
             f"release=300:makeup=2,"
-            f"alimiter=limit=0.84:attack=5:release=50:level=disabled")
+            f"{LIMITER}")
 
 
 def player_af(target_lufs: int = -24) -> str:

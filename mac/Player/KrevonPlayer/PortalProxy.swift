@@ -14,7 +14,7 @@
 //     /favicon.ico, /api/* reads, etc.) falls through to here and
 //     gets proxied
 //   - POST/PUT/DELETE are intentionally not proxied — admin writes
-//     should go to master directly (via Krevon Studio)
+//     go to the server directly (its own web pages)
 //
 //  Reuses PPVRoutes.proxyGET internals via a small helper that mirrors
 //  the same passthrough behavior (req.url.string verbatim, no
@@ -105,6 +105,9 @@ enum PortalProxy {
         if let masterURL = settings.masterURL, !masterURL.isEmpty {
             json["master_url"] = masterURL
         }
+        // The Games page asks this Mac, not the server (Server.swift,
+        // forwardGames): its own requests carry no proof of which TV it is.
+        json["relays_games"] = true
 
         guard let rewritten = try? JSONSerialization.data(withJSONObject: json) else {
             return upstream

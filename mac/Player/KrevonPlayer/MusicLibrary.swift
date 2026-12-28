@@ -37,13 +37,44 @@ enum MusicLibrary {
     /// The library category ("music", "adult", …) of each realpath that
     /// has an entry in the synced library. A path with none is left out:
     /// it is not in the library.
+    /// Each path's level in dB (the server's measured loudness; nil when
+    /// not measured), for the music queue (2026-12-10).
+    /// The forms a song's path arrives in. This Mac's own copy of the
+    /// library names a song by its realpath ("/app/media/Music/…"); the
+    /// server's answers also carry "path", the same without "/app/"
+    /// ("media/Music/…"), and the music page plays that one when it is
+    /// there. Looked up as given first, then as the realpath it stands for
+    /// (2026-12-12: since the lists and an artist's page are the server's
+    /// answer, every song of an album was refused as not of the library
+    /// and nothing played).
+    static func realpathForms(_ path: String) -> [String] {
+        path.hasPrefix("/") ? [path] : [path, "/app/" + path, "/" + path]
+    }
+
+    static func gains(forRealpaths paths: [String]) -> [String: Double] {
+        guard let db = try? openReadOnly() else { return [:] }
+        var out: [String: Double] = [:]
+        for p in Set(paths) {
+            for form in realpathForms(p) {
+                guard let lufs = (try? db.scalar(
+                    "SELECT loudness_lufs FROM library_entries WHERE realpath = ? LIMIT 1", form)) as? Double else { continue }
+                if lufs > -998, lufs < 0 { out[p] = (max(-12, min(6, -16 - lufs)) * 10).rounded() / 10 }
+                break
+            }
+        }
+        return out
+    }
+
     static func categories(forRealpaths paths: [String]) -> [String: String] {
         guard let db = try? openReadOnly() else { return [:] }
         var out: [String: String] = [:]
         for p in Set(paths) {
-            if let c = (try? db.scalar(
-                "SELECT category FROM library_entries WHERE realpath = ? LIMIT 1", p)) as? String {
-                out[p] = c
+            for form in realpathForms(p) {
+                if let c = (try? db.scalar(
+                    "SELECT category FROM library_entries WHERE realpath = ? LIMIT 1", form)) as? String {
+                    out[p] = c
+                    break
+                }
             }
         }
         return out

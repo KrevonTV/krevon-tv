@@ -396,7 +396,20 @@ def _resolve_current_entry(
     # of any kind. The is_movie flag in the response lets clients
     # later style movies differently if they want.
     is_movie = False
-    if (not catalog_row.get("show_title")
+    is_song = catalog_row.get("category") == "music"
+    if is_song:
+        # A song (a radio channel, 2026-12-10): its title large, the
+        # artist and album under it (not the year, as for a film).
+        from krevon.radio_pool import song_title
+        catalog_row = {
+            **catalog_row,
+            "show_title": song_title(catalog_row.get("track_title") or catalog_row.get("title") or ""),
+            "episode_title": " · ".join(x for x in (catalog_row.get("artist"), catalog_row.get("album")) if x),
+            "episode_overview": None,
+            "season_number": None,
+            "episode_number": None,
+        }
+    elif (not catalog_row.get("show_title")
             and catalog_row.get("title")
             and (catalog_row.get("image_url") or catalog_row.get("description"))):
         is_movie = True
@@ -445,10 +458,10 @@ def _resolve_current_entry(
 
     # Movies don't have episode_still_path — they're not TV episodes.
     # Use the TMDB backdrop (16:9 landscape art) as the still_url so
-    # the on-TV guide top panel and any other consumer that expects a
+    # the Guide top panel and any other consumer that expects a
     # landscape hero image gets one. Falls through to show_poster_url
     # (= the portrait poster) below if the movie has no backdrop in
-    # TMDB. 2026-05-09: introduced after the on-TV guide was
+    # TMDB. 2026-05-09: introduced after the Guide was
     # cropping movie posters when an override was active.
     if is_movie and not still_url:
         backdrop = catalog_row.get("movie_backdrop_path")
@@ -469,7 +482,9 @@ def _resolve_current_entry(
     # URL, set by the library scanner from TMDB cache or sibling
     # local file).
     show_poster_url: Optional[str] = None
-    if is_movie:
+    if is_song:
+        show_poster_url = catalog_row.get("image_url") or None   # its cover
+    elif is_movie:
         from krevon.tmdb_image_cache import local_url_for
         show_poster_url = local_url_for(catalog_row.get("image_url"))
     else:
@@ -538,6 +553,7 @@ def _resolve_current_entry(
         # Swift, Linux Tk, web Guide) can use it to render movies
         # without "Season X Episode Y" lines, "MOVIE" badge etc.
         "is_movie": is_movie,
+        "is_song": is_song,
     }
 
 
@@ -596,10 +612,12 @@ def _lookup_catalog_row(station_name: str, path: str, conn=None) -> Optional[Dic
     # to render movies in the NowShowing card when the TV-shaped
     # fields are all NULL.
     # movie_backdrop_path is the 16:9 landscape art TMDB returns for
-    # movies — strictly preferred for the on-TV guide top panel
+    # movies — strictly preferred for the Guide top panel
     # (which is wider than tall, so a portrait poster gets cropped).
     movie_fields = ("title", "description", "release_year", "image_url",
-                    "movie_backdrop_path", "content_type", "show_poster_url")
+                    "movie_backdrop_path", "content_type", "show_poster_url",
+                    # a song (a radio channel, 2026-12-10)
+                    "category", "artist", "album", "track_title")
 
     # Resolve the realpath for the library lookup. liquid_blocks
     # stores paths as relative-to-cwd (e.g. "media/Movies/x.mp4");

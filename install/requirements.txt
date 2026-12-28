@@ -40,10 +40,15 @@ ifaddr==0.2.0
     # via zeroconf
 jsonschema-specifications==2025.9.1
     # via jsonschema
-opentelemetry-api==1.45.0
+opentelemetry-api==1.45.3
     # via fastapi
-pillow==11.3.0
+pillow==13.0.0 ; python_version >= "3.11"
     # via qrcode
+pillow==12.3.0 ; python_version < "3.11"
+    # via qrcode
+    # pillow 13.0.0 (the security fixes of 2026-10) needs Python 3.11.
+    # 12.3.0 is the newest release for Python 3.10 (Ubuntu 22.04,
+    # Mint 21); the player only draws QR codes with it.
 pydantic==2.13.5
     # via fastapi
 pydantic-core==2.46.5

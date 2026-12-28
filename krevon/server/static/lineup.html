@@ -140,7 +140,9 @@
 </head>
 <body>
     <script src="/static/krevon_client.js"></script>
-    <script src="/static/common.js?v=portal81"></script>
+    <script src="/static/common.js?v=portal102"></script>
+    <script src="/static/help_panel.js"></script>
+    <script src="/static/help_topics.js"></script>
     <script>
     // The server answers at most 200 shows a request: page through.
     async function fetchAllShows() {
@@ -189,10 +191,7 @@
             </nav>
             <div class="p-page-title"><div>
                 <h1>Lineup</h1>
-                <p class="desc">Recurring programming as plain rules — “this show, these days, this
-                time, in order.” Rules claim their slots at rebuild. Hours no rule covers play the
-                fallback content, or the off-air screen when there is none. One-off tweaks still live
-                on the Grid / Overrides pages.</p>
+                <p class="desc">Your recurring programming, as simple rules.<button type="button" class="kh-q" data-help="lineup_rules" aria-label="About Lineup" title="About Lineup">?</button></p>
             </div></div>
             <div class="p-card">
                 <div class="lu-toolbar">
@@ -212,9 +211,7 @@
                 </div>
                 <div class="lu-banner" id="luDark"></div>
                 <div id="luRules"></div>
-                <p class="desc" style="margin:10px 0 0">Pause keeps a rule (and its episode position)
-                without airing it. Editing days or time never resets where a show is up to — only
-                “Start over” does. Delete removes the rule <i>and</i> its position.</p>
+                <p class="desc" style="margin:10px 0 0">Pause keeps a rule and its place; Start over resets it.<button type="button" class="kh-q" data-help="lineup_rule_actions" aria-label="About Pause, Start over, Delete" title="About Pause, Start over, Delete">?</button></p>
             </div>
             <div class="p-card">
                 <details id="luTonWrap">
@@ -230,9 +227,7 @@
                     <h2 class="p-card-title" style="margin:0">Station hours</h2>
                     <span class="lu-showcap">SIGN-OFF &amp; OFF-AIR</span>
                 </div>
-                <p class="desc">When the station goes dark. Sign-off plays the station's sign-off
-                video first, then off-air. “Back on air” leaves the range unprogrammed — filler airs
-                there until a rule claims it. Like rules, hours changes only air after a rebuild.</p>
+                <p class="desc">When the station goes dark.<button type="button" class="kh-q" data-help="signoff_hours" aria-label="About Sign-off hours" title="About Sign-off hours">?</button></p>
                 <div id="luHours"></div>
                 <div class="lu-chips" id="luHrsDays" style="margin-top:12px"></div>
                 <div class="lu-chips" style="align-items:center;margin-top:8px">
@@ -250,9 +245,7 @@
                     <h2 class="p-card-title" style="margin:0">Dry-run: the next 7 days if ALL rules were live</h2>
                     <span class="lu-showcap" id="luPvNote"></span>
                 </div>
-                <p class="desc">A real generation pass against a throwaway snapshot — paused and
-                converted rules included, nothing on air touched. Colored blocks come from rules;
-                grey is the station's conf programming; red is off-air.</p>
+                <p class="desc">A trial schedule from your rules; nothing on the air changes.<button type="button" class="kh-q" data-help="lineup_preview" aria-label="About Preview" title="About Preview">?</button></p>
                 <div class="lu-gridwrap"><div id="luPvDays" style="display:flex;gap:10px"></div></div>
             </div>
             <div class="p-card">
@@ -264,9 +257,7 @@
                         <span class="lu-chip" id="luWinFull">Full 24h</span>
                     </div>
                 </div>
-                <p class="desc">Click a rule tile to highlight its cells — or click a colored cell to jump to its rule. Grey cells are the station's
-                existing conf programming (read-only context); rules paint over them because rules win
-                those cells at rebuild. Hatched cells have nothing authored at all.</p>
+                <p class="desc">Click a rule to see its hours, or an hour to find its rule.<button type="button" class="kh-q" data-help="lineup_grid" aria-label="About The week" title="About The week">?</button></p>
                 <div class="lu-gridwrap"><table class="lu-wk" id="luWk"></table></div>
             </div>
         `;
@@ -394,7 +385,7 @@
         const hasFallback = !!(st.fallback_tag_id || HOUSE_FALLBACK);
         const hours = Math.round(darkSlots * inc / 60);
         if (!RULES.length || hasFallback || hours < 1) { el.classList.remove('on'); el.innerHTML = ''; return; }
-        el.innerHTML = `<span>⚠️ <b>Off the air ${hours} hours a week.</b> Nothing is programmed then, so the TV shows the off-air screen (the hours are listed under Station hours below). To fill them: add a <b>Day-part fill</b> rule for those hours, or pick fallback content under <a href="/static/features.html">Server → Features → Scheduling</a>.</span>`;
+        el.innerHTML = `<span>⚠️ <b>Off the air ${hours} hours a week.</b> Nothing is programmed then, so the TV shows the off-air screen (the hours are listed under Station hours below). To fill them: add a <b>Day-part fill</b> rule for those hours, or pick fallback content under <a href="/static/features.html">Server → Features → Schedules</a>.</span>`;
         el.classList.add('on');
     }
     function renderHours() {

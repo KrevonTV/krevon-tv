@@ -68,6 +68,7 @@
             font-family: inherit; font-size: 0.88em;
         }
         .tvsd-btn:hover { border-color: var(--p-accent); color: #fff; }
+        .tvsd-btn:disabled { opacity: 0.45; cursor: default; }
         .tvsd-btn.primary {
             background: #2563eb; color: #fff; border-color: #2563eb;
         }
@@ -187,6 +188,21 @@
             width: 32px; height: 48px; object-fit: cover;
             border-radius: 2px; background: var(--p-surface);
         }
+        .tvsd-season-header .season-poster.none {
+            display: inline-flex; align-items: center; justify-content: center; text-align: center;
+            font-size: 0.55em; line-height: 1.1; color: var(--p-text-muted);
+            border: 1px dashed var(--p-border); box-sizing: border-box;
+        }
+        .tvsd-season-header .poster-btn { font-size: 0.75em; padding: 0.15em 0.6em; }
+        .tvsd-sp-grid { display: flex; flex-wrap: wrap; gap: 0.5em; margin: 0.6em 0; max-height: 46vh; overflow-y: auto; }
+        .tvsd-sp-grid img { width: 92px; height: 138px; object-fit: cover; border-radius: 4px; cursor: pointer;
+            border: 2px solid transparent; background: var(--p-surface); }
+        .tvsd-sp-grid img:hover { border-color: var(--p-accent); }
+        .tvsd-sp-now { display: flex; gap: 0.9em; align-items: center; margin: 0.6em 0; }
+        .tvsd-sp-now img, .tvsd-sp-now .none { width: 70px; height: 105px; object-fit: cover; border-radius: 4px;
+            background: var(--p-surface); }
+        .tvsd-sp-now .none { display: flex; align-items: center; justify-content: center; font-size: 0.75em;
+            color: var(--p-text-muted); border: 1px dashed var(--p-border); }
         .tvsd-season-header .meta {
             color: var(--p-text-muted); font-size: 0.82em; margin-left: auto;
         }
@@ -254,6 +270,14 @@
            straggler banner. Same look as other admin-page modals
            (PPV view, episode view): centered card, dimmed backdrop,
            click-outside dismisses. */
+        .tvsd-wrong-ep {
+            margin-left: 0.6em; font-size: 0.8em; color: var(--p-text-faint);
+            cursor: pointer; white-space: nowrap; text-decoration: underline dotted;
+        }
+        .tvsd-wrong-ep:hover { color: var(--p-accent); }
+        .tvsd-id-row { display: flex; gap: 0.6em; align-items: center; flex-wrap: wrap; margin: 0.55em 0; }
+        .tvsd-id-row label { min-width: 6.5em; color: var(--p-text-muted); font-size: 0.92em; }
+        .tvsd-id-row select { flex: 1; min-width: 0; max-width: 100%; }
         .tvsd-override-modal {
             display: flex; position: fixed; inset: 0;
             background: rgba(0,0,0,0.7); z-index: 9999;
@@ -483,7 +507,9 @@
 </head>
 <body>
     <script src="/static/krevon_client.js"></script>
-    <script src="/static/common.js?v=portal81"></script>
+    <script src="/static/common.js?v=portal102"></script>
+    <script src="/static/help_panel.js"></script>
+    <script src="/static/help_topics.js"></script>
     <script src="/static/library_edit_modal.js"></script>
     <script>
         let currentTag = null;
@@ -631,6 +657,8 @@
                 : ` · <span style="color:var(--p-warning, #ff9357);" title="Slot duration not set — the scheduler can't place this show until it is.">⚠ duration not set</span>`;
 
             const seasonsHtml = withMissingSeasons(d).map(renderSeason).join('');
+            const noPosters = (d.seasons || []).filter(x =>
+                x.season_number !== -1 && x.season_number !== null && !x.season_poster_url).length;
 
             // Straggler banner — files inside this folder whose
             // enrichment landed on a DIFFERENT TMDB show than the
@@ -645,7 +673,7 @@
             const stragglerBanner = stragglerCount > 0
                 ? `<div class="tvsd-straggler-banner" role="status">
                        <div>⚠ ${stragglerCount} file${stragglerCount === 1 ? '' : 's'} in this folder ${stragglerCount === 1 ? 'is' : 'are'} tagged for a different TMDB show.</div>
-                       <span class="muted">Marked with a badge in the episode list below. If this is intentional (e.g. a follow-up show shares this folder), set a per-subfolder override so future scans tag those files correctly.</span>
+                       <span class="muted">They're marked in the episode list below.<button type="button" class="kh-q" data-help="folder_override" aria-label="About Files in another show's folder" title="About Files in another show's folder">?</button></span>
                        <div style="margin-top:0.6em;"><button class="tvsd-btn krevon-master-only" id="tvsd-override-btn">Set per-subfolder override…</button></div>
                    </div>`
                 : '';
@@ -701,7 +729,7 @@
                                     <button id="tvsd-tx-open" type="button">Convert episodes…</button>
                                 </div>
                             </div>
-                            <button class="tvsd-btn danger" id="tvsd-remove" type="button" title="Move every episode of this show to .Trash: out of the library, its sequences and schedules. Each file can be restored from Library Admin until .Trash is emptied.">Remove show…</button>
+                            <button class="tvsd-btn danger" id="tvsd-remove" type="button" title="Move every episode of this show to .Trash: out of the library, its sequences and schedules. Each file can be restored from Library Admin for 30 days (the server then empties them from .Trash).">Remove show…</button>
                         </div>
                     </div>
                 </div>
@@ -775,7 +803,7 @@
                                     </span>
                                     <span>Commercials at the end</span>
                                 </label>
-                                <div class="hint">Plays straight through on every station — no mid-show breaks; the whole commercial pod airs at the end of its block. For shows made without act breaks (HBO-style). Takes effect on the next schedule regeneration.</div>
+                                <div class="hint">Plays straight through; its commercials air at the end.<button type="button" class="kh-q" data-help="show_commercials_end" aria-label="About Commercials at the end" title="About Commercials at the end">?</button></div>
                             </div>
                         </div>
                     </div>
@@ -791,13 +819,7 @@
 
                 <div id="tvsd-tx-panel" class="krevon-master-only" aria-hidden="true">
                     <h2>Convert episodes</h2>
-                    <p class="tx-desc">
-                        Re-encode this show's episodes to a streaming-friendly container.
-                        Use this on shows that stutter during streaming playback (most often old DivX / Xvid AVIs).
-                        With <strong>Replace original</strong> on, each completed conversion swaps in-place
-                        — same library UUID, metadata, chapter markers preserved — and the source moves to a
-                        timestamped quarantine folder.
-                    </p>
+                    <p class="tx-desc">Re-encode this show's episodes, for ones that stutter while they play.<button type="button" class="kh-q" data-help="convert" aria-label="About converting" title="About converting">?</button></p>
                     <div class="tx-options-row">
                         <div class="field" style="flex:0 0 130px;">
                             <label for="tvsd-tx-format">Format</label>
@@ -844,6 +866,7 @@
                         <h2 style="margin:0 0 0.75em 0; font-size:1.05em;">Episodes</h2>
                         ${(d.seasons || []).length > 1 ? `<span class="small-link" id="tvsd-expand-all">Expand all</span>
                         <span class="small-link" id="tvsd-collapse-all">Collapse all</span>` : ''}
+                        ${noPosters ? `<button type="button" class="tvsd-btn" id="tvsd-fetch-posters" title="Ask TMDB now for every season without a poster">Get missing posters (${noPosters})</button>` : ''}
                     </div>
                     ${stragglerBanner}
                     ${seasonsHtml || '<em style="color:#6b7280;">No episodes scanned.</em>'}
@@ -911,6 +934,135 @@
             // Wire the Convert section (master-only; on players the
             // krevon-master-only class hides the whole panel).
             if (!isPlayer) wireConvertSection();
+
+            // Season posters: the button in a season's header (not the
+            // header's open/close) and "Get missing posters".
+            document.querySelectorAll('[data-season-poster]').forEach(btn => {
+                btn.addEventListener('click', (e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    openSeasonPosterModal(parseInt(btn.dataset.seasonPoster, 10));
+                });
+            });
+            const fetchBtn = document.getElementById('tvsd-fetch-posters');
+            if (fetchBtn) fetchBtn.addEventListener('click', fetchMissingPosters);
+        }
+
+        // ---- Season posters (2026-12-08) --------------------------------
+        // Every season says whether it has a poster; Poster… opens this:
+        // TMDB's posters for the season to pick from, an upload of your
+        // own (any show, matched to TMDB or not), or back to TMDB's.
+
+        async function fetchMissingPosters() {
+            const btn = document.getElementById('tvsd-fetch-posters');
+            if (btn) { btn.disabled = true; btn.textContent = 'Asking TMDB…'; }
+            try {
+                const r = await window.krevonApi.post(
+                    `library/tv-shows/${encodeURIComponent(currentTag)}/season-posters/fetch-missing`, {});
+                if (r.not_matched) {
+                    alertPoster("This show isn't matched on TMDB yet: set its TMDB show ID under Details, or use Poster… on a season to upload one.");
+                } else if (r.no_tmdb_key) {
+                    alertPoster('No TMDB key is set (System › API Keys). Use Poster… on a season to upload one.');
+                } else if (r.still_missing) {
+                    alertPoster(`${r.still_missing} season${r.still_missing === 1 ? '' : 's'} still without a poster: TMDB has none. Use Poster… on a season to upload one.`);
+                }
+            } catch (e) {
+                alertPoster(`Couldn't ask TMDB: ${e.message || e}`);
+            }
+            await loadDetail();
+        }
+
+        function alertPoster(msg) {
+            if (window.krevonToast) window.krevonToast(msg, 'info'); else alert(msg);
+        }
+
+        async function openSeasonPosterModal(season) {
+            const seasonRow = (currentDetail.seasons || []).find(x => x.season_number === season) || {};
+            const now = seasonRow.season_poster_url;
+            const html = `
+                <div class="tvsd-override-modal" id="tvsd-sp-modal">
+                    <div class="tvsd-override-card">
+                        <h3>Season ${season} poster</h3>
+                        <div class="tvsd-sp-now">
+                            ${now ? `<img src="${escapeHtml(now)}" alt="">` : '<div class="none">No poster</div>'}
+                            <div style="font-size:0.9em; color:var(--p-text-muted);">
+                                ${now ? 'This is the poster the TVs and the portal show for the season.'
+                                      : 'This season has no poster. Pick one below, or upload your own.'}
+                            </div>
+                        </div>
+                        <strong style="font-size:0.92em;">TMDB's posters for this season</strong>
+                        <div class="tvsd-sp-grid" id="tvsd-sp-grid"><em style="color:var(--p-text-muted);">Looking…</em></div>
+                        <div style="margin:0.8em 0;">
+                            <strong style="font-size:0.92em;">Or upload your own</strong> <span style="font-size:0.82em; color:var(--p-text-muted);">(JPG or PNG, up to 10 MB)</span>
+                            <div style="display:flex; gap:0.5em; align-items:center; margin-top:0.35em; flex-wrap:wrap;">
+                                <input type="file" id="tvsd-sp-file" accept=".jpg,.jpeg,.png">
+                                <button class="tvsd-btn" id="tvsd-sp-upload" type="button">Upload</button>
+                            </div>
+                        </div>
+                        <div class="tvsd-override-actions">
+                            ${currentDetail.tmdb_show_id
+                                ? `<button class="tvsd-btn" id="tvsd-sp-reset" type="button" title="Remove an uploaded or chosen poster and use TMDB's">Use TMDB's poster</button>`
+                                : (now ? `<button class="tvsd-btn" id="tvsd-sp-reset" type="button" title="Remove this season's poster">Remove poster</button>` : '')}
+                            <button class="tvsd-btn" id="tvsd-sp-close" type="button">Close</button>
+                        </div>
+                        <div class="ft-feedback" id="tvsd-sp-feedback"></div>
+                    </div>
+                </div>`;
+            const holder = document.createElement('div');
+            holder.innerHTML = html;
+            document.body.appendChild(holder.firstElementChild);
+            const modal = document.getElementById('tvsd-sp-modal');
+            const feedback = document.getElementById('tvsd-sp-feedback');
+            const base = `library/tv-shows/${encodeURIComponent(currentTag)}/seasons/${season}`;
+            const done = async () => { modal.remove(); await loadDetail(); };
+            document.getElementById('tvsd-sp-close').addEventListener('click', () => modal.remove());
+            modal.addEventListener('click', (e) => { if (e.target === modal) modal.remove(); });
+
+            document.getElementById('tvsd-sp-reset')?.addEventListener('click', async () => {
+                feedback.textContent = 'Asking TMDB…';
+                try {
+                    const r = await window.krevonApi.delete(`${base}/poster`);
+                    if (!r.poster_url) alertPoster("TMDB has no poster for this season: it has none now. Upload one if you like.");
+                    await done();
+                } catch (e) { feedback.textContent = `Couldn't reset: ${e.message || e}`; }
+            });
+
+            document.getElementById('tvsd-sp-upload').addEventListener('click', async () => {
+                const file = document.getElementById('tvsd-sp-file').files[0];
+                if (!file) { feedback.textContent = 'Choose a picture first.'; return; }
+                const fd = new FormData();
+                fd.append('file', file);
+                feedback.textContent = 'Uploading…';
+                try {
+                    const resp = await fetch(`/${base}/poster-upload`, { method: 'POST', body: fd });
+                    if (!resp.ok) {
+                        const j = await resp.json().catch(() => ({}));
+                        throw new Error(j.detail || `HTTP ${resp.status}`);
+                    }
+                    await done();
+                } catch (e) { feedback.textContent = `Couldn't upload: ${e.message || e}`; }
+            });
+
+            const grid = document.getElementById('tvsd-sp-grid');
+            try {
+                const r = await window.krevonApi.get(`${base}/poster-choices`);
+                const choices = r.choices || [];
+                if (!choices.length) {
+                    grid.innerHTML = `<em style="color:var(--p-text-muted);">${escapeHtml(r.why || "TMDB has no posters for this season.")}</em>`;
+                    return;
+                }
+                grid.innerHTML = choices.map((c, i) =>
+                    `<img src="${escapeHtml(c.preview)}" data-i="${i}" alt="" title="Use this poster">`).join('');
+                grid.querySelectorAll('img').forEach(img => img.addEventListener('click', async () => {
+                    feedback.textContent = 'Saving…';
+                    try {
+                        await window.krevonApi.post(`${base}/poster`, { url: choices[parseInt(img.dataset.i, 10)].url });
+                        await done();
+                    } catch (e) { feedback.textContent = `Couldn't save: ${e.message || e}`; }
+                }));
+            } catch (e) {
+                grid.innerHTML = `<em style="color:var(--p-text-muted);">Couldn't reach TMDB (${escapeHtml(e.message || String(e))}). You can still upload one.</em>`;
+            }
         }
 
         // -------------------------------------------------------------
@@ -1186,8 +1338,14 @@
         function renderSeason(season) {
             const sn = season.season_number;
             const label = sn === -1 || sn === null ? 'Unsorted' : `Season ${sn}`;
+            // Every real season shows its poster, or says it has none, with
+            // a button to fix it right here (2026-12-08).
+            const real = !(sn === -1 || sn === null);
             const sPoster = season.season_poster_url
                 ? `<img src="${escapeHtml(season.season_poster_url)}" alt="" class="season-poster">`
+                : (real ? `<span class="season-poster none" title="This season has no poster">No poster</span>` : '');
+            const posterBtn = real
+                ? `<button type="button" class="tvsd-btn poster-btn" data-season-poster="${sn}" title="Choose, upload or reset this season's poster">Poster…</button>`
                 : '';
             const missing = ((currentDetail.missing || {})[String(sn)] || []);
             // Real and missing episodes interleaved by number, so a gap
@@ -1207,6 +1365,7 @@
                     <summary class="tvsd-season-header">
                         ${sPoster}
                         <h3>${escapeHtml(label)}</h3>
+                        ${posterBtn}
                         ${flagged ? `<span class="flags">▲ ${flagged} to check</span>` : ''}
                         ${missing.length ? `<span class="missing-count" title="TMDB lists these; no file covers them">${missing.length} missing</span>` : ''}
                         <span class="meta">${season.episode_count} episode${season.episode_count === 1 ? '' : 's'}</span>
@@ -1292,11 +1451,17 @@
             const txStatus = `<span class="ep-tx-status krevon-master-only"
                                     data-realpath="${escapeHtml(ep.realpath)}"
                                     style="margin-left:0.5em; font-size:0.8em;"></span>`;
+            // "Wrong episode?": say which episode this file really is
+            // (krevon/episode_identity.py). Only where there is a number
+            // to change it from.
+            const wrongEp = (ep.season_number != null && ep.episode_number != null)
+                ? ` <span class="krevon-master-only tvsd-wrong-ep" data-identity="${escapeHtml(ep.realpath)}" title="This file is a different episode, or holds more than one: say which, and it is renamed to match">Wrong episode?</span>`
+                : '';
             return `
                 <tr data-realpath="${escapeHtml(ep.realpath)}"${rowCls} data-missing-still="${ep.episode_still_path ? 0 : 1}" data-missing-sub="${ep.has_sub ? 0 : 1}">
                     <td class="ep-num">${escapeHtml(epNum)}</td>
                     <td class="ep-still">${still}</td>
-                    <td class="ep-title">${escapeHtml(epTitle)} ${mismatchBadge}${enrichBadge}${chapterBadge}${contentBadge}${pinBadge}${txStatus}</td>
+                    <td class="ep-title">${escapeHtml(epTitle)} ${mismatchBadge}${enrichBadge}${chapterBadge}${contentBadge}${pinBadge}${txStatus}${wrongEp}</td>
                     <td class="ep-air">${escapeHtml(air)}</td>
                     <td style="text-align:center;">${ep.has_sub
                         ? '<span title="Has a subtitle sidecar" style="color:#5ad17a; font-weight:700;">CC</span>'
@@ -2179,7 +2344,7 @@
         // Remove show (2026-10-04: removing The Vampire Diaries
         // meant 22 single-episode retires). Preview first — files, size,
         // what's on the air, and any programming that names the show —
-        // then every episode to .Trash (each restorable until emptied).
+        // then every episode to .Trash (each restorable for 30 days).
         async function removeShowFlow() {
             const btn = document.getElementById('tvsd-remove');
             const orig = btn.textContent;
@@ -2197,7 +2362,7 @@
             const gb = p.bytes / 1e9;
             let msg = `Remove ${name} from the library?\n\n`
                 + `${p.files} episode file${p.files === 1 ? '' : 's'} (${gb >= 10 ? gb.toFixed(0) : gb.toFixed(1)} GB) `
-                + `go to .Trash, with their subtitles. Each can be restored from Library Admin until .Trash is emptied.`;
+                + `go to .Trash, with their subtitles. Each can be restored from Library Admin for 30 days.`;
             if (p.rules && p.rules.length) {
                 msg += `\n\n${p.rules.length} programming rule${p.rules.length === 1 ? '' : 's'} use this show — `
                     + `those slots fall back until you change them:\n`
@@ -2259,9 +2424,135 @@
             }
         }
 
+        // "Wrong episode?" (krevon/episode_identity.py): the file's owner
+        // says which episode it is, and the last one it holds when it
+        // holds more than one (a double-length file). The server renames
+        // the file to say so.
+        async function openEpisodeIdentity(realpath) {
+            const old = document.getElementById('tvsd-id-modal');
+            if (old) old.remove();
+            const holder = document.createElement('div');
+            holder.innerHTML = `
+                <div class="tvsd-override-modal" id="tvsd-id-modal">
+                    <div class="tvsd-override-card">
+                        <h3>Which episode is this file?</h3>
+                        <div id="tvsd-id-body" style="margin-top:0.6em;"><em style="color:var(--p-text-muted);">Looking…</em></div>
+                        <div class="tvsd-override-actions">
+                            <button class="tvsd-btn primary" id="tvsd-id-go" type="button" disabled>Rename it</button>
+                            <button class="tvsd-btn" id="tvsd-id-close" type="button">Close</button>
+                        </div>
+                        <div class="ft-feedback" id="tvsd-id-feedback" style="margin-top:0.5em;"></div>
+                    </div>
+                </div>`;
+            document.body.appendChild(holder.firstElementChild);
+            const modal = document.getElementById('tvsd-id-modal');
+            const close = () => modal.remove();
+            document.getElementById('tvsd-id-close').addEventListener('click', close);
+            modal.addEventListener('click', e => { if (e.target === modal) close(); });
+            const body = document.getElementById('tvsd-id-body');
+            const go = document.getElementById('tvsd-id-go');
+            const fb = document.getElementById('tvsd-id-feedback');
+            let d;
+            try {
+                d = await window.krevonApi.get(
+                    `library/tv-shows/${encodeURIComponent(currentTag)}/episode-identity?path=${encodeURIComponent(realpath)}`);
+            } catch (e) {
+                body.innerHTML = `<div style="color:var(--p-danger,#ff6b6b);">${escapeHtml(e.detail || e.message || String(e))}</div>`;
+                return;
+            }
+            const two = n => String(n).padStart(2, '0');
+            const name = e => `E${two(e.episode)} ${e.name || ''}`;
+            const firstOpts = d.episodes.map(e =>
+                `<option value="${e.episode}" ${e.held_by ? 'disabled' : ''} ${e.episode === d.is_now[0] ? 'selected' : ''}>${escapeHtml(name(e))}${e.held_by ? ' — another file' : ''}</option>`).join('');
+            const hints = [];
+            if (d.own_title) hints.push(`The file calls itself <strong>${escapeHtml(d.own_title)}</strong>.`);
+            if (d.minutes) hints.push(`It is ${d.minutes} minutes long.`);
+            body.innerHTML = `
+                <div style="font-size:0.9em; color:var(--p-text-muted); word-break:break-all;">${escapeHtml(d.file)}</div>
+                ${hints.length ? `<div style="margin-top:0.45em;">${hints.join(' ')}</div>` : ''}
+                ${d.locked ? '<div style="margin-top:0.6em; color:var(--p-warning,#ff9357);">This season’s numbering is locked as yours, so its files aren’t renamed.</div>' : ''}
+                <div class="tvsd-id-row" style="margin-top:0.9em;">
+                    <label for="tvsd-id-first">This file is</label>
+                    <select class="p-select" id="tvsd-id-first">${firstOpts}</select>
+                </div>
+                <div class="tvsd-id-row">
+                    <label for="tvsd-id-last">and it holds</label>
+                    <select class="p-select" id="tvsd-id-last"></select>
+                </div>
+                <div id="tvsd-id-why" style="display:none; font-size:0.88em; color:var(--p-warning,#ff9357); margin:0.2em 0 0.4em;"></div>
+                <div style="font-size:0.88em; color:var(--p-text-muted); margin-top:0.6em;">
+                    A double-length file with two episodes in it: pick the first one it holds, then the last.
+                    The file is renamed to say what it is, and its title and description follow.
+                    An episode another file has can’t be picked: fix that file first.
+                </div>`;
+            const first = document.getElementById('tvsd-id-first');
+            const last = document.getElementById('tvsd-id-last');
+            const through = () => {
+                const f = Number(first.value);
+                const keep = Number(last.value) || 0;
+                const opts = ['<option value="">just that episode</option>'];
+                let stop = null;
+                for (const e of d.episodes) {
+                    if (e.episode <= f || e.episode > f + d.max_held - 1) continue;
+                    if (e.held_by) { stop = e; break; }       // nothing past another file's episode
+                    opts.push(`<option value="${e.episode}">through ${escapeHtml(name(e))}</option>`);
+                }
+                last.innerHTML = opts.join('');
+                // Nothing to run on to: say why, and what to do instead
+                // (the first real use: the second list was opened first
+                // and offered one thing, with no word of why).
+                const why = document.getElementById('tvsd-id-why');
+                const here = d.episodes.find(e => e.episode === f);
+                if (opts.length === 1 && stop) {
+                    why.textContent = `It can’t run on from ${here ? name(here) : 'here'}: the next one, ${name(stop)}, is another file. `
+                        + 'If this file is really a different episode, change “This file is” first.';
+                    why.style.display = '';
+                } else if (opts.length === 1) {
+                    why.textContent = `${here ? name(here) : 'This'} is the last episode TMDB lists for the season, so there is nothing after it to hold.`;
+                    why.style.display = '';
+                } else {
+                    why.style.display = 'none';
+                }
+                const was = (f === d.is_now[0] && d.is_now[1] > d.is_now[0]) ? d.is_now[1] : keep;
+                if (was && last.querySelector(`option[value="${was}"]`)) last.value = String(was);
+                changed();
+            };
+            const changed = () => {
+                const f = Number(first.value), l = Number(last.value) || f;
+                go.disabled = d.locked || (f === d.is_now[0] && l === d.is_now[1]);
+            };
+            first.addEventListener('change', through);
+            last.addEventListener('change', changed);
+            through();
+            go.addEventListener('click', async () => {
+                go.disabled = true;
+                fb.className = 'ft-feedback';
+                fb.textContent = 'Renaming…';
+                try {
+                    const r = await window.krevonApi.post(
+                        `library/tv-shows/${encodeURIComponent(currentTag)}/episode-identity`,
+                        { path: realpath, first: Number(first.value), last: Number(last.value) || null });
+                    close();
+                    showBanner(`Done: it is now ${r.file}`, 'success');
+                    await loadDetail();
+                } catch (e) {
+                    fb.className = 'ft-feedback err';
+                    fb.textContent = e.detail || e.message || String(e);
+                    changed();
+                }
+            });
+        }
+
         // Capture phase so the row's own click (episode editor) never
         // sees a badge click.
         document.addEventListener('click', async (ev) => {
+            const idEl = ev.target.closest && ev.target.closest('[data-identity]');
+            if (idEl) {
+                ev.stopPropagation();
+                ev.preventDefault();
+                openEpisodeIdentity(idEl.getAttribute('data-identity'));
+                return;
+            }
             const pinEl = ev.target.closest && ev.target.closest('[data-unpin]');
             if (pinEl) {
                 ev.stopPropagation();

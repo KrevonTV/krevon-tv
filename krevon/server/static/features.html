@@ -24,6 +24,27 @@
       max-width: 820px;
     }
     .ft-card.disabled { opacity: 0.6; }
+    .ft-feedback:empty { display: none; }
+    .ft-find { max-width: 820px; margin: 0 0 0.8em; }
+    .ft-find input { width: 100%; }
+    .ft-tabs { display: flex; flex-wrap: wrap; gap: 0.3em; margin: 0 0 1.2em; max-width: 820px;
+      border-bottom: 1px solid var(--p-border); }
+    .ft-tab { background: none; border: 0; border-bottom: 2px solid transparent; color: var(--p-text-muted);
+      padding: 0.55em 0.8em; font: inherit; font-weight: 600; cursor: pointer; margin-bottom: -1px; }
+    .ft-tab:hover { color: var(--p-text); }
+    .ft-tab.active { color: var(--p-text); border-bottom-color: var(--p-accent, #4a90e2); }
+    .ft-tabs.finding .ft-tab { opacity: 0.45; }
+    .ft-children { margin-top: 0.8em; padding-top: 0.6em; border-top: 1px solid var(--p-border); }
+    .ft-subrow { display: flex; align-items: center; gap: 1em; padding: 0.45em 0 0.45em 0.9em;
+      border-left: 2px solid var(--p-border); }
+    .ft-subrow .ft-text { flex: 1 1 auto; }
+    .ft-subrow .ft-name { font-size: 0.98em; }
+    .ft-children .ft-children { margin: 0.2em 0 0.4em 1.2em; padding-top: 0; border-top: 0; }
+    .ft-children .ft-card { background: none; border: 0; padding: 0.4em 0 0.4em 0.9em; margin: 0;
+      border-left: 2px solid var(--p-border); border-radius: 0; max-width: none; }
+    .ft-num { width: 6em; }
+    h2.ft-group { margin: 1.8em 0 0.7em; font-size: 1.15em; display: flex; align-items: center; }
+    h3.ft-sub { margin: 1.2em 0 0.6em; font-size: 1em; display: flex; align-items: center; }
     .ft-row {
       display: flex; align-items: center; gap: 1em;
     }
@@ -67,76 +88,122 @@
 </head>
 <body>
 <script src="/static/krevon_client.js"></script>
-<script src="/static/common.js?v=portal81"></script>
+<script src="/static/common.js?v=portal102"></script>
+<script src="/static/help_panel.js"></script>
+<script src="/static/help_topics.js"></script>
+<script src="/static/advanced_settings.js"></script>
 <script>
 document.addEventListener('DOMContentLoaded', async () => {
+  // Every on/off for the house, grouped (2026-12-09: the switches that
+  // lived on other pages moved here; the long text went into the "?"
+  // panel, help_topics.js). A switch with `ext` keeps its own API (its
+  // page's settings use the same one); the rest are main_config features.
+  const api = async (method, path, body) => {
+    const r = await fetch(path, {method, credentials: 'same-origin',
+      headers: body ? {'Content-Type': 'application/json'} : {},
+      body: body ? JSON.stringify(body) : undefined});
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(j.detail || r.statusText);
+    return j;
+  };
+  const ext = (path, field, setPath) => ({
+    get: async () => (await api('GET', path))[field] !== false,
+    set: on => api('PUT', setPath || path, {[field]: on}),
+  });
+  let HOUSE = {};
+  const help = (id, label) => (window.krevonHelp ? window.krevonHelp.button(id, label) : '');
+  // tab: where a feature sits; parent: the feature whose card it is in
+  // (shown while that one is on).
   const FEATURES = [
-    {
-      key: 'ppv',
-      name: 'Pay-Per-View',
-      desc: 'Browse + rent movies on the PPV channel using the credit ledger.',
-      channelHint: 'Channel 3',
-    },
-    {
-      key: 'games',
-      name: 'Game Rentals',
-      desc: 'NES + SNES (and any future systems) emulator rentals via the Games channel.',
-      channelHint: 'Channel 4 (browser) + per-game session channels 401–410',
-    },
-    {
-      key: 'music',
-      name: 'Music Channels',
-      desc: 'Custom music stations (network_type = music) with album art + cover playback.',
-      channelHint: 'Krevon Music on channel 6 + any station you create as type=music',
-    },
-    {
-      key: 'tvshows',
-      name: 'TV Shows',
-      desc: 'On-demand TV Shows hub on the TV: browse your library, resume where you left off, and binge with autoplay + an Up Next card. The Continue Watching rail + show pages stay in the admin portal too.',
-      channelHint: 'Channel 5',
-    },
-    {
-      key: 'loudness',
-      name: 'Loudness Leveling',
-      desc: 'Broadcast-style audio normalization across the whole house: rides the gain toward a target loudness so suddenly-loud commercials get pulled down to program level within a fraction of a second, with a true-peak limiter so nothing clips. Non-destructive (a playback-time filter — source files are never touched). Set the LUFS target on the Live TV settings page (default −24, the US broadcast / CALM Act standard).',
-      channelHint: 'Audio · Live TV (browser channels) + all on-device TV players',
-    },
-    {
-      key: 'commercial_era_match',
-      name: 'Era-Matched Commercials',
-      desc: 'Period-match commercial breaks to the show airing: a 1985 program pulls 1980s ads, an early-2000s show pulls 2000s ads. Each show’s decade comes from its release year / first-air date; ads carry a decade in the Commercial Vault. Falls back to nearby decades (then any ad) so breaks never go silent, and era-neutral ads play for anything. House-wide default — a station can override it. Only affects FUTURE generations; existing schedules keep their ads until they regenerate.',
-      channelHint: 'Programming · every station that airs commercials',
-    },
-    {
-      key: 'legacy_grid',
-      name: 'Legacy Grid Editor',
-      desc: 'The original drag-and-drop schedule grid. Every station schedules through Lineup rules now — turn this off to remove the Grid tab from the Schedule pages and block the editor for every user (this Features page can always turn it back on). Changes nothing on air.',
-      channelHint: 'Schedule · Grid (legacy) tab',
-    },
-    {
-      key: 'studio',
-      name: 'Studio Channel',
-      desc: 'The on-TV station manager on channel 99 — browse your stations and their rule lineups from the couch, pause/resume shows, restart a series, rebuild a schedule; locked behind a 4-digit Studio PIN (set on first use from the TV). Off hides the channel from the guide; the number stays reserved.',
-      channelHint: 'Channel 99',
-    },
+    // Movies (2026-12-12): the channel, and under it PPV (pay-per-view), which
+    // makes the channel a rental one (the key names are from when the
+    // channel was only that: "ppv" is the channel, "ppv_credits" the rentals).
+    {key: 'ppv', tab: 'channels', name: 'Movies', line: 'Your movies on channel 3.'},
+    {key: 'ppv_credits', parent: 'ppv', name: 'PPV', line: 'Pay-per-view: a movie costs credits from a weekly allowance (off: a Movies hub, and every movie plays).',
+     ext: {get: async () => HOUSE.ppv_credits_enabled !== false,
+           set: on => api('POST', '/ppv/credits/settings', {enabled: on})}},
+    {key: 'ppv_stream', parent: 'ppv', name: 'Movies in a browser', line: 'Play movies in a web browser.',
+     ext: ext('/system/ppv/stream/config', 'enabled')},
+    {key: 'games', tab: 'channels', name: 'Game Rentals', line: 'Rent console games on channel 4.'},
+    {key: 'game_credits', parent: 'games', name: 'Credits', line: 'Rentals cost credits from a weekly allowance (off: free).',
+     ext: {get: async () => HOUSE.game_credits_enabled !== false,
+           set: on => api('POST', '/games/credits/settings', {enabled: on})}},
+    {key: 'tvshows', tab: 'channels', name: 'TV Shows', line: 'Your library on demand on channel 5.'},
+    {key: 'theme_music', parent: 'tvshows', name: 'Theme music', line: 'A show\'s theme plays quietly while its page is open on a TV (a theme.mp3 in the show\'s folder). Each TV has its own switch too.'},
+    {key: 'music', tab: 'channels', name: 'Music', line: 'Krevon Music on channel 6, and music channels of your own.'},
+    {key: 'weather', tab: 'channels', name: 'Weather', line: 'Your local weather on channel 2, and severe-weather alerts on the TVs.'},
+    {key: 'studio', tab: 'channels', name: 'Studio', line: 'Run your stations from the TV on channel 99.'},
+    {key: 'adult', tab: 'channels', name: 'Adult channels', line: 'Channels from your adult folder, behind a PIN.'},
+    {key: 'livetv', tab: 'playback', name: 'Live TV in a browser', line: 'Watch any channel in a web browser.',
+     ext: ext('/system/livetv/config', 'livetv_enabled')},
+    {key: 'loudness', tab: 'playback', name: 'Loudness leveling', line: 'Commercials play at the same volume as the shows.'},
+    {key: 'commercial_era_match', tab: 'commercials', name: 'Era-matched commercials', line: 'Breaks pull commercials from the show\'s decade.'},
+    {key: 'youtube_import', tab: 'commercials', name: 'YouTube import', line: 'Import commercials from YouTube in the Commercial Vault.'},
+    {key: 'auto_extend', tab: 'schedules', name: 'Schedules extend themselves', line: 'Every schedule is kept a few days ahead.',
+     ext: ext('/system/auto-extend/config', 'enabled')},
+    {key: 'legacy_grid', tab: 'schedules', name: 'Legacy grid editor', line: 'The old drag-and-drop schedule grid.'},
+    {key: 'bonjour', tab: 'network', name: 'Found on the home network', line: 'TVs and apps find this server without an address.',
+     ext: {get: async () => HOUSE.bonjour_enabled !== false,
+           set: on => api('PUT', '/system/settings', {bonjour_enabled: on})}},
+    {key: 'away_net', tab: 'network', name: 'Away from home', line: 'This server on your own Tailscale network: reached from anywhere, nothing opened on your router.'},
+    {key: 'address_switching', tab: 'network', name: 'Following the server', line: 'TVs and phones use the right address by themselves: at home, away, or one of your own.'},
+    {key: 'direct_address', tab: 'network', name: 'Direct address', line: 'Watch in a browser from anywhere, at a name of your own. For someone with a domain name and a router they can set up.',
+     ext: {get: async () => (await api('GET', '/system/direct')).wanted === true,
+           set: on => api('PUT', '/system/direct', {enabled: on})}},
+    // No switch (fixed): it is how a server works. The card lists what was refused.
+    {key: 'known_callers', tab: 'advanced', name: 'Known devices only', fixed: true, line: 'Only signed-in people and the TVs and phones you paired get anything from this server. Always on.',
+     ext: {get: async () => { await api('GET', '/system/known-callers'); return true; }}},
+    {key: 'tuner', tab: 'network', name: 'Plex and Jellyfin', line: 'Your channels in Plex and Jellyfin, as a TV tuner.',
+     ext: ext('/system/tuner', 'enabled')},
+    {key: 'incoming', topic: 'incoming_switch', tab: 'library', name: 'Uploads', line: 'New episodes copied into the uploads folder are filed into the library.',
+     ext: {get: async () => HOUSE.incoming_enabled !== false,
+           set: on => api('PUT', '/system/settings', {'incoming.enabled': on})}},
+    {key: 'subtitles', tab: 'library', name: 'Subtitle downloads', line: 'Fetch missing subtitles from OpenSubtitles.',
+     ext: ext('/system/subtitles', 'enabled')},
+    {key: 'lyrics_lookup', tab: 'library', name: 'Lyrics lookup', line: 'Find lyrics for songs that have none on LRCLIB, and save them beside the songs.'},
+    {key: 'artist_bios', tab: 'library', name: 'Artist bios', line: 'An artist with no description gets a short one from Wikipedia. What you write yourself is never replaced.'},
   ];
 
+  // A feature: its switch, then (while it is on) what belongs to it,
+  // its own sub-switches each followed by theirs.
+  const extraFor = key => { const x = EXTRA[key]; return typeof x === 'function' ? x() : (x || ''); };
+  const childrenOf = key => FEATURES.filter(f => f.parent === key);
+  const subRow = f => `
+      <div class="ft-subrow" id="ft-card-${f.key}">
+        <div class="ft-text">
+          <div class="ft-name">${f.name}${help(f.topic || f.key, f.name)}</div>
+          <div class="ft-desc">${f.line || ''}</div>
+        </div>
+        <label class="ft-toggle">
+          <input type="checkbox" id="ft-toggle-${f.key}" data-feature="${f.key}">
+          <span class="slider"></span>
+        </label>
+      </div>
+      <div class="ft-feedback" id="ft-feedback-${f.key}"></div>
+      ${inner(f.key)}`;
+  const inner = key => {
+    const html = childrenOf(key).map(subRow).join('') + extraFor(key);
+    // A fixed feature has no switch to open them with: always shown.
+    const fixed = (FEATURES.find(f => f.key === key) || {}).fixed;
+    return html.trim() ? `<div class="ft-children" id="ft-children-${key}"${fixed ? '' : ' hidden'}>${html}</div>` : '';
+  };
   const featureCard = f => `
       <div class="ft-card" id="ft-card-${f.key}">
         <div class="ft-row">
           <div class="ft-text">
-            <div class="ft-name">${f.name}</div>
-            <div class="ft-desc">${f.desc}</div>
-            <div class="ft-channel-hint">${f.channelHint}</div>
+            <div class="ft-name">${f.name}${help(f.topic || f.key, f.name)}</div>
+            <div class="ft-desc">${f.line || f.desc || ''}</div>
           </div>
-          <label class="ft-toggle">
+          ${f.fixed ? '' : `<label class="ft-toggle">
             <input type="checkbox" id="ft-toggle-${f.key}" data-feature="${f.key}">
             <span class="slider"></span>
-          </label>
+          </label>`}
         </div>
         <div class="ft-feedback" id="ft-feedback-${f.key}"></div>
+        ${inner(f.key)}
       </div>
     `;
+  const tabCards = tab => FEATURES.filter(f => f.tab === tab && !f.parent).map(featureCard).join('');
 
   // Background work (system/background). The switch is ON when the job
   // runs the standard way. A small server's first setup may start a job
@@ -146,27 +213,27 @@ document.addEventListener('DOMContentLoaded', async () => {
     {
       key: 'livetv',
       name: 'Live TV in a browser: standard size',
-      desc: 'Each channel watched in a browser is re-encoded on this server, and so is a show or movie played in a browser. On: up to 2 at a time at 1280x720. Off: 1 at a time at 960x540, which a small server keeps up with. Fine-tune on Stream Settings.',
+      desc: 'Two channels at 720p (off: one at 540p).',
     },
     {
       key: 'subtitle_ocr',
       name: 'Subtitle text from pictures',
-      desc: 'Reads picture-based subtitle tracks (Blu-ray subtitles) into text subtitle files beside the video, for files that have no text subtitles. Heavy on the CPU while it runs.',
+      desc: 'Text subtitles from picture-based tracks.',
     },
     {
       key: 'media_segments',
       name: 'Intro and credits detection: any time',
-      desc: 'Finds where intros, recaps and credits start in each episode, for skipping and for the end of a show. On: works whenever new episodes arrive. Off: works only overnight (01:00&ndash;07:00, server time).',
+      desc: 'Off: overnight only.',
     },
     {
       key: 'content_verify',
       name: 'Episode check: any time',
-      desc: 'Checks from its transcript that each episode file is the episode its name says, and puts right the titles and numbers it is sure of. Needs transcripts. On: works whenever there is something to check. Off: works only overnight (01:00&ndash;07:00, server time).',
+      desc: 'Off: overnight only.',
     },
     {
       key: 'chapter_detection',
       name: 'Chapter detection: any time',
-      desc: 'Finds the commercial-break points in new files after each library scan. On: right after the scan. Off: only overnight (01:00&ndash;07:00, server time), for everything the day&rsquo;s scans added.',
+      desc: 'Off: overnight only.',
     },
   ];
 
@@ -174,7 +241,7 @@ document.addEventListener('DOMContentLoaded', async () => {
       <div class="ft-card" id="ft-card-bg-${b.key}">
         <div class="ft-row">
           <div class="ft-text">
-            <div class="ft-name">${b.name}</div>
+            <div class="ft-name">${b.name}${help('bg-' + b.key, b.name)}</div>
             <div class="ft-desc">${b.desc}</div>
             <div class="ft-channel-hint" id="bg-now-${b.key}">Loading status&hellip;</div>
             <div class="ft-channel-hint" id="bg-profile-${b.key}" hidden></div>
@@ -188,158 +255,10 @@ document.addEventListener('DOMContentLoaded', async () => {
       </div>
     `;
 
-  const content = `
-    <nav class="p-subnav" aria-label="Server sections">
-            <a href="/static/clients.html" data-cap="system.clients" class="p-subnav-link">Health</a>
-            <a href="/static/users.html" class="p-subnav-link krevon-admin-only" style="display:none">Users</a>
-            <a href="/static/features.html" data-cap="system.features" class="p-subnav-link active">Features</a>
-            <a href="/static/api_keys.html" data-cap="system.features" class="p-subnav-link">API Keys</a>
-            <a href="/static/backups.html" data-cap="system.backups" class="p-subnav-link">Backups</a>
-            <a href="/static/logs.html" data-cap="system.logs" class="p-subnav-link">Logs</a>
-        </nav>
-    <div class="p-page-title">
-      <div>
-        <h1>Features</h1>
-        <p class="desc">Turn entire feature areas on or off across this Krevon server.</p>
-      </div>
-    </div>
-
-
-    <div style="background:var(--p-bg-tint); border:1px solid var(--p-border); border-radius:6px; padding:0.9em 1.1em; margin-bottom:1em; max-width:820px; font-size:0.9em; color:var(--p-text);">
-      <strong>How disabling works:</strong>
-      The feature's nav link disappears from the admin portal and the corresponding channel(s)
-      are hidden from every player's on-TV guide. The reserved channel <em>number</em> stays claimed
-      so no other station accidentally takes it &mdash; flip the toggle back on later and the
-      channel reappears with its content intact.
-    </div>
-
-    ${FEATURES.map(featureCard).join('')}
-    <div id="ft-addon-cards"></div>
-
-    <h2 style="margin-top:2em;">Scheduling</h2>
-    <p class="desc" style="max-width:820px;">
-      Cross-station scheduling defaults. Per-station overrides
-      (where supported) live on each station's edit page and take
-      precedence over these defaults.
-    </p>
-    <div class="ft-card" id="ft-card-fallback-tag">
-      <div class="ft-row" style="align-items:flex-start;">
-        <div class="ft-text">
-          <div class="ft-name">Global fallback content</div>
-          <div class="ft-desc">
-            When the schedule generator would emit an unauthored
-            off-air slot &mdash; an empty day_block cell, a sequence
-            with no eligible episodes left, a tag whose pool can't
-            deliver, or a slot displaced by an extending override
-            &mdash; it pulls from this tag's pool instead. Authored
-            off-air (<code>event=offair</code> / <code>event=signoff</code>)
-            stays as the operator authored it. Per-station fallbacks
-            on the Station edit page override this default.
-            <br><br>
-            <strong>Recommended:</strong> a "filler" tag mixing
-            short clips (under 30&nbsp;min) and longer fill (30–60&nbsp;min)
-            so the picker has options for any gap size. Bumps, classic
-            shorts, and music videos work well.
-          </div>
-          <div class="ft-channel-hint">main_config: <code>fallback_tag_id</code></div>
-          <div style="margin-top:0.85em;">
-            <select id="ft-fallback-select" class="p-select"
-                    style="min-width: 320px;">
-              <option value="">(none — off-air on unauthored gaps)</option>
-            </select>
-          </div>
-        </div>
-      </div>
-      <div class="ft-feedback" id="ft-feedback-fallback-tag"></div>
-    </div>
-
-    <h2 style="margin-top:2em;">Local LLM</h2>
-    <p class="desc" style="max-width:820px;">
-      Optional, and everything runs on your own computers. Whisper turns
-      the speech in your library into transcripts; a language model you
-      run with Ollama then reads them to judge commercial breaks,
-      translate subtitles and name commercials. Intro, recap and credits
-      detection and commercial breaks work without these. A switch takes
-      effect within about 30 seconds &mdash; no restart needed.
-    </p>
-    <div class="ft-feedback err" id="localai-standing-still" hidden></div>
-    <div class="ft-card" id="ft-card-localai-transcripts">
-      <div class="ft-row">
-        <div class="ft-text">
-          <div class="ft-name">Whisper Transcription</div>
-          <div class="ft-desc">
-            Transcribes the episodes, movies and commercials in the
-            library with Whisper, on an NVIDIA graphics card when there is
-            one, else on the processor (slower; it works through the
-            library over days). Everything else in this section reads the
-            transcripts. The speech model (about 1.6 GB) is downloaded on
-            first use.
-          </div>
-          <div class="ft-channel-hint" id="localai-transcripts-status">Loading status&hellip;</div>
-          <div class="ft-channel-hint" id="localai-transcripts-profile" hidden></div>
-        </div>
-        <label class="ft-toggle">
-          <input type="checkbox" id="ft-toggle-localai-transcripts">
-          <span class="slider"></span>
-        </label>
-      </div>
-      <div class="ft-feedback" id="ft-feedback-localai-transcripts"></div>
-    </div>
-    <div class="ft-card" id="ft-card-localai-judge">
-      <div class="ft-row">
-        <div class="ft-text">
-          <div class="ft-name">Language model (Ollama)</div>
-          <div class="ft-desc">
-            A model you run with Ollama reads the transcripts: it judges
-            each candidate commercial break (act break, scene change or
-            the middle of a scene), translates subtitles for episodes not
-            in English, and names commercials. Install Ollama on this
-            computer or another one, pull the model, and enter its address
-            below. Without it these jobs wait; nothing else changes.
-          </div>
-          <div class="ft-channel-hint" id="localai-judge-status">Loading status&hellip;</div>
-          <div class="ft-llm-form" style="display:flex; flex-wrap:wrap; gap:0.6em; align-items:flex-end; margin-top:0.7em;">
-            <label style="display:flex; flex-direction:column; gap:0.2em;">
-              <span class="ft-channel-hint">Ollama address</span>
-              <input type="text" id="localai-llm-endpoint" class="p-input" style="width:16em;" placeholder="http://127.0.0.1:11434">
-            </label>
-            <label style="display:flex; flex-direction:column; gap:0.2em;">
-              <span class="ft-channel-hint">Model</span>
-              <input type="text" id="localai-llm-model" class="p-input" style="width:16em;" placeholder="qwen2.5:14b-instruct-q4_K_M">
-            </label>
-            <button type="button" class="p-btn p-btn-outline" id="localai-llm-test">Test</button>
-            <button type="button" class="p-btn p-btn-primary" id="localai-llm-save">Save</button>
-          </div>
-          <div class="ft-channel-hint" id="localai-llm-result"></div>
-        </div>
-        <label class="ft-toggle">
-          <input type="checkbox" id="ft-toggle-localai-judge">
-          <span class="slider"></span>
-        </label>
-      </div>
-      <div class="ft-feedback" id="ft-feedback-localai-judge"></div>
-    </div>
-
-    <h2 style="margin-top:2em;">Background work</h2>
-    <p class="desc" style="max-width:820px;">
-      Work this server does besides playing to the TVs (the TVs play the
-      files directly, so none of this affects them). On a small server
-      &mdash; a NAS, or a machine with few cores, little memory or no
-      hardware video encoder &mdash; some of it starts off or limited when
-      the server is first set up; the card says so. Switch a card on to
-      run that work the standard way.
-    </p>
-    <div class="ft-channel-hint" id="bg-host" style="max-width:820px; margin-bottom:1em;"></div>
-    ${BACKGROUND.map(backgroundCard).join('')}
-
-    <h2 style="margin-top:2em;">Weather</h2>
-    <p class="desc" style="max-width:820px;">
-      Channel 2 — Krevon Weather. Location drives every slide: current
-      conditions, 5-day forecast, regional cities, almanac, and the
-      labeled radar map. Powered by Open-Meteo (data) + RainViewer
-      (radar) + Natural Earth (maps + cities). Set it to the town you
-      live in.
-    </p>
+  // Parts of the page that sit inside a feature's card, shown while it is
+  // on (2026-12-09: a feature's own settings beside its switch).
+  const EXTRA = {
+    weather: `
     <div class="ft-card" id="ft-card-weather">
       <!-- Primary input: city search. Hits master's geocoding proxy
            (Open-Meteo) and presents matches in a dropdown. Selecting
@@ -385,9 +304,9 @@ document.addEventListener('DOMContentLoaded', async () => {
         </div>
       </details>
 
+      <div class="ft-desc" id="wx-unsaved" style="display:none; margin-top:1em;">Not saved yet: this is the built-in place, shown so the boxes aren&rsquo;t empty. Press Save to use it, or find your city above. Until a place is saved the server doesn&rsquo;t fetch the weather ahead of time, so the Weather channel is slow the first time it is opened.</div>
       <div style="margin-top:1.2em; display:flex; gap:0.8em; align-items:center;">
         <button id="wx-save" class="pure-button pure-button-primary">Save</button>
-        <span class="ft-channel-hint" style="margin-top:0;">main_config: <code>weather</code></span>
       </div>
       <div class="ft-feedback" id="ft-feedback-weather"></div>
     </div>
@@ -418,102 +337,235 @@ document.addEventListener('DOMContentLoaded', async () => {
       }
     </style>
 
-    <h2 style="margin-top:2em;">Credits</h2>
-    <p class="desc" style="max-width:820px;">
-      Weekly credit allowances for the two credit pools. Every viewer
-      resets to these amounts on Monday at midnight. Bonuses granted
-      via the &quot;Grant Bonus Credits&quot; buttons stack on top of the
-      weekly allowance for the current week only and don&apos;t carry
-      over to the next reset.
-    </p>
-    <div class="ft-card" id="ft-card-credits">
-      <div class="ft-row" style="align-items:flex-start; flex-wrap:wrap; gap:1.5em;">
-        <div class="ft-text" style="flex:1; min-width:280px;">
-          <div class="ft-name">Pay-per-view weekly allowance</div>
-          <div class="ft-desc">
-            How many PPV rentals each viewer gets per week. Changes
-            apply to the next weekly reset; in-progress weeks keep the
-            balance they were issued.
-          </div>
-          <div class="ft-channel-hint">main_config: <code>ppv_credits_per_week</code></div>
-          <div style="margin-top:0.85em; display:flex; gap:0.5em; align-items:center;">
-            <input type="number" id="cr-ppv" class="p-input"
-                   min="0" max="999" step="1"
-                   style="width:100px;"
-                   autocomplete="off">
-            <span style="color:var(--p-text-muted); font-size:0.9em;">credits / week</span>
-          </div>
-        </div>
-        <div class="ft-text" style="flex:1; min-width:280px;">
-          <div class="ft-name">Games weekly allowance</div>
-          <div class="ft-desc">
-            How many game rentals each viewer gets per week. Separate
-            pool from PPV &mdash; the two balances don&apos;t share.
-          </div>
-          <div class="ft-channel-hint">main_config: <code>game_weekly_allowance</code></div>
-          <div style="margin-top:0.85em; display:flex; gap:0.5em; align-items:center;">
-            <input type="number" id="cr-game" class="p-input"
-                   min="0" max="999" step="1"
-                   style="width:100px;"
-                   autocomplete="off">
-            <span style="color:var(--p-text-muted); font-size:0.9em;">credits / week</span>
-          </div>
-        </div>
-      </div>
-      <div style="margin-top:1em; display:flex; gap:0.6em; align-items:center;">
-        <button id="cr-save" class="p-btn p-btn-primary">Save</button>
-      </div>
-      <div class="ft-feedback" id="ft-feedback-credits"></div>
-    </div>
-
-    <h2 style="margin-top:2em;">Library scanner</h2>
-    <p class="desc" style="max-width:820px;">
-      Advanced toggles that affect how the library scanner detects file
-      changes on disk. Defaults are tuned for the common case &mdash;
-      flip these on only if the description matches your situation.
-    </p>
-    <div class="ft-card" id="ft-card-partial-hash">
-      <div class="ft-row">
+    `,
+    ppv_credits: `
+      <div class="ft-subrow">
         <div class="ft-text">
-          <div class="ft-name">Content fingerprints</div>
-          <div class="ft-desc">
-            Compute a small partial hash (first 64KB + last 64KB + size) on every file in
-            the library. Used as a tiebreaker when the rename detector finds two files with
-            the same size and modification time. Recommended for libraries where filenames
-            change often or where files frequently share size + mtime by coincidence.
-            Disabled by default. <strong>Cost:</strong> a few extra ms per new file at scan
-            time. Existing files are hashed lazily as the scanner re-touches them.
-          </div>
-          <div class="ft-channel-hint">main_config: <code>library.partial_hash_enabled</code></div>
+          <div class="ft-name">Weekly allowance${help('credit_allowances', 'weekly allowances')}</div>
+          <div class="ft-desc">Movie rentals per viewer, each week.</div>
         </div>
-        <label class="ft-toggle">
-          <input type="checkbox" id="ft-toggle-partial-hash" data-library-setting="partial_hash_enabled">
-          <span class="slider"></span>
-        </label>
+        <input type="number" id="cr-ppv" class="p-input ft-num" min="0" max="999" step="1" autocomplete="off">
       </div>
-      <div class="ft-feedback" id="ft-feedback-partial-hash"></div>
+      <div class="ft-feedback" id="ft-feedback-cr-ppv"></div>`,
+    game_credits: `
+      <div class="ft-subrow">
+        <div class="ft-text">
+          <div class="ft-name">Weekly allowance${help('credit_allowances', 'weekly allowances')}</div>
+          <div class="ft-desc">Game rentals per viewer, each week.</div>
+        </div>
+        <input type="number" id="cr-game" class="p-input ft-num" min="0" max="999" step="1" autocomplete="off">
+      </div>
+      <div class="ft-feedback" id="ft-feedback-cr-game"></div>`,
+    livetv: () => backgroundCard(BACKGROUND[0]),
+    lyrics_lookup: `
+      <div class="ft-subrow">
+        <div class="ft-text">
+          <div class="ft-desc" id="lyr-counts">Counting&hellip;</div>
+          <div class="ft-desc" id="lyr-note" hidden></div>
+        </div>
+      </div>`,
+    away_net: `
+      <div class="ft-subrow">
+        <div class="ft-text">
+          <div class="ft-desc" id="away-state">Checking&hellip;</div>
+          <div id="away-setup" hidden style="margin-top:0.8em; max-width:680px;">
+            <div class="ft-desc" id="away-setup-why" style="margin-bottom:0.6em;"></div>
+            <ol class="ft-desc" style="margin:0 0 0.8em 1.2em; padding:0; line-height:1.9;">
+              <li>Tailscale is a private network between your own devices. If you have no account, <a href="https://login.tailscale.com/start" target="_blank" rel="noopener">make one</a>: it is free for a household, and you can sign in with Google, Apple or Microsoft.</li>
+              <li><a class="pure-button" href="https://login.tailscale.com/admin/settings/keys" target="_blank" rel="noopener">Open Tailscale&rsquo;s Keys page</a> It opens in a new tab.</li>
+              <li>The page has two boxes. In the second one, <b>API access tokens</b>, press <b>Generate access token&hellip;</b> (not &ldquo;Generate auth key&rdquo; in the first box). It asks how long the token should last: the shortest choice is fine, the server needs it for a minute.</li>
+              <li>Tailscale shows a long line of letters that begins <code>tskey-api-</code>. Copy it (it is shown only once), come back to this page, paste it below and press Set up.</li>
+            </ol>
+            <div style="display:flex; gap:0.6em; align-items:center;">
+              <input type="text" id="away-token" name="krevon-tailscale-token" data-no-autofill class="p-input" style="flex:1; -webkit-text-security:disc;" placeholder="tskey-api-&hellip;"
+                     data-1p-ignore data-lpignore="true" data-bwignore data-form-type="other"
+                     autocomplete="off" spellcheck="false">
+              <button id="away-auto-go" class="pure-button pure-button-primary">Set up</button>
+            </div>
+            <div class="ft-channel-hint" style="margin-top:0.6em;">That line is a pass that lets this server set itself up on your network. The server uses it once and forgets it: it gives itself, and each TV and phone you pair, a place there that never runs out. You will not be asked for it again.</div>
+          </div>
+          <div id="away-where" hidden style="margin-top:0.6em;">
+            <div class="ft-desc">Address away from home: <code id="away-address"></code></div>
+            <div class="ft-desc" id="away-https-row" hidden>In a browser on your Tailscale network: <code id="away-https"></code></div>
+            <div class="ft-desc" id="away-auto-done" hidden style="margin-top:0.5em;">TVs and phones you pair join by themselves, as &ldquo;krevon-&rdquo; and their name. Nothing runs out.</div>
+            <div class="ft-desc" id="away-devices" hidden style="margin-top:0.5em;"></div>
+            <div class="ft-channel-hint" id="away-expires" hidden style="margin-top:0.6em;"></div>
+          </div>
+          <div id="away-invites" hidden style="margin-top:1.3em; max-width:680px;">
+            <div class="ft-desc" style="font-weight:600;">Invite a device that isn&rsquo;t at home</div>
+            <div class="ft-desc" style="margin:0.3em 0 0.7em;">A TV or phone that has never been on your home network has no way to find this server. Make an invite and send it to whoever has the device. They install Krevon, choose &ldquo;I have an invite&rdquo; and paste it, or point their phone at the picture. It lets one device in, once.</div>
+            <div style="display:flex; gap:0.6em; align-items:center; flex-wrap:wrap;">
+              <input type="text" id="away-invite-name" class="p-input" style="flex:1; min-width:14em;" maxlength="60"
+                     placeholder="Who it is for, for example: Mom&rsquo;s iPhone" autocomplete="off">
+              <button id="away-invite-make" class="pure-button pure-button-primary">Make an invite</button>
+            </div>
+            <div id="away-invite-person-row" style="margin-top:0.6em; display:none; gap:0.6em; align-items:center; flex-wrap:wrap;">
+              <label class="ft-desc" for="away-invite-person" style="margin:0;">For a phone, signed in as</label>
+              <select id="away-invite-person" class="p-input" style="min-width:12em;"></select>
+            </div>
+            <div class="ft-channel-hint" id="away-invite-person-note" hidden style="margin-top:0.4em;">Pick a person and their phone is signed in as them, with nothing to type. Leave it for a TV.</div>
+            <div id="away-invite-list" style="margin-top:0.9em;"></div>
+          </div>
+          <div id="away-public" hidden style="margin-top:1.5em; max-width:680px;">
+            <div style="display:flex; align-items:center; gap:0.8em;">
+              <div class="ft-desc" style="font-weight:600; flex:1; margin:0;">Portal from anywhere</div>
+              <label class="ft-toggle">
+                <input type="checkbox" id="away-public-switch">
+                <span class="slider"></span>
+              </label>
+            </div>
+            <div class="ft-desc" style="margin:0.3em 0 0.5em;">Open this portal in any browser, on any computer, with nothing installed. The server gets an address on the public internet, for its portal only: you still sign in, and TVs, phones and anything that plays never use it. Off unless you turn it on.</div>
+            <div class="ft-desc" id="away-public-state"></div>
+            <div id="away-public-address-row" style="margin-top:0.5em; display:none; gap:0.6em; align-items:center; flex-wrap:wrap;">
+              <code id="away-public-address" style="word-break:break-all;"></code>
+              <button id="away-public-copy" class="pure-button">Copy</button>
+            </div>
+            <div id="away-public-step" hidden style="margin-top:0.8em;">
+              <div class="ft-desc" style="margin-bottom:0.6em;">Your Tailscale network has to allow it first, and this server was set up before it could change that by itself. Do this once more; after it the server looks after its Tailscale settings on its own:</div>
+              <ol class="ft-desc" style="margin:0 0 0.8em 1.2em; padding:0; line-height:1.9;">
+                <li><a class="pure-button" href="https://login.tailscale.com/admin/settings/keys" target="_blank" rel="noopener">Open Tailscale&rsquo;s Keys page</a> It opens in a new tab.</li>
+                <li>In the second box, <b>API access tokens</b>, press <b>Generate access token&hellip;</b> (the shortest life is fine), and copy the line that begins <code>tskey-api-</code>.</li>
+                <li>Paste it below and press Allow.</li>
+              </ol>
+              <div style="display:flex; gap:0.6em; align-items:center;">
+                <input type="text" id="away-public-token" name="krevon-tailscale-token-again" data-no-autofill class="p-input" style="flex:1; -webkit-text-security:disc;" placeholder="tskey-api-&hellip;"
+                       data-1p-ignore data-lpignore="true" data-bwignore data-form-type="other"
+                       autocomplete="off" spellcheck="false">
+                <button id="away-public-allow" class="pure-button pure-button-primary">Allow</button>
+              </div>
+              <div class="ft-channel-hint" style="margin-top:0.6em;">With it the server replaces its own Tailscale credential by one that may change your network&rsquo;s access rules and HTTPS setting, turns HTTPS certificates on and adds one line to the rules that lets Krevon be published. It uses the token once and forgets it. You can remove the server&rsquo;s credential in Tailscale at any time (Settings, Trust credentials).</div>
+            </div>
+          </div>
+          <div id="away-name-row" hidden style="margin-top:1em; max-width:560px;">
+            <div class="ft-desc" style="margin-bottom:0.4em;">This server's name on your Tailscale network</div>
+            <div style="display:flex; gap:0.6em; align-items:center;">
+              <input type="text" id="away-name" class="p-input" style="flex:1;" maxlength="63"
+                     placeholder="krevon" autocomplete="off" spellcheck="false">
+              <button id="away-name-save" class="pure-button">Save</button>
+            </div>
+            <div class="ft-channel-hint" id="away-name-note" style="margin-top:0.5em;"></div>
+          </div>
+          <div id="away-buttons" hidden style="margin-top:1em; display:flex; gap:0.6em; flex-wrap:wrap;">
+            <button id="away-disconnect" class="pure-button">Disconnect</button>
+            <button id="away-auto-forget" class="pure-button" hidden>Stop letting devices join by themselves</button>
+          </div>
+          <div class="ft-feedback" id="ft-feedback-away"></div>
+        </div>
+      </div>`,
+    direct_address: `
+    <div class="ft-card" id="ft-card-direct">
+      <div class="ft-name">Its name and how it is doing</div>
+      <div class="ft-desc" style="margin-bottom:0.7em;">Three things make it work: a name of your own that points at your home's address, your router sending the internet's port 443 to this server, and the name typed here. The server gets its own certificate from Let's Encrypt and renews it by itself (switching this on is agreeing to their terms for one).</div>
+      <div style="display:flex; gap:0.6em; align-items:center; flex-wrap:wrap;">
+        <input type="text" id="direct-name" class="p-input" style="flex:1; min-width:14em;" placeholder="tv.example.com" data-no-autofill>
+        <label style="display:flex; align-items:center; gap:0.4em; white-space:nowrap;">Port here
+          <input type="number" id="direct-port" class="p-input" style="width:6.5em;" min="1" max="65535"></label>
+        <button type="button" class="p-btn p-btn-primary" id="direct-save">Save</button>
+      </div>
+      <div class="ft-desc" id="direct-router" style="margin-top:0.6em;"></div>
+      <div id="direct-state" style="margin-top:0.7em;">Looking&hellip;</div>
+      <div id="direct-address-row" style="display:none; margin-top:0.5em; gap:0.6em; align-items:center; flex-wrap:wrap;">
+        <code id="direct-address" style="user-select:all;"></code>
+        <button type="button" class="p-btn p-btn-outline" id="direct-copy">Copy</button>
+      </div>
+      <div id="direct-strangers" style="display:none; margin-top:0.7em; gap:0.6em; align-items:center; flex-wrap:wrap;">
+        <span class="ft-desc" id="direct-strangers-words" style="margin:0;"></span>
+        <button type="button" class="p-btn p-btn-outline" id="direct-strangers-forget" style="display:none;">Let them back in</button>
+      </div>
+      <div class="ft-feedback" id="ft-feedback-direct"></div>
+    </div>`,
+    known_callers: `
+    <div class="ft-card" id="ft-card-known">
+      <div class="ft-name">What it has refused</div>
+      <div class="ft-desc" id="known-state" style="margin-bottom:0.6em;">Looking&hellip;</div>
+      <div id="known-list"></div>
+      <div style="display:flex; gap:0.8em; align-items:center; flex-wrap:wrap; margin-top:0.6em;">
+        <button type="button" class="p-btn p-btn-outline" id="known-clear" style="display:none;">Clear the list</button>
+        <span class="ft-feedback" id="ft-feedback-known"></span>
+      </div>
+    </div>`,
+    address_switching: `
+    <div class="ft-card" id="ft-card-addresses">
+      <div class="ft-name">Where this server answers${help('server_addresses')}</div>
+      <div class="ft-desc" style="margin-bottom:0.6em;">Your TVs and phones are told these and use the first one that answers. There is nothing to do here unless you want to change one.</div>
+      <div id="addr-rows">Loading&hellip;</div>
+      <div style="margin-top:0.8em; display:flex; gap:0.6em; align-items:center; max-width:640px;">
+        <input type="text" id="addr-add" class="p-input" style="flex:1;"
+               placeholder="An address of your own, e.g. https://tv.example.com"
+               autocomplete="off" spellcheck="false">
+        <button id="addr-add-btn" class="pure-button">Add</button>
+      </div>
+      <div style="margin-top:1.2em; display:flex; gap:0.8em; align-items:center;">
+        <button id="addr-save" class="pure-button pure-button-primary">Save</button>
+      </div>
+      <div class="ft-feedback" id="ft-feedback-addresses"></div>
+      <div class="ft-channel-hint" id="addr-told" style="margin-top:0.8em;"></div>
     </div>
 
-    <h2 style="margin-top:2em;">Player updates</h2>
-    <p class="desc" style="max-width:820px;">
-      Mac and Windows players update from this server only, never from the
-      internet: to the player versions that came with this server's
-      version of Krevon, or to a newer player fix Krevon has made for this
-      server's version. The server downloads those from Krevon's release
-      site and checks every file against Krevon's signature before
-      offering it. The server itself never updates this way. Its players
-      follow that night. Linux TVs follow this server's version by
-      themselves. Only paired players (and admins) can download them.
-    </p>
+    `,
+  };
+  const TABS = [['channels', 'Channels'], ['playback', 'Playback'], ['commercials', 'Commercials'],
+                ['schedules', 'Schedules'], ['network', 'Apps & network'], ['library', 'Library'],
+                ['advanced', 'Advanced']];
+  const content = `
+    <nav class="p-subnav" aria-label="Server sections">
+            <a href="/static/clients.html" data-cap="system.clients" class="p-subnav-link">Health</a>
+            <a href="/static/users.html" class="p-subnav-link krevon-admin-only" style="display:none">Users</a>
+            <a href="/static/features.html" data-cap="system.features" class="p-subnav-link active">Features</a>
+            <a href="/static/api_keys.html" data-cap="system.api_keys" class="p-subnav-link">API Keys</a>
+            <a href="/static/backups.html" data-cap="system.backups" class="p-subnav-link">Backups</a>
+            <a href="/static/logs.html" data-cap="system.logs" class="p-subnav-link">Logs</a>
+        </nav>
+    <div class="p-page-title">
+      <div>
+        <h1 style="display:flex; align-items:center;">Features${help('features')}</h1>
+        <p class="desc">Turn parts of Krevon on or off for the whole house.</p>
+      </div>
+    </div>
+
+    <div class="ft-find">
+      <input type="search" id="ft-find" name="krevon-find-a-setting" class="p-input" placeholder="Find a setting…" aria-label="Find a setting" autocomplete="off">
+    </div>
+    <div class="ft-tabs" role="tablist">
+      ${TABS.map(([k, t]) => `<button type="button" role="tab" class="ft-tab" data-tab="${k}">${t}</button>`).join('')}
+    </div>
+
+    <section class="ft-panel" data-tab="channels">
+      ${tabCards('channels')}
+      <div id="ft-addon-cards"></div>
+    </section>
+
+    <section class="ft-panel" data-tab="playback">
+      ${tabCards('playback')}
+    </section>
+
+    <section class="ft-panel" data-tab="commercials">
+      ${tabCards('commercials')}
+    </section>
+
+    <section class="ft-panel" data-tab="schedules">
+      ${tabCards('schedules')}
+    <div class="ft-card" id="ft-card-fallback-tag">
+      <div class="ft-name">Fallback content${help('fallback_tag')}</div>
+      <div class="ft-desc">What fills a gap nobody planned.</div>
+      <div style="margin-top:0.7em;">
+        <select id="ft-fallback-select" class="p-select" style="min-width: 320px;">
+          <option value="">(none: off-air in unplanned gaps)</option>
+        </select>
+      </div>
+      <div class="ft-feedback" id="ft-feedback-fallback-tag"></div>
+    </div>
+
+    </section>
+
+    <section class="ft-panel" data-tab="network">
+      ${tabCards('network')}
+      <h3 class="ft-sub">Player updates${help('player_updates')}</h3>
     <div class="ft-card" id="ft-card-mac-updates">
       <div class="ft-row">
         <div class="ft-text">
           <div class="ft-name">Download this version's player updates</div>
-          <div class="ft-desc">
-            Once a day at most, and when you press <em>Check now</em>.
-            Off: nothing is downloaded; what this server already has is
-            still offered.
-          </div>
+          <div class="ft-desc">Once a day at most, and on <em>Check now</em>. Off: nothing is downloaded.</div>
           <div class="ft-channel-hint" id="mu-source">Loading&hellip;</div>
           <div class="ft-channel-hint" id="mu-offered"></div>
           <div class="ft-channel-hint" id="mu-last"></div>
@@ -528,11 +580,7 @@ document.addEventListener('DOMContentLoaded', async () => {
       <div class="ft-row" style="margin-top:0.8em;">
         <div class="ft-text">
           <div class="ft-name">Newer player fixes</div>
-          <div class="ft-desc">
-            Give the players a newer version Krevon has made for this
-            server's version, without waiting for a new server version.
-            Off: only the player versions that came with this server.
-          </div>
+          <div class="ft-desc">Newer player fixes Krevon makes for this server's version.</div>
           <div class="ft-channel-hint" id="mu-list"></div>
         </div>
         <label class="ft-toggle">
@@ -545,6 +593,79 @@ document.addEventListener('DOMContentLoaded', async () => {
       </div>
       <div class="ft-feedback" id="ft-feedback-mac-updates"></div>
     </div>
+    </section>
+
+    <section class="ft-panel" data-tab="library">
+      ${tabCards('library')}
+      <h3 class="ft-sub">Transcripts and a local LLM${help('localai')}</h3>
+    <div class="ft-feedback err" id="localai-standing-still" hidden></div>
+    <div class="ft-card" id="ft-card-localai-transcripts">
+      <div class="ft-row">
+        <div class="ft-text">
+          <div class="ft-name">Whisper transcription${help('whisper')}</div>
+          <div class="ft-desc">Transcripts of the speech in your library.</div>
+          <div class="ft-channel-hint" id="localai-transcripts-status">Loading status&hellip;</div>
+          <div class="ft-channel-hint" id="localai-transcripts-profile" hidden></div>
+        </div>
+        <label class="ft-toggle">
+          <input type="checkbox" id="ft-toggle-localai-transcripts">
+          <span class="slider"></span>
+        </label>
+      </div>
+      <div class="ft-feedback" id="ft-feedback-localai-transcripts"></div>
+    </div>
+    <div class="ft-card" id="ft-card-localai-judge">
+      <div class="ft-row">
+        <div class="ft-text">
+          <div class="ft-name">Language model (Ollama)${help('ollama')}</div>
+          <div class="ft-desc">A model you run with Ollama reads the transcripts.</div>
+          <div class="ft-channel-hint" id="localai-judge-status">Loading status&hellip;</div>
+          <div class="ft-llm-form" style="display:flex; flex-wrap:wrap; gap:0.6em; align-items:flex-end; margin-top:0.7em;">
+            <label style="display:flex; flex-direction:column; gap:0.2em;">
+              <span class="ft-channel-hint">Ollama address</span>
+              <input type="text" id="localai-llm-endpoint" class="p-input" style="width:16em;" placeholder="http://127.0.0.1:11434">
+            </label>
+            <label style="display:flex; flex-direction:column; gap:0.2em;">
+              <span class="ft-channel-hint">Model</span>
+              <input type="text" id="localai-llm-model" class="p-input" style="width:16em;" placeholder="qwen2.5:14b-instruct-q4_K_M">
+            </label>
+            <button type="button" class="p-btn p-btn-outline" id="localai-llm-test">Test</button>
+            <button type="button" class="p-btn p-btn-primary" id="localai-llm-save">Save</button>
+          </div>
+          <div class="ft-channel-hint" id="localai-llm-result"></div>
+        </div>
+        <label class="ft-toggle">
+          <input type="checkbox" id="ft-toggle-localai-judge">
+          <span class="slider"></span>
+        </label>
+      </div>
+      <div class="ft-feedback" id="ft-feedback-localai-judge"></div>
+    </div>
+
+      <h3 class="ft-sub">Background work${help('background')}</h3>
+      <div class="ft-channel-hint" id="bg-host" style="max-width:820px; margin-bottom:1em;"></div>
+      ${BACKGROUND.slice(1).map(backgroundCard).join('')}
+      <h3 class="ft-sub">Library scanner</h3>
+    <div class="ft-card" id="ft-card-partial-hash">
+      <div class="ft-row">
+        <div class="ft-text">
+          <div class="ft-name">Content fingerprints${help('partial_hash')}</div>
+          <div class="ft-desc">Tells renamed look-alike files apart.</div>
+        </div>
+        <label class="ft-toggle">
+          <input type="checkbox" id="ft-toggle-partial-hash" data-library-setting="partial_hash_enabled">
+          <span class="slider"></span>
+        </label>
+      </div>
+      <div class="ft-feedback" id="ft-feedback-partial-hash"></div>
+    </div>
+
+    </section>
+
+    <section class="ft-panel" data-tab="advanced">
+      ${tabCards('advanced')}
+      <div id="ft-advanced">Loading&hellip;</div>
+    </section>
   `;
   if (window.krevonCommon && window.krevonCommon.createPageLayout) {
     document.body.innerHTML = await window.krevonCommon.createPageLayout('Features', content);
@@ -559,6 +680,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     const r = await window.krevonApi.get('system/features');
     state = (r && r.features) || {};
     host = (r && r.host) || null;
+    HOUSE = (r && r.house) || {};
     // Switches that installed add-ons registered: the server sends
     // their cards (none on a plain install). Text is escaped — it is
     // the add-on's, not ours.
@@ -567,8 +689,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     const extra = ((r && r.cards) || [])
       .filter(c => c && /^[A-Za-z_][A-Za-z0-9_]*$/.test(c.key || '')
                    && !FEATURES.some(f => f.key === c.key))
-      .map(c => ({key: c.key, name: esc(c.name), desc: esc(c.desc),
-                  channelHint: esc(c.channelHint)}));
+      .map(c => ({key: c.key, tab: 'channels', name: esc(c.name), line: esc(c.desc)}));
     if (extra.length) {
       document.getElementById('ft-addon-cards').innerHTML =
         extra.map(featureCard).join('');
@@ -578,12 +699,83 @@ document.addEventListener('DOMContentLoaded', async () => {
     console.warn('failed to load features', e);
   }
 
-  for (const f of FEATURES) {
-    const enabled = state[f.key] !== false;
+  // A switch with its own API reads it; a page the user can't reach
+  // (no permission) or a server without it hides that card.
+  await Promise.all(FEATURES.map(async f => {
+    const card = document.getElementById(`ft-card-${f.key}`);
     const toggle = document.getElementById(`ft-toggle-${f.key}`);
+    let enabled;
+    if (f.ext) {
+      try { enabled = await f.ext.get(); }
+      catch (e) { if (card) card.style.display = 'none'; return; }
+    } else {
+      enabled = state[f.key] !== false;
+    }
     if (toggle) toggle.checked = enabled;
-    document.getElementById(`ft-card-${f.key}`).classList.toggle('disabled', !enabled);
+    if (card) card.classList.toggle('disabled', !enabled);
+  }));
+  // A feature's own settings show while it is on.
+  const syncChildren = key => {
+    const box = document.getElementById(`ft-children-${key}`);
+    const t = document.getElementById(`ft-toggle-${key}`);
+    if (box && t) box.hidden = !t.checked;
+  };
+  FEATURES.forEach(f => syncChildren(f.key));
+  document.querySelectorAll('.ft-toggle input[data-feature]').forEach(input =>
+    input.addEventListener('change', () => syncChildren(input.getAttribute('data-feature'))));
+
+  // Tabs, remembered in the address (features.html#library).
+  const tabKeys = TABS.map(([k]) => k);
+  const showTab = key => {
+    if (!tabKeys.includes(key)) key = 'channels';
+    document.querySelectorAll('.ft-tab').forEach(b => {
+      const on = b.dataset.tab === key;
+      b.classList.toggle('active', on);
+      b.setAttribute('aria-selected', on ? 'true' : 'false');
+    });
+    document.querySelectorAll('.ft-panel').forEach(p => { p.hidden = p.dataset.tab !== key; });
+    if (key === 'advanced' && window.krevonAdvanced && !showTab.advancedDone) {
+      showTab.advancedDone = true;
+      window.krevonAdvanced.render(document.getElementById('ft-advanced'));
+    }
+  };
+  document.querySelectorAll('.ft-tab').forEach(b => b.addEventListener('click', () => {
+    document.getElementById('ft-find').value = '';
+    find('');
+    history.replaceState(null, '', '#' + b.dataset.tab);
+    showTab(b.dataset.tab);
+  }));
+  window.addEventListener('hashchange', () => showTab(location.hash.slice(1)));
+  showTab(location.hash.slice(1) || 'channels');
+
+  // Find a setting: every tab at once; cards that don't match hide.
+  function find(q) {
+    q = (q || '').trim().toLowerCase();
+    const panels = document.querySelectorAll('.ft-panel');
+    if (!q) {
+      document.querySelectorAll('.ft-panel .ft-card, .ft-panel h3.ft-sub').forEach(el => { el.style.display = ''; });
+      document.querySelector('.ft-tabs').classList.remove('finding');
+      showTab((location.hash.slice(1)) || 'channels');
+      return;
+    }
+    document.querySelector('.ft-tabs').classList.add('finding');
+    panels.forEach(p => {
+      if (p.dataset.tab === 'advanced') { p.hidden = true; return; }
+      let any = false;
+      p.querySelectorAll(':scope > .ft-card').forEach(c => {
+        const hit = c.textContent.toLowerCase().includes(q);
+        c.style.display = hit ? '' : 'none';
+        if (hit) {
+          any = true;
+          // A match inside a feature's settings: show them.
+          c.querySelectorAll('.ft-children').forEach(ch => { if (ch.textContent.toLowerCase().includes(q)) ch.hidden = false; });
+        }
+      });
+      p.querySelectorAll(':scope > h3.ft-sub').forEach(h => { h.style.display = 'none'; });
+      p.hidden = !any;
+    });
   }
+  document.getElementById('ft-find').addEventListener('input', e => find(e.target.value));
 
   // Wire up onchange handlers.
   document.querySelectorAll('.ft-toggle input[data-feature]').forEach(input => {
@@ -595,12 +787,18 @@ document.addEventListener('DOMContentLoaded', async () => {
       fb.className = 'ft-feedback';
       fb.textContent = 'Saving…';
       try {
-        const body = {};
-        body[name] = enabled;
-        const r = await window.krevonApi.put('system/features', body);
-        if (!r || !r.ok) throw new Error('server returned not-ok');
+        const sw = FEATURES.find(f => f.key === name);
+        if (sw && sw.ext) {
+          await sw.ext.set(enabled);
+          if (name === 'bonjour') HOUSE.bonjour_enabled = enabled;
+        } else {
+          const body = {};
+          body[name] = enabled;
+          const r = await window.krevonApi.put('system/features', body);
+          if (!r || !r.ok) throw new Error('server returned not-ok');
+        }
         fb.className = 'ft-feedback ok';
-        fb.textContent = enabled ? 'Enabled.' : 'Disabled.';
+        fb.textContent = enabled ? 'On.' : 'Off.';
         card.classList.toggle('disabled', !enabled);
         // Clear cached features so the next nav-render picks up
         // the change without a full reload.
@@ -612,10 +810,11 @@ document.addEventListener('DOMContentLoaded', async () => {
             window._applyFeatureNavHiding(fresh.features);
           }
         } catch (_) {}
-        setTimeout(() => { fb.textContent = ''; }, 2500);
+        clearTimeout(fb._clear);
+        fb._clear = setTimeout(() => { fb.textContent = ''; }, 2500);
       } catch (e) {
         fb.className = 'ft-feedback err';
-        fb.textContent = `Save failed: ${e.message || e}`;
+        fb.textContent = `Not saved: ${e.message || e}`;
         // Revert the visual toggle.
         input.checked = !enabled;
         card.classList.toggle('disabled', enabled);
@@ -806,6 +1005,692 @@ document.addEventListener('DOMContentLoaded', async () => {
     });
   })();
 
+  // Server addresses — what the apps are told (system/addresses/settings).
+  (() => {
+    const escA = v => String(v == null ? '' : v).replace(/[&<>"']/g,
+      c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c]));
+    let state = null;
+    // Names the owner is removing (sent with Save), boxes opened to type
+    // another address, and how Away from home is doing (the card above).
+    const forget = new Set(), changing = {};
+    let away = null;
+    const pill = (id, on) => `
+          <label class="ft-toggle">
+            <input type="checkbox" id="${id}" ${on ? 'checked' : ''}>
+            <span class="slider"></span>
+          </label>`;
+    const row = (title, hint, control, extra = '') => `
+        <div class="ft-row" style="padding:0.55em 0; border-bottom:1px solid var(--p-border);">
+          <div class="ft-text">
+            <div class="ft-name">${title}</div>
+            <div class="ft-channel-hint">${hint}</div>
+            ${extra}
+          </div>
+          ${control}
+        </div>`;
+    const showTold = () => {
+      const el = document.getElementById('addr-told');
+      if (!state.switching) {
+        el.textContent = 'Following the server is off: the apps are told no addresses, and each stays at the one it was set up with.';
+        return;
+      }
+      const told = state.told || [];
+      const what = {home: 'at home', tailscale: 'on your Tailscale network', public: 'your own'};
+      el.innerHTML = told.length
+        ? 'Told to the apps now, in order: ' + told.map(t => `${escA(t.url)} (${escA(what[t.kind] || t.kind)})`).join(', ')
+          + (away && away.there ? '. TVs and phones that joined through Away from home also have their own way in, which needs no address.' : '')
+        : 'No address is told to the apps.';
+    };
+    // An address the server found, with a box to use another instead
+    // (kept folded away unless one was typed: almost nobody needs it).
+    const override = (kind, found) => {
+      const st = state.settings[kind];
+      const open = !!st.url || changing[kind];
+      return open
+        ? `<input type="text" class="p-input addr-url" id="addr-url-${kind}" style="width:100%; max-width:420px; margin-top:0.4em;"
+                  value="${escA(st.url)}" placeholder="${escA(found || 'http://192.168.1.20:7979')}"
+                  autocomplete="off" spellcheck="false">
+           <div class="ft-channel-hint">Empty: the address the server finds by itself.</div>`
+        : `<a href="#" class="addr-change" data-kind="${kind}" style="font-size:0.85em;">Use another address</a>
+           <input type="hidden" id="addr-url-${kind}" value="">`;
+    };
+    const render = () => {
+      const st = state.settings, found = state.found;
+      let html = '';
+      // At home.
+      html += row('At home',
+        found.home ? `${escA(st.home.url || found.home)}${st.home.url ? '' : ' (found by itself)'}` : 'No home address was found on this server',
+        pill('addr-tell-home', st.home.tell), override('home', found.home));
+      // Away: the owner's Tailscale network (Away from home, the card above).
+      const ts = st.tailscale.url || found.tailscale;
+      if (away && away.there) {
+        html += row('Away from home',
+          `Through your Tailscale network, as ${escA(away.device)}. TVs and phones that joined reach it there by themselves.`
+          + (ts ? ` A device that runs the Tailscale app itself uses ${escA(ts)}.` : ''),
+          pill('addr-tell-tailscale', st.tailscale.tell), override('tailscale', found.tailscale));
+      } else if (ts) {
+        html += row('On Tailscale',
+          `${escA(ts)}${st.tailscale.url ? '' : ' (found by itself)'}: for devices that run the Tailscale app. Turn on Away from home above and your TVs and phones need no app for it.`,
+          pill('addr-tell-tailscale', st.tailscale.tell), override('tailscale', found.tailscale));
+      } else {
+        html += row('Away from home',
+          'Off. Turn on Away from home above and your TVs and phones reach this server anywhere.',
+          `<input type="checkbox" id="addr-tell-tailscale" ${st.tailscale.tell ? 'checked' : ''} hidden>`,
+          '<input type="hidden" id="addr-url-tailscale" value="">');
+      }
+      // Addresses of the owner's own: a tunnel, a router port.
+      const off = new Set(st.public_off || []);
+      const names = (found.public || []).filter(n => !forget.has(n));
+      const extra = st.public_extra || [];
+      html += `<div class="ft-name" style="margin-top:1em;">An address of your own</div>
+        <div class="ft-channel-hint" style="margin-bottom:0.3em;">Only if you run a tunnel, or opened a port on your router, yourself. With Away from home you don&rsquo;t need one.${names.length || extra.length ? '' : ' None.'}</div>`;
+      for (const name of names) {
+        html += row(escA(name), 'This server was reached at it',
+          `<div style="display:flex; gap:0.6em; align-items:center;">${pill(`addr-pub-${escA(name)}`, !off.has(name))}
+             <button class="pure-button addr-forget" data-name="${escA(name)}">Remove</button></div>`);
+      }
+      extra.forEach((url, i) => {
+        html += row(escA(url), 'Added here',
+          `<button class="pure-button addr-remove" data-i="${i}">Remove</button>`);
+      });
+      document.getElementById('addr-rows').innerHTML = html;
+      // Remove acts at once: a row that disappeared while nothing had been
+      // sent read as done (2026-12-13).
+      document.querySelectorAll('.addr-remove').forEach(b => b.addEventListener('click', () => {
+        const url = (state.settings.public_extra || [])[Number(b.dataset.i)] || 'this address';
+        if (!confirm(`Remove ${url}? Your TVs and phones will no longer be told it.`)) return;
+        collect();
+        state.settings.public_extra.splice(Number(b.dataset.i), 1);
+        save('Removed.');
+      }));
+      document.querySelectorAll('.addr-forget').forEach(b => b.addEventListener('click', () => {
+        if (!confirm(`Remove ${b.dataset.name}? Your TVs and phones will no longer be told it.`)) return;
+        collect();
+        forget.add(b.dataset.name);
+        save('Removed. The apps are no longer told it. (It comes back by itself if this server is ever reached at it again.)');
+      }));
+      document.querySelectorAll('.addr-change').forEach(a => a.addEventListener('click', e => {
+        e.preventDefault();
+        collect();
+        changing[a.dataset.kind] = true;
+        render();
+      }));
+      showTold();
+    };
+    const collect = () => {
+      const st = state.settings;
+      for (const kind of ['home', 'tailscale']) {
+        st[kind].tell = document.getElementById(`addr-tell-${kind}`).checked;
+        st[kind].url = document.getElementById(`addr-url-${kind}`).value.trim();
+      }
+      st.public_off = (state.found.public || []).filter(name => {
+        const box = document.getElementById(`addr-pub-${name}`);
+        return box ? !box.checked : (st.public_off || []).includes(name);
+      });
+      st.public_forget = [...forget];
+      return st;
+    };
+    const load = async () => {
+      try {
+        state = await window.krevonApi.get('system/addresses/settings');
+        try {
+          const a = await window.krevonApi.get('system/away');
+          away = {there: !!(a.enabled && a.state === 'Running'), device: a.device || ''};
+        } catch (_) { away = null; }
+        render();
+      } catch (e) {
+        document.getElementById('addr-rows').textContent = `Couldn't load the addresses: ${e.message || e}`;
+      }
+    };
+    document.getElementById('addr-add-btn').addEventListener('click', () => {
+      const v = document.getElementById('addr-add').value.trim();
+      if (!v || !state) return;
+      collect();
+      state.settings.public_extra.push(v);
+      document.getElementById('addr-add').value = '';
+      render();
+    });
+    const save = async (said) => {
+      const fb = document.getElementById('ft-feedback-addresses');
+      if (!state) return;
+      fb.className = 'ft-feedback';
+      fb.textContent = 'Saving…';
+      try {
+        state = await window.krevonApi.put('system/addresses/settings', collect());
+        forget.clear();
+        render();
+        fb.className = 'ft-feedback ok';
+        fb.textContent = said || 'Saved. The apps pick it up when they next look (at their start, or when their network changes).';
+        setTimeout(() => { fb.textContent = ''; }, 8000);
+      } catch (e) {
+        forget.clear();
+        render();
+        fb.className = 'ft-feedback err';
+        fb.textContent = `Not saved: ${e.detail || e.message || e}`;
+      }
+    };
+    document.getElementById('addr-save').addEventListener('click', () => save());
+    // The switch above changes what is told; so does Away from home.
+    const sw = document.getElementById('ft-toggle-address_switching');
+    if (sw) sw.addEventListener('change', () => setTimeout(load, 900));
+    const awaySw = document.getElementById('ft-toggle-away_net');
+    if (awaySw) awaySw.addEventListener('change', () => setTimeout(load, 4000));
+    load();
+  })();
+
+  // The Direct address (system/direct, krevon/direct_door.py): its name,
+  // the port on this machine, and how it is doing with its certificate.
+  (function () {
+    const state = document.getElementById('direct-state');
+    const nameBox = document.getElementById('direct-name');
+    const portBox = document.getElementById('direct-port');
+    const sw = document.getElementById('ft-toggle-direct_address');
+    if (!state || !nameBox) return;
+    const fb = document.getElementById('ft-feedback-direct');
+    const row = document.getElementById('direct-address-row');
+    let typing = false, timer = null;
+    [nameBox, portBox].forEach(b => b.addEventListener('input', () => { typing = true; }));
+    const draw = d => {
+      if (!typing) {
+        nameBox.value = d.name || '';
+        portBox.value = d.port || 7443;
+      }
+      const here = d.home ? `${d.home}, port ${d.port || 7443}` : `this server's port ${d.port || 7443}`;
+      document.getElementById('direct-router').textContent =
+        `On your router: send the internet's port 443 (TCP) to ${here}. Send port 80 there as well and the name typed bare in a browser works too (it is sent on to https). At your domain: an A record for the name that points at your home's public address (at Cloudflare, set it to "DNS only").`;
+      const words = {
+        off: d.name ? 'Off.' : 'Off. Type the name, press Save, then switch it on.',
+        starting: 'Starting\u2026',
+        on: 'On: answering at its name, with its certificate.',
+        waiting: d.problem || 'Waiting for its certificate.',
+        problem: d.problem || 'It couldn\u2019t start.',
+        unavailable: d.problem || 'This server can\u2019t do this.',
+      };
+      state.textContent = words[d.state] || '';
+      row.style.display = (d.state === 'on' && d.address) ? 'flex' : 'none';
+      document.getElementById('direct-address').textContent = d.address || '';
+      if (sw && !sw.matches(':focus')) sw.checked = d.wanted === true;
+      // Strangers at the internet's addresses (krevon/strangers.py).
+      const st = d.strangers || {};
+      const box = document.getElementById('direct-strangers');
+      const shown = (st.turned_away_today || 0) + (st.shut_out_now || 0) > 0;
+      box.style.display = shown ? 'flex' : 'none';
+      if (shown) {
+        const n = st.turned_away_today || 0, out = st.shut_out_now || 0;
+        document.getElementById('direct-strangers-words').textContent =
+          `Strangers turned away today: ${n}.` + (out
+            ? ` ${out} ${out === 1 ? 'address is' : 'addresses are'} shut out for a day, for asking for things no Krevon page asks for.`
+            : '');
+        document.getElementById('direct-strangers-forget').style.display = out ? '' : 'none';
+      }
+      // Getting a certificate takes a little while: look again soon.
+      clearTimeout(timer);
+      if (d.state === 'starting' || d.state === 'waiting') timer = setTimeout(load, 8000);
+    };
+    const load = async () => {
+      try { draw(await api('GET', '/system/direct')); }
+      catch (e) { state.textContent = `Couldn't read it: ${e.detail || e.message || e}`; }
+    };
+    document.getElementById('direct-save').addEventListener('click', async () => {
+      fb.className = 'ft-feedback';
+      fb.textContent = 'Saving\u2026';
+      try {
+        typing = false;
+        draw(await api('PUT', '/system/direct', {name: nameBox.value.trim(), port: Number(portBox.value) || 7443}));
+        fb.className = 'ft-feedback ok';
+        fb.textContent = 'Saved.';
+      } catch (e) {
+        fb.className = 'ft-feedback err';
+        fb.textContent = `Not saved: ${e.detail || e.message || e}`;
+      }
+      setTimeout(() => { fb.textContent = ''; }, 6000);
+    });
+    document.getElementById('direct-strangers-forget').addEventListener('click', async () => {
+      try {
+        await api('POST', '/system/direct/strangers/forget');
+        fb.className = 'ft-feedback ok';
+        fb.textContent = 'Let back in.';
+      } catch (e) {
+        fb.className = 'ft-feedback err';
+        fb.textContent = `Couldn't: ${e.detail || e.message || e}`;
+      }
+      setTimeout(() => { fb.textContent = ''; }, 6000);
+      load();
+    });
+    document.getElementById('direct-copy').addEventListener('click', async () => {
+      try { await navigator.clipboard.writeText(document.getElementById('direct-address').textContent); fb.textContent = 'Copied.'; }
+      catch (_) { fb.textContent = 'Select the address and copy it.'; }
+      setTimeout(() => { fb.textContent = ''; }, 4000);
+    });
+    if (sw) sw.addEventListener('change', () => setTimeout(load, 1200));
+    load();
+    setInterval(() => { if (!document.hidden) load(); }, 60000);
+  })();
+
+  // Known devices only (system/known-callers, krevon/sides.py): what
+  // the server refused, so a TV or phone that needs its update is seen.
+  (function () {
+    const state = document.getElementById('known-state');
+    const list = document.getElementById('known-list');
+    if (!state || !list) return;
+    const fb = document.getElementById('ft-feedback-known');
+    const clear = document.getElementById('known-clear');
+    const add = (tag, text, style) => {
+      const e = document.createElement(tag);
+      if (text != null) e.textContent = text;
+      if (style) e.style.cssText = style;
+      return e;
+    };
+    const ago = t => {
+      const s = Math.max(0, Date.now() / 1000 - t);
+      if (s < 90) return 'just now';
+      if (s < 5400) return `${Math.round(s / 60)} minutes ago`;
+      if (s < 129600) return `${Math.round(s / 3600)} hours ago`;
+      return `${Math.round(s / 86400)} days ago`;
+    };
+    // What a caller calls itself, in plain words.
+    const whatIs = agent => {
+      const a = (agent || '').toLowerCase();
+      if (!a || a === 'no name') return 'something that gives no name';
+      if (a.includes('krevon-webrender')) return 'a page on a TV\u2019s screen';
+      if (a.includes('applecoremedia') || a.includes('avfoundation')) return 'an Apple device\u2019s video player';
+      if (a.includes('cfnetwork') || a.includes('darwin')) return 'an Apple app';
+      if (a.includes('curl') || a.includes('python') || a.includes('wget')) return 'a script';
+      if (a.includes('lavf') || a.includes('mpv') || a.includes('vlc')) return 'a video player';
+      if (a === 'mozilla/5.0') return 'a picture or page loader on a TV';
+      if (a.includes('mozilla')) return 'a web browser that isn\u2019t signed in';
+      return agent;
+    };
+    // One line for each caller: what it is, what it asked for, when.
+    const draw = d => {
+      list.textContent = '';
+      const rows = d.seen || [];
+      const by = new Map();
+      rows.forEach(r => {
+        const key = r.kind + '|' + r.who + '|' + r.agent;
+        const g = by.get(key) || {r, asked: new Set(), last: 0, count: 0};
+        g.asked.add(r.asked); g.last = Math.max(g.last, r.last || 0); g.count += r.count || 0;
+        by.set(key, g);
+      });
+      if (d.pairing_off) {
+        state.textContent = 'Pairing is switched off on this server, so its TVs carry nothing that says who they are. Pair them and switch pairing on first.';
+      } else {
+        state.textContent = by.size
+          ? 'In the last week these asked without saying who they are. If one is a TV or phone of yours, it needs its update:'
+          : 'In the last week nothing asked without saying who it is: everything of yours is known to the server.';
+      }
+      Array.from(by.values()).sort((a, b) => b.last - a.last).forEach(g => {
+        const r = g.r;
+        const who = r.kind === 'watcher'
+          ? `${r.who} (a watcher) tried to change`
+          : `${r.name ? r.name + ' (' + r.who + ')' : r.who}, ${whatIs(r.agent)}, asked for`;
+        const box = add('div', null, 'padding:0.5em 0; border-top:1px solid rgba(128,128,128,0.25);');
+        box.appendChild(add('div', `${who} ${Array.from(g.asked).sort().join(', ')}`, 'word-break:break-word;'));
+        box.appendChild(add('div', `Last ${ago(g.last)} (${r.refused ? 'refused' : 'let through at the time'}); ${g.count} time${g.count === 1 ? '' : 's'} in all.`, 'opacity:0.7; font-size:0.9em;'));
+        list.appendChild(box);
+      });
+      clear.style.display = by.size ? '' : 'none';
+    };
+    const load = async () => {
+      try { draw(await api('GET', '/system/known-callers')); }
+      catch (e) { state.textContent = `Couldn't read it: ${e.detail || e.message || e}`; }
+    };
+    clear.addEventListener('click', async () => {
+      if (!confirm('Clear this list? Anything that still asks without saying who it is shows up here again.')) return;
+      try { draw(await api('DELETE', '/system/known-callers/seen')); fb.textContent = 'Cleared.'; }
+      catch (e) { fb.textContent = `Not cleared: ${e.detail || e.message || e}`; }
+      setTimeout(() => { fb.textContent = ''; }, 6000);
+    });
+    load();
+    setInterval(() => { if (!document.hidden) load(); }, 60000);
+  })();
+
+  // Away from home: the server on its owner's Tailscale network
+  // (system/away). One step sets it up for good: an access token pasted
+  // once (krevon/away_tailscale.py). Then where the server is.
+  (function () {
+    const state = document.getElementById('away-state');
+    const sw = document.getElementById('ft-toggle-away_net');
+    if (!state || !sw) return;
+    const el = id => document.getElementById(id);
+    const fb = el('ft-feedback-away');
+    let timer = null, busy = false;
+    // Invites (system/away/invites): a code, and the same code as a
+    // picture, for a device that has never seen this server. An admin's.
+    let invitesWanted = false, invitesShown = '', picturesOpen = {}, overOpen = false;
+    // Portal from anywhere: a change is on its way (the switch stays where it was put); look again soon.
+    let publicBusy = false, wantSoon = false;
+    const SAY = code => 'You are invited to my Krevon. Install the Krevon app, open it, choose "I have an invite" and paste this:\n\n' + code;
+    function when(t) { return new Date(t * 1000).toLocaleString([], {weekday: 'short', hour: 'numeric', minute: '2-digit'}); }
+    function day(t) { return new Date(t * 1000).toLocaleDateString([], {month: 'short', day: 'numeric'}); }
+    function make(tag, text, style) {
+      const n = document.createElement(tag);
+      if (text != null) n.textContent = text;
+      if (style) n.style.cssText = style;
+      return n;
+    }
+    function button(text, act) {
+      const b = make('button', text);
+      b.className = 'pure-button';
+      b.addEventListener('click', act);
+      return b;
+    }
+    function drawInvites(rows) {
+      const list = el('away-invite-list');
+      list.textContent = '';
+      // The ones that are over (used, or run out) are folded away under one
+      // line: they leave by themselves a month later, or with "Clear".
+      const over = rows.filter(r => r.state !== 'waiting');
+      rows.filter(r => r.state === 'waiting').forEach(r => {
+        const box = make('div', null, 'padding:0.7em 0; border-top:1px solid rgba(128,128,128,0.25);');
+        box.appendChild(make('div', `${r.name}${r.person ? ` (signs in as ${r.person})` : ''}: waiting to be used. Good until ${when(r.expires)}.`, 'font-weight:600;'));
+        box.appendChild(make('code', r.code, 'display:block; margin:0.5em 0; padding:0.6em; word-break:break-all; white-space:normal; user-select:all; font-size:0.85em; background:rgba(128,128,128,0.12); border-radius:6px;'));
+        const row = make('div', null, 'display:flex; gap:0.5em; flex-wrap:wrap; align-items:center;');
+        const said = make('span', '', 'opacity:0.8;');
+        row.appendChild(button('Copy', async () => {
+          try { await navigator.clipboard.writeText(r.code); said.textContent = 'Copied.'; }
+          catch (_) { said.textContent = 'Select the code above and copy it.'; }
+        }));
+        row.appendChild(button('Copy with a message', async () => {
+          try { await navigator.clipboard.writeText(SAY(r.code)); said.textContent = 'Copied, with a line that says what to do with it.'; }
+          catch (_) { said.textContent = 'Select the code above and copy it.'; }
+        }));
+        if (navigator.share) row.appendChild(button('Send…', () => { navigator.share({text: SAY(r.code)}).catch(() => {}); }));
+        const pic = make('div', null, 'margin-top:0.7em;');
+        const showPic = () => {
+          pic.textContent = '';
+          if (!picturesOpen[r.id]) return;
+          const img = make('img', null, 'width:240px; height:240px; background:#fff; padding:8px; border-radius:8px; display:block;');
+          img.alt = 'The invite as a picture';
+          img.src = `/system/away/invites/${encodeURIComponent(r.id)}/qr`;
+          img.addEventListener('error', () => { pic.textContent = 'This server can\u2019t draw the picture. The code above is the same invite.'; });
+          pic.appendChild(img);
+          pic.appendChild(make('div', 'In the Krevon app: I have an invite, then Scan.', 'opacity:0.8; margin-top:0.4em;'));
+        };
+        row.appendChild(button('Picture', () => { picturesOpen[r.id] = !picturesOpen[r.id]; showPic(); }));
+        row.appendChild(button('Cancel', async () => {
+          if (!confirm(`Cancel the invite for ${r.name}? Its code stops working.`)) return;
+          try { await api('DELETE', '/system/away/invites/' + encodeURIComponent(r.id)); }
+          catch (e) { said.textContent = (e && e.message) || 'That didn\u2019t work.'; return; }
+          invitesShown = '';
+          loadInvites();
+        }));
+        row.appendChild(said);
+        box.appendChild(row);
+        box.appendChild(pic);
+        showPic();
+        list.appendChild(box);
+      });
+      if (!over.length) return;
+      const fold = make('details', null, 'padding:0.6em 0; border-top:1px solid rgba(128,128,128,0.25);');
+      fold.open = overOpen;
+      fold.addEventListener('toggle', () => { overOpen = fold.open; });
+      fold.appendChild(make('summary', `Earlier invites (${over.length})`, 'cursor:pointer; opacity:0.8;'));
+      over.forEach(r => {
+        const what = r.state === 'used'
+          ? ((r.used_by && r.used_by !== r.name) ? `used by ${r.used_by} on ${day(r.done_at)}` : `used on ${day(r.done_at)}`)
+          : `ran out on ${day(r.done_at)} without being used`;
+        fold.appendChild(make('div', `${r.name}: ${what}.`, 'opacity:0.75; padding:0.3em 0 0 1em;'));
+      });
+      const foot = make('div', null, 'display:flex; gap:0.8em; align-items:center; padding:0.6em 0 0 1em; flex-wrap:wrap;');
+      foot.appendChild(make('span', 'They leave this list by themselves after a month.', 'opacity:0.65; font-size:0.9em;'));
+      foot.appendChild(button('Clear', async () => {
+        if (!confirm('Clear the earlier invites from this list? The devices that used them stay paired.')) return;
+        for (const r of over) {
+          try { await api('DELETE', '/system/away/invites/' + encodeURIComponent(r.id)); } catch (_) { /* gone already */ }
+        }
+        invitesShown = '';
+        loadInvites();
+      }));
+      fold.appendChild(foot);
+      list.appendChild(fold);
+    }
+    // The server's people, for "signed in as": asked once.
+    let peopleAsked = false;
+    async function loadPeople() {
+      if (peopleAsked) return;
+      peopleAsked = true;
+      let users = [];
+      try { users = ((await api('GET', '/auth/users')).users || []); } catch (_) { return; }
+      const pick = el('away-invite-person');
+      pick.textContent = '';
+      const none = make('option', 'Nobody: a TV, or they sign in themselves');
+      none.value = '';
+      pick.appendChild(none);
+      users.forEach(u => {
+        const o = make('option', u.username || '');
+        o.value = u.id || '';
+        pick.appendChild(o);
+      });
+      el('away-invite-person-row').style.display = users.length ? 'flex' : 'none';
+      el('away-invite-person-note').hidden = !users.length;
+    }
+    async function loadInvites() {
+      let got;
+      try { got = await api('GET', '/system/away/invites'); }
+      catch (_) { el('away-invites').hidden = true; return; }      // not an admin, or an older server
+      if (!invitesWanted) return;
+      el('away-invites').hidden = false;
+      loadPeople();
+      const rows = (got && got.invites) || [];
+      const now = JSON.stringify(rows);
+      if (now !== invitesShown) { invitesShown = now; drawInvites(rows); }
+    }
+    function show(s) {
+      const there = s.enabled && s.state === 'Running';
+      const setup = s.available && s.enabled && !s.automatic;
+      el('away-setup').hidden = !setup;
+      el('away-setup-why').textContent = there
+        ? 'One more step makes this permanent and lets every TV and phone you pair reach the server away from home by itself. It is the only time you go to Tailscale.'
+        : 'Do this once. It is the only time you go to Tailscale: after it the server, and every TV and phone you pair, look after themselves.';
+      el('away-where').hidden = !there;
+      el('away-auto-done').hidden = !(there && s.automatic);
+      // The TVs and phones that joined through this server.
+      const devs = (s.devices || []).filter(d => d.name);
+      el('away-devices').hidden = !(there && devs.length);
+      el('away-devices').textContent = devs.length
+        ? 'On your network through this server: ' + devs.map(d => d.name).join(', ') + '.' : '';
+      // Invites need the server on the network and able to make keys.
+      invitesWanted = !!(there && s.automatic);
+      if (!invitesWanted) el('away-invites').hidden = true; else loadInvites();
+      // Portal from anywhere: a public address for the portal (Funnel).
+      const pub = s.public || {wanted: false, state: '', address: ''};
+      el('away-public').hidden = !(there && s.automatic);
+      const psw = el('away-public-switch');
+      if (!publicBusy) psw.checked = !!pub.wanted;
+      const needsStep = pub.wanted && (pub.state === 'https' || pub.state === 'rules');
+      el('away-public-step').hidden = !needsStep;
+      el('away-public-address-row').style.display = (pub.wanted && pub.address) ? 'flex' : 'none';
+      el('away-public-address').textContent = pub.address || '';
+      let pline = '';
+      if (!pub.wanted) pline = 'Off. The server has no public address.';
+      else if (pub.address) pline = 'On. Anyone who has this address reaches the sign-in page; only your accounts get in.';
+      else if (pub.state === 'https') pline = 'Not yet: your Tailscale network gives out no HTTPS certificates.';
+      else if (pub.state === 'rules') pline = 'Not yet: your Tailscale network\u2019s access rules don\u2019t allow it for Krevon.';
+      else if (!pub.state || pub.state === 'starting') pline = 'Getting its public address\u2026 this takes up to a minute the first time.';
+      else pline = 'Not yet: ' + pub.state;
+      el('away-public-state').textContent = pline;
+      if (pub.wanted && !pub.address) wantSoon = true;
+      el('away-name-row').hidden = !(s.available && s.enabled && (there || s.automatic));
+      el('away-buttons').hidden = !(s.available && s.enabled && (there || s.automatic));
+      el('away-auto-forget').hidden = !s.automatic;
+      if (there) {
+        el('away-address').textContent = s.address || '';
+        el('away-https-row').hidden = !s.https_address;
+        el('away-https').textContent = s.https_address || '';
+      }
+      // A device its owner signed in is signed out after 180 days: say
+      // when, and how to keep it (the one step above does it for good).
+      const ex = el('away-expires');
+      ex.hidden = !(there && s.expires);
+      if (there && s.expires) {
+        const when = new Date(s.expires);
+        const days = Math.round((when - Date.now()) / 86400000);
+        ex.textContent = (days <= 30 ? `Tailscale signs this server out in ${Math.max(days, 0)} days` : `Tailscale signs this server out on ${when.toLocaleDateString()}`)
+          + ' (it was signed in by hand). The step above stops that for good.';
+      }
+      const box = el('away-name');
+      if (document.activeElement !== box && !box.dataset.dirty) box.value = s.wanted_name || '';
+      el('away-name-note').textContent = (there && s.device && s.device !== s.wanted_name)
+        ? `Another of your devices is already called “${s.wanted_name}”, so Tailscale named this one “${s.device}”. Pick a name of its own to choose.`
+        : 'Letters, numbers and hyphens. Tailscale adds a number when another of your devices already has the name.';
+      let line;
+      if (!s.available) line = 'This server was built without this part, so it can’t be turned on here.';
+      else if (!s.enabled) line = 'Off. Turn it on to set it up.';
+      else if (there) line = `On your Tailscale network as “${s.device}”.`;
+      else if (s.automatic) line = 'Joining your Tailscale network…';
+      else if (s.state === 'NotAnswering') line = 'It has stopped answering; it is started again by itself.';
+      else line = 'Not set up yet.';
+      if (s.error) line += ' ' + s.error;
+      state.textContent = line;
+      const soon = wantSoon;
+      wantSoon = false;
+      return ((s.enabled && !there) || soon) ? 3000 : 30000;
+    }
+    async function load() {
+      clearTimeout(timer);
+      if (busy) { timer = setTimeout(load, 3000); return; }
+      let next = 30000;
+      try { next = show(await window.krevonApi.get('system/away')); }
+      catch (_) { state.textContent = ''; }
+      timer = setTimeout(() => { if (!document.hidden) load(); else timer = setTimeout(load, 5000); }, next);
+    }
+    sw.addEventListener('change', () => setTimeout(load, 900));
+    el('away-auto-go').addEventListener('click', async () => {
+      const box = el('away-token');
+      const pasted = box.value.trim();
+      if (!pasted) { fb.textContent = 'Paste the access token from Tailscale first.'; return; }
+      if (!pasted.startsWith('tskey-')) {
+        fb.textContent = 'That isn\u2019t a Tailscale access token: one begins tskey-api-. (If your browser filled this box in by itself, clear it and paste the token.)';
+        box.value = '';
+        return;
+      }
+      if (pasted.startsWith('tskey-auth-')) {
+        fb.textContent = 'That is an auth key, from the first box on Tailscale\u2019s page. The server needs an access token: in the second box, API access tokens, press Generate access token. (You can delete the auth key there; it isn\u2019t needed.)';
+        return;
+      }
+      busy = true;
+      el('away-auto-go').disabled = true;
+      fb.textContent = 'Setting up… this takes about half a minute.';
+      try {
+        const s = await api('POST', '/system/away/automatic', {token: box.value.trim()});
+        box.value = '';
+        fb.textContent = s.joined
+          ? 'Done. This server is on your Tailscale network for good, and the TVs and phones you pair will join by themselves.'
+          : 'Almost: the server has what it needs but hasn’t joined yet. Give it a minute; it keeps trying by itself.';
+        show(s);
+      } catch (e) { fb.textContent = (e && e.message) || 'That didn’t work.'; }
+      busy = false;
+      el('away-auto-go').disabled = false;
+      setTimeout(load, 2000);
+    });
+    el('away-public-switch').addEventListener('change', async () => {
+      const on = el('away-public-switch').checked;
+      if (on && !confirm('Give this server a public address for its portal? Anyone on the internet who has the address reaches the sign-in page. TVs, phones and video never use it.')) {
+        el('away-public-switch').checked = false;
+        return;
+      }
+      publicBusy = true;
+      fb.textContent = '';
+      try { show(await api('PUT', '/system/away', {public: on})); }
+      catch (e) { fb.textContent = (e && e.message) || 'That didn\u2019t work.'; }
+      publicBusy = false;
+      setTimeout(load, 2500);
+    });
+    el('away-public-allow').addEventListener('click', async () => {
+      const box = el('away-public-token');
+      const pasted = box.value.trim();
+      if (!pasted) { fb.textContent = 'Paste the access token from Tailscale first.'; return; }
+      if (!pasted.startsWith('tskey-api-')) {
+        fb.textContent = 'That isn\u2019t a Tailscale access token: one begins tskey-api-. (If your browser filled this box in by itself, clear it and paste the token.)';
+        box.value = '';
+        return;
+      }
+      el('away-public-allow').disabled = true;
+      fb.textContent = 'Asking Tailscale\u2026';
+      try {
+        const s = await api('POST', '/system/away/public/allow', {token: pasted});
+        box.value = '';
+        fb.textContent = 'Allowed. The server is getting its public address; this takes up to a minute.';
+        show(s);
+      } catch (e) { fb.textContent = (e && e.message) || 'That didn\u2019t work.'; }
+      el('away-public-allow').disabled = false;
+      setTimeout(load, 3000);
+    });
+    el('away-public-copy').addEventListener('click', async () => {
+      try { await navigator.clipboard.writeText(el('away-public-address').textContent); fb.textContent = 'Copied.'; }
+      catch (_) { fb.textContent = 'Select the address and copy it.'; }
+    });
+    el('away-invite-make').addEventListener('click', async () => {
+      const box = el('away-invite-name');
+      el('away-invite-make').disabled = true;
+      fb.textContent = '';
+      try {
+        const got = await api('POST', '/system/away/invites', {name: box.value.trim(), person: el('away-invite-person').value || ''});
+        box.value = '';
+        el('away-invite-person').value = '';
+        if (got && got.invite) picturesOpen[got.invite.id] = true;
+        invitesShown = '';
+        await loadInvites();
+      } catch (e) { fb.textContent = (e && e.message) || 'The invite could not be made.'; }
+      el('away-invite-make').disabled = false;
+    });
+    el('away-invite-name').addEventListener('keydown', e => { if (e.key === 'Enter') el('away-invite-make').click(); });
+    el('away-auto-forget').addEventListener('click', async () => {
+      if (!confirm('Stop letting TVs and phones join by themselves? The ones that joined stay. New ones will ask you to approve a code, and to set this up again you would paste a new access token.')) return;
+      try { show(await api('DELETE', '/system/away/automatic')); fb.textContent = 'Stopped. To remove the server’s credential for good: Tailscale, Settings, Trust credentials.'; }
+      catch (e) { fb.textContent = (e && e.message) || 'That didn’t work.'; }
+    });
+    el('away-name').addEventListener('input', () => { el('away-name').dataset.dirty = '1'; });
+    el('away-name-save').addEventListener('click', async () => {
+      fb.textContent = 'Saving… the server joins again under the new name.';
+      try {
+        const s = await api('PUT', '/system/away', {name: el('away-name').value});
+        delete el('away-name').dataset.dirty;
+        fb.textContent = 'Saved.';
+        show(s);
+      } catch (e) { fb.textContent = 'That didn’t work: ' + (e && e.message || e); }
+      setTimeout(load, 2500);
+    });
+    el('away-disconnect').addEventListener('click', async () => {
+      if (!confirm('Disconnect this server from your Tailscale network? TVs and phones away from home stop reaching it.')) return;
+      fb.textContent = 'Disconnecting…';
+      try {
+        await api('POST', '/system/away/disconnect', {});
+        sw.checked = false;
+        fb.textContent = 'Disconnected.';
+      } catch (e) { fb.textContent = 'That didn’t work: ' + (e && e.message || e); }
+      load();
+    });
+    setTimeout(load, 1100);
+  })();
+
+  // Lyrics lookup: how far it has got (system/lyrics-lookup), while on.
+  (function () {
+    const box = document.getElementById('lyr-counts');
+    const note = document.getElementById('lyr-note');
+    const sw = document.getElementById('ft-toggle-lyrics_lookup');
+    if (!box || !sw) return;
+    const n = v => Number(v || 0).toLocaleString();
+    async function load() {
+      if (!sw.checked) return;
+      try {
+        const s = await window.krevonApi.get('system/lyrics-lookup');
+        const parts = [`${n(s.songs)} songs`, `${n(s.own)} with lyrics of your own`,
+                       `${n(s.found)} found (${n(s.found_timed)} with times)`,
+                       `${n(s.none)} with none on LRCLIB`];
+        if (s.wrong) parts.push(`${n(s.wrong)} marked wrong`);
+        parts.push(s.left ? `${n(s.left)} still to look at` : 'all looked at');
+        box.textContent = parts.join(' \u00b7 ');
+        note.hidden = !s.unwritable;
+        note.textContent = s.unwritable ? `${s.unwritable}. Nothing is looked up until lyrics can be saved there.` : '';
+      } catch (_) { box.textContent = ''; }
+    }
+    sw.addEventListener('change', () => setTimeout(load, 900));
+    setTimeout(load, 1200);
+    setInterval(() => { if (!document.hidden) load(); }, 30000);
+  })();
+
   // Weather Channel — load + save the operator weather config block.
   try {
     const r = await window.krevonApi.get('system/weather');
@@ -819,6 +1704,8 @@ document.addEventListener('DOMContentLoaded', async () => {
     document.getElementById('wx-units').value =
       w.units_explicit ? (w.units || 'imperial') : 'auto';
     document.getElementById('wx-cc').value = w.country_code || '';
+    // The boxes hold the built-in place until one is saved: say so.
+    document.getElementById('wx-unsaved').style.display = w.saved === false ? '' : 'none';
   } catch (e) {
     console.warn('failed to load weather config', e);
   }
@@ -855,6 +1742,7 @@ document.addEventListener('DOMContentLoaded', async () => {
       if (countryCode) body.country_code = countryCode;
       const r = await window.krevonApi.put('system/weather', body);
       if (!r || !r.ok) throw new Error('server returned not-ok');
+      document.getElementById('wx-unsaved').style.display = 'none';
       fb.className = 'ft-feedback ok';
       fb.textContent = 'Saved. The weather channel will reflect the new location on its next refresh (within a few seconds).';
       setTimeout(() => { fb.textContent = ''; }, 5000);
@@ -873,35 +1761,31 @@ document.addEventListener('DOMContentLoaded', async () => {
   } catch (e) {
     console.warn('failed to load credits config', e);
   }
-  document.getElementById('cr-save').addEventListener('click', async () => {
-    const fb = document.getElementById('ft-feedback-credits');
-    const ppv = parseInt(document.getElementById('cr-ppv').value, 10);
-    const game = parseInt(document.getElementById('cr-game').value, 10);
-    fb.className = 'ft-feedback';
-    if (!Number.isFinite(ppv) || ppv < 0 || ppv > 999) {
-      fb.className = 'ft-feedback err';
-      fb.textContent = 'PPV allowance must be a whole number between 0 and 999.';
-      return;
-    }
-    if (!Number.isFinite(game) || game < 0 || game > 999) {
-      fb.className = 'ft-feedback err';
-      fb.textContent = 'Games allowance must be a whole number between 0 and 999.';
-      return;
-    }
-    fb.textContent = 'Saving…';
-    try {
-      const r = await window.krevonApi.put('system/credits', {
-        ppv_credits_per_week: ppv,
-        game_weekly_allowance: game,
-      });
-      if (!r || !r.ok) throw new Error('server returned not-ok');
-      fb.className = 'ft-feedback ok';
-      fb.textContent = 'Saved. The new defaults apply at the next weekly reset; in-progress weeks keep their current balances.';
-      setTimeout(() => { fb.textContent = ''; }, 6000);
-    } catch (e) {
-      fb.className = 'ft-feedback err';
-      fb.textContent = `Save failed: ${e.message || e}`;
-    }
+  // Each allowance saves by itself when changed (it sits in its
+  // feature's card: PPV's and Games' credits).
+  [['cr-ppv', 'ppv_credits_per_week'], ['cr-game', 'game_weekly_allowance']].forEach(([id, field]) => {
+    const el = document.getElementById(id);
+    if (!el) return;
+    el.addEventListener('change', async () => {
+      const fb = document.getElementById(`ft-feedback-${id}`);
+      const n = parseInt(el.value, 10);
+      fb.className = 'ft-feedback';
+      if (!Number.isFinite(n) || n < 0 || n > 999) {
+        fb.className = 'ft-feedback err';
+        fb.textContent = '0 to 999.';
+        return;
+      }
+      fb.textContent = 'Saving…';
+      try {
+        await window.krevonApi.put('system/credits', {[field]: n});
+        fb.className = 'ft-feedback ok';
+        fb.textContent = 'Saved. Applies from the next weekly reset.';
+        clearTimeout(fb._clear); fb._clear = setTimeout(() => { fb.textContent = ''; }, 4000);
+      } catch (e) {
+        fb.className = 'ft-feedback err';
+        fb.textContent = `Not saved: ${e.detail || e.message || e}`;
+      }
+    });
   });
 
   // Library scanner settings — separate API + section, same UI shape.

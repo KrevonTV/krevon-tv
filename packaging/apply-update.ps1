@@ -98,6 +98,16 @@ function Start-Player {
 
 try {
     Write-Log "update requested"
+    # First of all, before the update is even checked: the Keep Running
+    # task must not start the old player again while the update installs
+    # (the installer switches it off too; it is on again below, whatever
+    # happens, and register-tasks.ps1 registers it on). The player closes
+    # the moment it has started this task, and checking the update takes
+    # a few seconds: switched off only after the check, the task's
+    # every-minute look fell into that gap, found no player and started
+    # one, which then sat there until the 60 s below ran out and was
+    # stopped half a minute into its life (2026-12-13).
+    Disable-ScheduledTask -TaskName "Krevon Player Keep Running" -ErrorAction SilentlyContinue | Out-Null
     $pendingPath = Join-Path $Stage "pending.json"
     Assert-NoLink $pendingPath
     try { $pending = Get-Content -LiteralPath $pendingPath -Raw | ConvertFrom-Json }
@@ -131,11 +141,6 @@ try {
     }
     Write-Log ("verified {0} (build {1})" -f $name, $manifest.number)
 
-    # The Keep Running task must not start the old player again while the
-    # update installs (the installer switches it off too; it is on again
-    # below, and register-tasks.ps1 registers it on).
-    Disable-ScheduledTask -TaskName "Krevon Player Keep Running" -ErrorAction SilentlyContinue | Out-Null
-
     # The player closes itself after starting this task; wait for it.
     $deadline = (Get-Date).AddSeconds(60)
     while ((Get-Process -Name KrevonPlayer -ErrorAction SilentlyContinue) -and (Get-Date) -lt $deadline) {
@@ -145,6 +150,13 @@ try {
         Write-Log "the player did not close in 60 s; stopping it"
         Stop-Process -Name KrevonPlayer -Force -ErrorAction SilentlyContinue
         Start-Sleep -Seconds 2
+    }
+    # Windows can fail to end a player that hung while closing (a leftover
+    # process no kill ends; 2026-12-11). Its program file is still in use,
+    # so the installer would fail (exit 5) half a minute later: say what
+    # is wrong instead. The update is tried again at the next check.
+    if (Get-Process -Name KrevonPlayer -ErrorAction SilentlyContinue) {
+        throw "the player could not be stopped (Windows will not end its process); restart this PC, the update installs after"
     }
 
     $p = Start-Process -FilePath $exe -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/NOCANCEL" -Wait -PassThru

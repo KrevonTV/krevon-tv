@@ -471,7 +471,7 @@
         try {
             const all = await window.krevonCommon.fetchStationSummary();
             // Per-player local hide list. Loaded from the LOCAL player
-            // (127.0.0.1:7979/player/disabled-channels) — different
+            // (the page's own address, or /player/disabled-channels) — different
             // players can hide different channels independently.
             // Master never sees this list — it's read by the page
             // (which runs in the player's WKWebView) and applied
@@ -527,17 +527,19 @@
         // that warning every minute (soak 2026-12-04).
         const host = window.location.hostname;
         if (host !== '127.0.0.1' && host !== 'localhost') return new Set();
-        // A TV set up before December 2026 listens on 7979, a newer
-        // one on 7978 (krevon/listen_port.py).
-        for (const port of [7979, 7978]) {
-            try {
-                const r = await fetch(`http://127.0.0.1:${port}/player/disabled-channels`,
-                                      {cache: 'no-store'});
-                if (!r.ok) continue;
+        // Asked of whoever this page came from, by its own address. It was
+        // http://127.0.0.1 on both ports a TV may use: on a computer that
+        // is the server and a TV, whose page is http://localhost:7979, that
+        // is another origin, so the request carried no proof of which TV
+        // was asking, was refused, and left a warning in the TV's log each
+        // time the guide loaded its channels (2026-12-28).
+        try {
+            const r = await fetch('/player/disabled-channels', {cache: 'no-store'});
+            if (r.ok) {
                 const data = await r.json();
                 return new Set(data.disabled_channels || []);
-            } catch (_) { /* try the next port */ }
-        }
+            }
+        } catch (_) { /* nothing hidden */ }
         return new Set();
     }
 
@@ -763,7 +765,10 @@
         } else if (en != null) {
             parts.push(`E${en}`);
         }
-        if (entry.episode_title) {
+        if (entry.episode_title && entry.is_song) {
+            // A song (a radio channel): its artist and album, as they are.
+            parts.push(entry.episode_title);
+        } else if (entry.episode_title) {
             // A movie has no numbers, just its year: "1994", without the
             // dash that joins it to an episode number (fixed 2026-12-06).
             parts.push(parts.length ? `— "${entry.episode_title}"` : `"${entry.episode_title}"`);
@@ -1140,7 +1145,11 @@
         // in and the placeholder branch fires.
         const stationType = (station && (station.network_type || '')).toLowerCase();
         const isPlaylist = stationType === 'playlist';
-        const realBlocks = isPlaylist
+        // A radio channel (playlist_mode radio, 2026-12-10): its songs'
+        // blocks carry their daypart (break_info.radio); the row shows
+        // the dayparts, the one on now naming the song playing.
+        const isRadio = isPlaylist && (blocks || []).some(b => b && b.break_info && b.break_info.radio);
+        const realBlocks = isPlaylist && !isRadio
             ? []
             : (blocks || []).filter(
                 b => b && b.liquid_type !== 'LiquidLoopBlock'
@@ -1183,7 +1192,8 @@
         // A back-to-back station (2026-12-07) plays several episodes of
         // one show in a row, off the half hour: one cell with the show's
         // name (the info banner still names the episode on now).
-        const runs = (station && station.commercials === 'back_to_back')
+        const runs = isRadio ? mergeRadioRuns(overlapping)
+            : (station && station.commercials === 'back_to_back')
             ? mergeShowRuns(overlapping) : overlapping;
 
         const out = [];
@@ -1218,7 +1228,9 @@
                     ? (rawContent[0] || {})
                     : (rawContent || {});
                 out.push({
-                    title: item.block.title || 'Untitled',
+                    title: item.radioLabel
+                        ? (item.nowSong ? `${item.radioLabel} · Now: ${item.nowSong}` : item.radioLabel)
+                        : (item.block.title || 'Untitled'),
                     // leftSeconds derived from this block's actual
                     // visStart, NOT from cumulative sum of preceding
                     // cells. That decoupling is what avoids drift.
@@ -1270,6 +1282,27 @@
                 continue;
             }
             out.push({block: it.block, s: it.s, e: it.e, show, merged: false});
+        }
+        return out;
+    }
+
+    // A radio channel's songs, one cell a daypart (back to back, the same
+    // label); the cell on now knows the song playing.
+    function mergeRadioRuns(items) {
+        const now = Date.now();
+        const labelOf = it => ((it.block.break_info || {}).radio || {}).label || '';
+        const out = [];
+        for (const it of items) {
+            const label = labelOf(it);
+            const prev = out[out.length - 1];
+            const song = (it.s <= now && now < it.e) ? (it.block.title || '') : '';
+            if (prev && label && prev.radioLabel === label && Math.abs(prev.e - it.s) < 2000) {
+                prev.e = it.e;
+                if (song) prev.nowSong = song;
+                continue;
+            }
+            out.push({block: it.block, s: it.s, e: it.e, radioLabel: label || null,
+                      nowSong: song || null, merged: !!label});
         }
         return out;
     }

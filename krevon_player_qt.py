@@ -197,8 +197,16 @@ def _setup_surface_format() -> None:
     """
     fmt = QSurfaceFormat()
     fmt.setRenderableType(QSurfaceFormat.OpenGL)
-    fmt.setMajorVersion(3)
-    fmt.setMinorVersion(3)
+    # 3.3, unless this machine's driver stops below it: a Raspberry Pi 5's
+    # then gives a core context in which Qt Quick draws nothing, a black
+    # screen from the first start on (krevon/qt/gl_format.py, 2026-12-11).
+    from krevon.qt import gl_format
+    ask_for_3_3, why = gl_format.choose()
+    if ask_for_3_3:
+        fmt.setMajorVersion(3)
+        fmt.setMinorVersion(3)
+    if why:
+        log.info("graphics: %s", why)
     # Compatibility profile (default) instead of Core — works
     # everywhere libmpv works; doesn't hit the Mesa fallback path.
     fmt.setSwapInterval(1)
@@ -654,6 +662,30 @@ def main() -> int:
     # player makes to the master (over the public tunnel). Must run BEFORE
     # the first master request (the credentials pull just below). No-op
     # unless a runtime/cf_access.json token file is present.
+    # Away from home (krevon/away_player.py): a TV whose owner said yes is
+    # on its owner's Tailscale network through its server, with a door to
+    # the server on this machine. Opened first of all: away from home it is
+    # how the address check just below, the media key and everything after
+    # reach the server.
+    if is_player:
+        try:
+            from krevon import away_player
+            away_player.start_singleton(manager.server_conf.get("master_url") or "")
+        except Exception as e:
+            log.warning("Away from home (this TV) didn't start (non-fatal): %s", e)
+
+    # The server's address that answers, before anything asks it (the
+    # media key just below, the API process, the sync): away from home the
+    # saved home address only times out. Moved in place: nothing to restart.
+    if is_player:
+        try:
+            from krevon import server_addresses
+            moved = server_addresses.check_at_start(manager.server_conf.get("master_url") or "")
+            if moved:
+                manager.server_conf["master_url"] = moved
+        except Exception as e:
+            log.warning("server address check at start failed (non-fatal): %s", e)
+
     if is_player:
         try:
             from krevon import cf_access
@@ -754,6 +786,41 @@ def main() -> int:
         log.info("WebEngine httpUserAgent set to Krevon-WebRender/1.0 (+ boot token)")
     except Exception as e:
         log.warning("WebEngine httpUserAgent set raised: %s", e)
+
+    # The pages a channel shows (the guide, PPV, music, TV shows) ask the
+    # server for what they show from inside the web view, and those
+    # requests said nothing about which TV was asking: the server's
+    # report of callers it doesn't know named every TV's guide channel
+    # (2026-12-13). The web view now sends what every other request this
+    # player makes to its server already carries (its pairing token), to
+    # its server's own host and nowhere else (cf_access.headers_for).
+    try:
+        from PySide6.QtWebEngineCore import QWebEngineProfile, QWebEngineUrlRequestInterceptor
+
+        class _ProofForTheServer(QWebEngineUrlRequestInterceptor):
+            def interceptRequest(self, info):  # noqa: N802 (Qt's name)
+                try:
+                    from krevon import cf_access
+                    url = info.requestUrl().toString()
+                    for name, value in cf_access.headers_for(url).items():
+                        info.setHttpHeader(str(name).encode("ascii"), str(value).encode("ascii"))
+                except Exception:  # noqa: BLE001 (a request is never stopped by this)
+                    pass
+
+        # Kept on the profile's Python object: Qt doesn't own it.
+        _proof = _ProofForTheServer()
+        profiles = [QWebEngineProfile.defaultProfile()]
+        try:
+            from PySide6.QtWebEngineQuick import QQuickWebEngineProfile
+            profiles.append(QQuickWebEngineProfile.defaultProfile())
+        except Exception:  # noqa: BLE001
+            pass
+        for profile in profiles:
+            profile.setUrlRequestInterceptor(_proof)
+            profile._krevon_proof = _proof
+        log.info("WebEngine requests to this TV's server carry its pairing token")
+    except Exception as e:
+        log.warning("WebEngine pairing-token interceptor raised: %s", e)
 
     qmlRegisterType(MpvItem, "Krevon", 1, 0, "MpvItem")
     qmlRegisterType(LibretroItem, "Krevon", 1, 0, "LibretroItem")
@@ -1143,6 +1210,13 @@ def main() -> int:
     # channels (and every other screen). Disabled / unreachable →
     # unfiltered. `af` is a global mpv property, so it survives every
     # channel change for the life of the process.
+    # A small GPU scales the picture the light way (krevon/qt/gl_format.py).
+    try:
+        from krevon.qt import gl_format as _glf
+        if _glf.small_gpu():
+            mpv_item.use_light_scaling()
+    except Exception as _e:  # noqa: BLE001
+        log.info("picture scaling left as it is (%s)", _e)
     # Hardware video decoding (main_config `player_hwdec`, default "no").
     try:
         from krevon.station_manager import StationManager as _SM_hw
@@ -1233,11 +1307,28 @@ def main() -> int:
         # happen, the Windows player froze on the way out, every thread at
         # once (2026-12-03, testing Windows updates), hence the backstop.
         _quit_flag = threading.Event()
+        _quit_asked = [0.0]
         _quit_poll = QTimer()
-        _quit_poll.timeout.connect(lambda: _quit_flag.is_set() and app.quit())
+
+        def _quit_when_asked():
+            if not _quit_flag.is_set():
+                return
+            # The video stopped drawing when the quit was asked for
+            # (stop_drawing); a frame that was under way then has this
+            # long to finish before the window closes (2026-12-11: the
+            # window closed with a frame being drawn, and the two threads
+            # waited on each other for good).
+            if time.monotonic() - _quit_asked[0] < 0.4:
+                return
+            _quit_poll.stop()
+            app.quit()
+        _quit_poll.timeout.connect(_quit_when_asked)
         _quit_poll.start(200)
 
         def _request_quit():
+            from krevon.qt.mpv_item import stop_drawing
+            stop_drawing()
+            _quit_asked[0] = time.monotonic()
             _quit_flag.set()
             # Backstop: if the player is still running 8 s from now, write
             # every thread's stack to runtime/quit-stacks.txt and end the
@@ -1409,9 +1500,18 @@ def main() -> int:
             log.critical("Second signal received — abort()")
             os._exit(2)
         _signal_received[0] = True
-        log.critical("Received signal %s — shutting down",
-                     signal.Signals(sig).name if isinstance(sig, int) else sig)
-        QTimer.singleShot(0, app.quit)
+        # An asked-for stop (an update, a restart, the service stopped):
+        # not a problem, so not a CRITICAL line in the log every update
+        # (2026-12-09). The second-signal and timed-out lines below are.
+        log.info("Received signal %s — shutting down",
+                 signal.Signals(sig).name if isinstance(sig, int) else sig)
+        # No more frames, then the quit a moment later (as _request_quit).
+        try:
+            from krevon.qt.mpv_item import stop_drawing
+            stop_drawing()
+        except Exception as e:  # noqa: BLE001
+            log.info("stop_drawing: %s", e)
+        QTimer.singleShot(300, app.quit)
 
         def _watchdog_force_exit():
             log.critical("Graceful shutdown timed out (8s) — forcing exit")

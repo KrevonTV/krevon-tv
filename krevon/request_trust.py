@@ -218,7 +218,31 @@ def host_is_trusted(hostname: str) -> bool:
     if host_is_local(h):
         return True
     with _lock:
-        return h in _configured_hosts() or h in _load_learned()
+        if h in _configured_hosts() or h in _load_learned():
+            return True
+    # An address the owner entered on Features (Server addresses).
+    try:
+        from krevon import server_identity
+        if h in server_identity.custom_hosts():
+            return True
+    except Exception:  # noqa: BLE001
+        pass
+    # The server's own name on its owner's Tailscale network (Away from
+    # home, krevon/away_net.py): that one name, said by the program that
+    # holds it. ".ts.net" in general stays untrusted (Funnel sites).
+    try:
+        from krevon import away_net
+        if away_net.is_own_name(h):
+            return True
+    except Exception:  # noqa: BLE001
+        pass
+    # The name of the Direct address, while its owner has it on
+    # (krevon/direct_door.py).
+    try:
+        from krevon import direct_door
+        return direct_door.is_own_name(h)
+    except Exception:  # noqa: BLE001
+        return False
 
 
 def learn_host(hostname: str) -> None:
@@ -240,6 +264,31 @@ def learn_host(hostname: str) -> None:
         except OSError as e:
             _log.info("could not save trusted host %s: %s", h, e)
     _log.info("trusted host learned: %s", h)
+
+
+def forget_host(hostname: str) -> bool:
+    """Its owner removed a name this server was once reached at (a tunnel
+    that is gone, an old domain): it is no longer among the learned names,
+    so the apps are no longer told it. It is learned again if a caller that
+    proves itself ever reaches the server at it. True when it was there."""
+    h = _norm_host(hostname)
+    if not h:
+        return False
+    with _lock:
+        learned = _load_learned()
+        if h not in learned:
+            return False
+        learned.discard(h)
+        try:
+            os.makedirs(os.path.dirname(LEARNED_PATH) or ".", exist_ok=True)
+            tmp = LEARNED_PATH + ".tmp"
+            with open(tmp, "w", encoding="utf-8", newline="\n") as f:
+                json.dump({"hosts": sorted(learned)}, f, indent=2)
+            os.replace(tmp, LEARNED_PATH)
+        except OSError as e:
+            _log.info("could not save the trusted hosts without %s: %s", h, e)
+    _log.info("trusted host removed by its owner: %s", h)
+    return True
 
 
 def request_host(request) -> str:
@@ -307,7 +356,15 @@ def report(kind: str, value: str, path: str = "") -> None:
         _reported.clear()
     _reported[key] = now
     _log.info("request guard (report only): would refuse %s '%s'%s",
-              kind, value, f" on {path}" if path else "")
+              kind, value, f" on {redact_path(path)}" if path else "")
+
+
+def redact_path(path: str) -> str:
+    """A request path as it may go in a log: the tuner's key (it is in the
+    path of every Plex/Jellyfin request) left out. Every logger that
+    writes a request path uses this (review 2026-12-09)."""
+    import re
+    return re.sub(r"(/tuner/)[^/?\s]+", r"\1(key)", path or "")
 
 
 def _reset_for_tests() -> None:

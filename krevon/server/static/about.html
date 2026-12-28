@@ -13,33 +13,34 @@
            Open Source Components section). Borrows the visual rhythm
            of the .p-table family but with NO row hover, since the
            data is static. */
-        .about-components {
-            width: 100%;
-            border-collapse: collapse;
-            font-size: 0.92em;
-            margin-top: 0.4em;
-        }
-        .about-components th {
-            text-align: left;
-            font-weight: 600;
-            color: var(--p-text-muted);
-            padding: 0.5em 0.8em 0.5em 0;
+        /* One entry a block: its name, the licence under it, the source at
+           the right. As three columns the longest rows (the libraries in
+           the server apps) made the page several windows wide. */
+        .about-components { display: block; font-size: 0.92em; margin-top: 0.4em; }
+        .about-components thead { display: none; }
+        .about-components tbody { display: block; }
+        .about-components tr {
+            display: grid;
+            grid-template-columns: minmax(0, 1fr) auto;
+            column-gap: 1.2em;
+            padding: 0.6em 0;
             border-bottom: 1px solid var(--p-border);
-            font-size: 0.75em;
-            text-transform: uppercase;
-            letter-spacing: 0.05em;
         }
-        .about-components td {
-            padding: 0.6em 0.8em 0.6em 0;
-            border-bottom: 1px solid var(--p-border);
-            vertical-align: top;
-        }
-        .about-components td.name { font-weight: 600; white-space: nowrap; }
+        /* !important: the portal's own rule for plain tables is a long
+           selector that would win. */
+        .about-components td { padding: 0 !important; border: 0 !important; }
+        .about-components td.name { grid-column: 1; font-weight: 600; }
         .about-components td.license {
-            color: var(--p-text-muted); white-space: nowrap;
+            grid-column: 1; grid-row: 2;
+            color: var(--p-text-muted) !important; font-size: 0.92em;
         }
         .about-components td.url {
+            grid-column: 2; grid-row: 1;
             font-family: var(--p-font-mono); font-size: 0.85em;
+        }
+        @media (max-width: 640px) {
+            .about-components tr { grid-template-columns: minmax(0, 1fr); }
+            .about-components td.url { grid-column: 1; grid-row: 3; overflow-wrap: anywhere; }
         }
         .about-components a {
             color: var(--p-accent); text-decoration: none;
@@ -97,7 +98,7 @@
                         <h2 class="p-card-title">What Krevon Does</h2>
                     </div>
                     <ul>
-                        <li>Multi-channel station management — mix standard, loop, playlist, music, web, and streaming station types into a single coherent channel grid.</li>
+                        <li>Multi-channel station management — mix standard, playlist, music, and radio channels into a single coherent channel grid.</li>
                         <li>Universal media library — TV shows, movies, music, games, commercials, bumps. Auto-enriched via TMDB / IGDB / MusicBrainz.</li>
                         <li>Schedule planning — slot-grid editor, sequence-aware episode advancement, time-window override system, automatic schedule extension.</li>
                         <li>Cable-TV-style commercial breaks placed at chapter boundaries (intrinsic where present, auto-detected via signal analysis where not).</li>
@@ -159,7 +160,6 @@
                             <tr><td class="name">mutagen (Python)</td><td class="license">GPL-2+</td><td class="url"><a href="https://github.com/quodlibet/mutagen" target="_blank" rel="noopener">github.com/quodlibet/mutagen</a></td></tr>
                             <tr><td class="name">pysrt (Python)</td><td class="license">GPL-3</td><td class="url"><a href="https://github.com/byroot/pysrt" target="_blank" rel="noopener">github.com/byroot/pysrt</a></td></tr>
                             <tr><td class="name">python-zeroconf</td><td class="license">LGPL-2.1</td><td class="url"><a href="https://github.com/python-zeroconf/python-zeroconf" target="_blank" rel="noopener">github.com/python-zeroconf/python-zeroconf</a></td></tr>
-                            <tr><td class="name">yt-dlp</td><td class="license">Unlicense</td><td class="url"><a href="https://github.com/yt-dlp/yt-dlp" target="_blank" rel="noopener">github.com/yt-dlp/yt-dlp</a></td></tr>
                             <tr><td class="name">faster-whisper (optional transcripts build)</td><td class="license">MIT</td><td class="url"><a href="https://github.com/SYSTRAN/faster-whisper" target="_blank" rel="noopener">github.com/SYSTRAN/faster-whisper</a></td></tr>
                             <tr><td class="name">WeasyPrint</td><td class="license">BSD-3</td><td class="url"><a href="https://weasyprint.org/" target="_blank" rel="noopener">weasyprint.org</a></td></tr>
                             <tr><td class="name">Pango, GLib, HarfBuzz, FriBidi, Fontconfig, FreeType and the libraries they use (Windows server app, for the printed Guide; MSYS2's builds)</td><td class="license">LGPL-2.1+ / MIT / FTL or GPL-2+ / others, listed in THIRD_PARTY_NOTICES.md</td><td class="url"><a href="https://www.msys2.org/" target="_blank" rel="noopener">msys2.org</a></td></tr>
@@ -173,7 +173,7 @@
                         </tbody>
                     </table>
 
-                    <p class="p-help" style="margin-top:1.4em;"><strong>Downloaded when you ask for them</strong> &mdash; emulator cores are not shipped or installed with Krevon. A player downloads a core from the libretro project when you install it from the TV's settings menu.</p>
+                    <p class="p-help" style="margin-top:1.4em;"><strong>Downloaded when you ask for them</strong> &mdash; not shipped or installed with Krevon. A player downloads an emulator core from the libretro project when you install it from the TV's settings menu. The server downloads yt-dlp and Deno from their GitHub releases when you set up the YouTube import in the Commercial Vault.</p>
                     <table class="about-components">
                         <thead>
                             <tr>
@@ -189,6 +189,8 @@
                             <tr><td class="name">mGBA (libretro)</td><td class="license">MPL 2.0</td><td class="url"><a href="https://github.com/libretro/mgba" target="_blank" rel="noopener">github.com/libretro/mgba</a></td></tr>
                             <tr><td class="name">PicoDrive (libretro)</td><td class="license">Its own license: non-commercial use only</td><td class="url"><a href="https://github.com/libretro/picodrive" target="_blank" rel="noopener">github.com/libretro/picodrive</a></td></tr>
                             <tr><td class="name">Other libretro cores</td><td class="license">Each has its own license</td><td class="url"><a href="https://www.libretro.com/" target="_blank" rel="noopener">libretro.com</a></td></tr>
+                            <tr><td class="name">yt-dlp (server, YouTube import)</td><td class="license">Unlicense</td><td class="url"><a href="https://github.com/yt-dlp/yt-dlp" target="_blank" rel="noopener">github.com/yt-dlp/yt-dlp</a></td></tr>
+                            <tr><td class="name">Deno (server, YouTube import)</td><td class="license">MIT</td><td class="url"><a href="https://github.com/denoland/deno" target="_blank" rel="noopener">github.com/denoland/deno</a></td></tr>
                         </tbody>
                     </table>
                 </div>
@@ -207,9 +209,13 @@
                         Discogs and OpenSubtitles are only contacted once you enter your own
                         key or account on the API Keys page.
                         <strong>No key:</strong> TVmaze, MusicBrainz, the Cover Art Archive,
-                        Wikidata, Open-Meteo, the US National Weather Service and RainViewer
+                        Wikidata, Wikipedia, Open-Meteo, the US National Weather Service and RainViewer
                         need no key, and Krevon uses them without one. The Internet Archive
-                        is contacted only when you search or import commercials there.
+                        is contacted only when you search or import commercials there, and
+                        LRCLIB only while Lyrics lookup is turned on. Apple's podcast
+                        directory is asked only when someone searches for a podcast or opens
+                        the shows to try, and a podcast's own feed and audio hosts only for
+                        the shows somebody follows: the server asks them, never a phone or a TV.
                     </p>
                     <p class="about-tmdb">
                         <a href="https://www.themoviedb.org/" target="_blank" rel="noopener"><img
@@ -239,6 +245,9 @@
                             <tr><td class="name">IMVDb</td><td class="license">Music video metadata &middot; your key</td><td class="url"><a href="https://imvdb.com/" target="_blank" rel="noopener">imvdb.com</a></td></tr>
                             <tr><td class="name">Discogs</td><td class="license">Music release metadata &middot; your token</td><td class="url"><a href="https://www.discogs.com/" target="_blank" rel="noopener">discogs.com</a></td></tr>
                             <tr><td class="name">MusicBrainz</td><td class="license">Music metadata (CC0) &middot; no key</td><td class="url"><a href="https://musicbrainz.org/" target="_blank" rel="noopener">musicbrainz.org</a></td></tr>
+                            <tr><td class="name">Wikipedia</td><td class="license">Artist bios, for an artist with no description (CC BY-SA 4.0) &middot; no key</td><td class="url"><a href="https://en.wikipedia.org/" target="_blank" rel="noopener">wikipedia.org</a></td></tr>
+                            <tr><td class="name">Apple's podcast directory</td><td class="license">Finding podcasts by name, and the shows to try &middot; no key</td><td class="url"><a href="https://podcasts.apple.com/" target="_blank" rel="noopener">podcasts.apple.com</a></td></tr>
+                            <tr><td class="name">LRCLIB</td><td class="license">Song lyrics, when Lyrics lookup is on &middot; no key</td><td class="url"><a href="https://lrclib.net/" target="_blank" rel="noopener">lrclib.net</a></td></tr>
                             <tr><td class="name">Cover Art Archive</td><td class="license">Album cover art &middot; no key</td><td class="url"><a href="https://coverartarchive.org/" target="_blank" rel="noopener">coverartarchive.org</a></td></tr>
                             <tr><td class="name">OpenSubtitles</td><td class="license">Subtitle downloads &middot; your account</td><td class="url"><a href="https://www.opensubtitles.com/" target="_blank" rel="noopener">opensubtitles.com</a></td></tr>
                             <tr><td class="name">Internet Archive</td><td class="license">Commercial search &amp; import, on request &middot; no key</td><td class="url"><a href="https://archive.org/" target="_blank" rel="noopener">archive.org</a></td></tr>
@@ -329,7 +338,7 @@
 
 <body>
     <script src="/static/krevon_client.js"></script>
-    <script src="/static/common.js?v=portal81"></script>
+    <script src="/static/common.js?v=portal102"></script>
 </body>
 
 </html>

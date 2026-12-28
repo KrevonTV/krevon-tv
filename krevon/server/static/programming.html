@@ -247,7 +247,9 @@
 </head>
 <body>
     <script src="/static/krevon_client.js"></script>
-    <script src="/static/common.js?v=portal81"></script>
+    <script src="/static/common.js?v=portal102"></script>
+    <script src="/static/help_panel.js"></script>
+    <script src="/static/help_topics.js"></script>
     <script src="/static/pool_calendar.js"></script>
     <script>
     // The server answers at most 200 shows a request: page through.
@@ -278,7 +280,7 @@
                 <div class="p-page-title">
                     <div>
                         <h1>Overrides</h1>
-                        <p class="desc">One-time changes — "this date, this instead" — with instant schedule regen, plus the calendar of seasonal commercial / bump pools. Anything recurring or seasonal is a rule: Lineup tab.</p>
+                        <p class="desc">One-time changes, and the calendar of seasonal commercials and bumps.<button type="button" class="kh-q" data-help="one_time_change" aria-label="About one time change" title="About one time change">?</button></p>
                     </div>
                 </div>
 
@@ -353,7 +355,7 @@
                             </div>
                             <button id="ovrCreateBtn" class="p-btn p-btn-default" onclick="createOverride()">Create</button>
                         </div>
-                        <p class="help" style="margin-top:0.5em">Airs once on that date in place of the regular schedule, even during sign-off hours: background programming gives way to it. A show already scheduled across that time keeps its slot — you're told before saving, and the list below shows whether each change airs. The window regenerates immediately, and afterwards everything goes back to normal. Recurring, seasonal or annual programming belongs on the <b>Lineup</b> tab as a rule.</p>
+                        <p class="help" style="margin-top:0.5em">Airs once on that date, then everything goes back to normal.<button type="button" class="kh-q" data-help="one_time_change" aria-label="About one-time changes" title="About one-time changes">?</button></p>
                     </div>
 
                     <div class="p-card">

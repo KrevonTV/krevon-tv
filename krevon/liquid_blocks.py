@@ -509,6 +509,9 @@ def _dialogue_safe(break_points, path, content_duration: float,
     while i < len(bps):
         prev, cur = bps[i - 1], bps[i]
         t = float(cur.get("chapter_start") or 0)
+        if cur.get("manual"):
+            i += 1     # set by hand: it stays exactly where it was put
+            continue
         if abs(float(prev.get("chapter_end") or 0) - t) > 0.5 \
                 or not _mid_speech(words, t):
             i += 1     # a trimmed gap (not a plain seam), or a pause
@@ -999,7 +1002,7 @@ class LiquidBlock:
                    "chapter_end": end_t}
             # Trust flags ride along, so the dialogue pass leaves an
             # exact intro end / authored chapter where it is.
-            for flag in ("intro_derived", "authored"):
+            for flag in ("intro_derived", "authored", "manual"):
                 if break_points[start_idx].get(flag):
                     seg[flag] = True
             return seg
@@ -1089,7 +1092,36 @@ class LiquidBlock:
         except Exception:  # noqa: BLE001 — never block a plan on this
             pass
 
-        if desired_breaks == 0:
+        # Break points edited by hand (the Library's edit window,
+        # chapter_worker.set_manual): the operator's list is the whole
+        # set of places this file may break. The breaks are still chosen
+        # from it here, as from a detector's (how many by the file's
+        # length, spread across it, none two minutes from the next), but
+        # nothing else has a say: no intro end is added, no confidence
+        # floor or break judge can refuse one, none is topped up, and
+        # none is moved off speech (_dialogue_safe leaves a manual point
+        # alone). A list of fewer than the file would get airs them all.
+        _manual = bool(_from_chapters and break_points
+                       and any(bp.get("manual") for bp in break_points))
+        if _manual and desired_breaks > 0:
+            dur = self.content_duration()
+            cuts = sorted({float(bp["chapter_start"]) for bp in break_points
+                           if 0.0 < float(bp.get("chapter_start") or 0) < dur})
+            bounds = [0.0] + cuts + [dur]
+            break_points = [
+                {"chapter_start": a, "chapter_end": b,
+                 "segment_duration": b - a,
+                 "boundary_confidence": 1.0, "manual": True}
+                for a, b in zip(bounds, bounds[1:])
+            ]
+            if len(break_points) > desired_segments:
+                break_points = self.clip_break_points(
+                    break_points, desired_segments, dur)
+            break_points = _space_breaks(break_points, None)
+            # None left (none set, or the only ones sit at the very ends):
+            # the single segment, pod after it (the short-content shape).
+            strict_count = max(1, len(break_points) - 1)
+        elif desired_breaks == 0:
             # Short content (under 12 min): play through uninterrupted.
             # strict_count=1 caps make_reel_fill's main loop at 1 reel
             # block — BUT make_reel_fill always appends a tail-fill
@@ -1333,7 +1365,13 @@ class LiquidBlock:
             # Invented even splits stay: the pieces then air back to back,
             # which beats one long piece and a single pod at the end.
             # More pods than breaks needs nothing: the rest air after.
-            if self.reel_blocks:
+            if self.reel_blocks and _manual:
+                # Edited by hand: thinned like any others, with no intro
+                # end added and no judge consulted.
+                break_points = self.clip_break_points(
+                    break_points, len(self.reel_blocks),
+                    self.content_duration())
+            elif self.reel_blocks:
                 break_points = self.clip_break_points(
                     break_points, len(self.reel_blocks),
                     self.content_duration(),
@@ -1358,6 +1396,10 @@ class LiquidBlock:
 
         if _promo:
             self._insert_promo(_promo)
+
+        # Never two bumps in a row (2026-12-08).
+        self.plan = ReelCutter.no_bumps_back_to_back(self.plan, plain=(
+            catalog.config.get("be_right_back_media"), catalog.config.get("standby_image")))
 
         # Post-build slot-fill guarantee. content_duration() reports
         # the source file's FULL length, but ReelCutter splits the
@@ -1529,7 +1571,9 @@ class ReelBlock:
         if self.start_bump is not None:
             yield self.start_bump, "bump"
         for clip in self.comms:
-            yield clip, "commercial"
+            # a bump among them (a commercial-free station's fill) is a bump
+            yield clip, ("bump" if getattr(clip, "content_type", None) == "bump"
+                         else "commercial")
         if self.end_bump is not None:
             yield self.end_bump, "bump"
 

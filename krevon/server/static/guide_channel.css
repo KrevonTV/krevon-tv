@@ -775,7 +775,7 @@ html, body {
        light bgs. Design decision 2026-05-02 UX pass: cheaper than
        auto-flipping text color per-block based on luminance, and
        avoids visual flicker when scrolling through mixed-color
-       genres. Sized for the on-TV guide's bigger viewing distance —
+       genres. Sized for the Guide's bigger viewing distance —
        bumps roughly proportional to the schedule font size. */
     text-shadow:
         0 0 4px rgba(0, 0, 0, 0.85),

@@ -359,6 +359,10 @@ actor PlaybackController {
     @discardableResult
     func recallPreviousTune() async throws -> Int? {
         guard let prev = previouslyTunedChannel else { return nil }
+        // A phone's tab borrowed the player for its channel: not a channel
+        // to go back to.
+        if let station = (try? StationsCatalog.station(forChannel: prev)) ?? nil,
+           !Self.inChannelList(station) { return nil }
         guard try await tuneAndPlay(channel: prev) != nil else { return nil }
         return prev
     }
@@ -388,25 +392,51 @@ actor PlaybackController {
     ///
     /// Spec: backlog/mac_player_master_reconnect_drift.md fix A.
     func recoverAfterMasterReconnect() async {
+        await reloadAtAirtime(why: "reconnect recovery")
+    }
+
+    /// The app moved to another of its server's addresses (home ↔ away;
+    /// `ServerAddresses.move`). A live channel's file and the ones lined
+    /// up after it are addressed to the address just left: leaving the
+    /// house that one stops answering (a black screen until every entry
+    /// had timed out, seen on a phone 2026-12-13), and coming home the
+    /// door they went through closes (the next programme then started
+    /// from its beginning). So the channel is put back at the right point
+    /// of what is on the air, from the address in use now: the same
+    /// re-load as after an outage.
+    func recoverAfterServerMoved() async {
+        await reloadAtAirtime(why: "the server's address moved")
+    }
+
+    /// When the channel was last put back by `reloadAtAirtime`: a move is
+    /// often followed within a second by the reachability check's own
+    /// "it answers again", and one re-load is enough for both.
+    private var lastAirtimeReload = Date.distantPast
+
+    private func reloadAtAirtime(why: String) async {
+        if Date().timeIntervalSince(lastAirtimeReload) < 8 {
+            NSLog("%@", "[Playback] \(why): the channel was put back a moment ago — skipping")
+            return
+        }
         // Away (the Remote tab, the background): nothing plays until the
         // screen is back, and coming back tunes the channel afresh.
         if await MainActor.run(body: { PlayerState.shared.screenAway }) {
-            NSLog("[Playback] reconnect recovery: the screen is away — skipping")
+            NSLog("%@", "[Playback] \(why): the screen is away — skipping")
             return
         }
         guard let chan = activeChannel else {
-            NSLog("[Playback] reconnect recovery: no active channel — skipping")
+            NSLog("%@", "[Playback] \(why): no active channel — skipping")
             return
         }
         guard let station = (try? StationsCatalog.station(forChannel: chan)) else {
-            NSLog("%@", "[Playback] reconnect recovery: ch \(chan) not in catalog — skipping")
+            NSLog("%@", "[Playback] \(why): ch \(chan) not in catalog — skipping")
             return
         }
         // Schedule-driven channels only. A loop channel has no block:
         // reloading one stopped it and left the screen black for good;
         // its playlist carries on by itself (release review 2026-12-04).
         guard station.hasSchedule else {
-            NSLog("%@", "[Playback] reconnect recovery: ch \(chan) type=\(station.networkType.rawValue) "
+            NSLog("%@", "[Playback] \(why): ch \(chan) type=\(station.networkType.rawValue) "
                   + "— doesn't use prefetched playlist, skipping")
             return
         }
@@ -414,17 +444,18 @@ actor PlaybackController {
         // a programme starts. Reloading replayed the Goodnight after
         // every server blip in the night.
         if await MainActor.run(body: { VideoPlayer.shared.isOffAirSequence }) {
-            NSLog("%@", "[Playback] reconnect recovery: ch \(chan) is off the air — leaving the loop playing")
+            NSLog("%@", "[Playback] \(why): ch \(chan) is off the air — leaving the loop playing")
             return
         }
         // Defensive: if we're in the middle of a PPV / overlay flow
         // that has its own playback state, don't trample it.
         if isPlayingPPV() {
-            NSLog("[Playback] reconnect recovery: PPV playback active — skipping")
+            NSLog("%@", "[Playback] \(why): PPV playback active — skipping")
             return
         }
-        NSLog("%@", "[Playback] reconnect recovery: re-loading block for ch \(chan) "
+        NSLog("%@", "[Playback] \(why): re-loading block for ch \(chan) "
               + "(\(station.networkName)) at current airtime")
+        lastAirtimeReload = Date()
         await loadInitialBlock(for: station)
     }
 
@@ -583,8 +614,11 @@ actor PlaybackController {
             // uses (each block has a single-entry plan pointing at one
             // video). All the player needs is the schedule reader;
             // both routes consume identical block_plan rows.
+            // A radio channel: its On air page over the songs playing
+            // underneath (mpv keeps playing; 2026-12-10).
+            let radioURL = station.isRadio ? radioPageURL(for: station) : nil
             await MainActor.run {
-                PlayerState.shared.tune(to: channel, station: station, webURL: nil)
+                PlayerState.shared.tune(to: channel, station: station, webURL: radioURL)
             }
             await loadInitialBlock(for: station)
             Task { await self.prefetchNextBlockIfNeeded() }
@@ -892,6 +926,36 @@ actor PlaybackController {
     /// Set once at launch: this device is an iPhone (no Studio channel).
     nonisolated(unsafe) static var hidesStudio = false
 
+    /// The iPhone and iPad (2026-12-08): TV Shows, PPV and Music are tabs
+    /// of the app, not channels. They are left out of channel up/down,
+    /// the Guide, Last and the channel to start on; a number typed for one
+    /// opens its tab instead (openSectionInstead). They can still be
+    /// tuned: a tab borrows the player that way to play an episode or a
+    /// rental.
+    nonisolated(unsafe) static var sectionsInTabs = false
+
+    /// The phone: the copy of an episode or movie to play, from its
+    /// library entry and the file's address (the server's stream at a
+    /// quality, or the file itself). Unset elsewhere: the file.
+    nonisolated(unsafe) static var playableURL: (@Sendable (String?, URL) async -> URL)?
+    /// The phone's: opens a section's tab for a channel typed by number;
+    /// true when it did.
+    nonisolated(unsafe) static var openSectionInstead: (@MainActor (Station) -> Bool)?
+
+    /// TV Shows, PPV or Music: the channels that are tabs on a phone.
+    nonisolated static func isSectionStation(_ station: Station) -> Bool {
+        guard station.networkType == .web else { return false }
+        let url = (station.webUrl ?? "").lowercased()
+        return url.contains("/static/tv_shows_tv.html") || url.contains("ppv/ppv.html")
+            || station.webApp == "music" || url.contains("/static/music/music.html")
+    }
+
+    /// A channel in this device's list of channels (up/down, the Guide):
+    /// offered here, and not one of the phone's tabs.
+    nonisolated static func inChannelList(_ station: Station) -> Bool {
+        offeredHere(station) && !(sectionsInTabs && isSectionStation(station))
+    }
+
     private func tuneRelative(direction: Int) async throws -> Station? {
         // Two filters:
         //   * `isHidden` — master-side hidden flag (stations.json or
@@ -908,7 +972,7 @@ actor PlaybackController {
             Set(SettingsStore.shared.current.disabledChannels)
         }
         let catalog = (try StationsCatalog.all()).filter {
-            !$0.isHidden && !disabled.contains($0.channelNumber) && Self.offeredHere($0)
+            !$0.isHidden && !disabled.contains($0.channelNumber) && Self.inChannelList($0)
         }
         guard !catalog.isEmpty else { return nil }
         let currentChan = activeChannel
@@ -932,10 +996,11 @@ actor PlaybackController {
     /// /ppv/credits/finalize-watch with watched_seconds. Master applies
     /// its grace-period rule (configurable, default 600s = 10 min) and
     /// refunds the credit if the user bailed early.
-    func playSinglePPVFile(channel: Int, url: URL, filename: String,
+    func playSinglePPVFile(channel: Int, url file: URL, filename: String,
                            entryUUID: String? = nil, userId: String? = nil,
                            resumeSeconds: Double = 0,
                            durationSeconds: Double? = nil) async {
+        let url = await Self.playableURL?(entryUUID, file) ?? file
         NSLog("%@", "[Playback] PPV play: ch=\(channel) resume=\(Int(resumeSeconds))s file=\(url.path)")
 
         // Stamp the start of this PPV so finalizePPVIfActive can compute
@@ -1098,9 +1163,10 @@ actor PlaybackController {
     /// `userId` + `durationSeconds` are the recording context written
     /// back by finalizeTVShowIfActive. `channel` is where the episode was
     /// launched from — we re-tune there on end so the WebView reasserts.
-    func playSingleTVShowFile(channel: Int, url: URL, entryUUID: String,
+    func playSingleTVShowFile(channel: Int, url file: URL, entryUUID: String,
                               userId: String?, resumeSeconds: Double,
                               durationSeconds: Double?) async {
+        let url = await Self.playableURL?(entryUUID, file) ?? file
         NSLog("%@", "[Playback] TV play: ch=\(channel) uuid=\(entryUUID) resume=\(Int(resumeSeconds))s file=\(url.path)")
 
         // If a previous episode is still active (e.g. the web UI starts
@@ -1274,9 +1340,16 @@ actor PlaybackController {
         guard let uuid = activeTVShowUUID, activeTVShowUserId != nil else { return }
         let pos = await MainActor.run { VideoPlayer.shared.currentTimeSeconds() } ?? 0
         guard pos > 0 else { return }
+        // Paused (nothing moved since the last tick): nothing to say.
+        // Saying it every 10 s brought a show taken off Continue Watching
+        // straight back (2026-12-08: a phone left paused on an episode).
+        if let last = lastTickPosition, last.uuid == uuid, abs(last.position - pos) < 1 { return }
+        lastTickPosition = (uuid, pos)
         await WatchProgress.recordProgress(uuid: uuid, position: pos,
                                            duration: activeTVShowDuration)
     }
+    /// The last spot the 10-second tick sent.
+    private var lastTickPosition: (uuid: String, position: Double)?
 
     /// Late-arriving marker adoption — ignored if the episode changed
     /// while the fetch was in flight.
@@ -1700,6 +1773,13 @@ actor PlaybackController {
     /// Qt player's `_GUIDE_CACHE_BUST` constant in
     /// `krevon/qt/tuner.py` so both clients pick up master CSS/JS
     /// revisions on the next tune-in. Bump both together.
+    /// A radio channel's On air page, from this player (its /radio/now is
+    /// the server's, through the portal proxy).
+    private func radioPageURL(for station: Station) -> URL? {
+        let port = SettingsStore.shared.current.serverPort
+        return URL(string: "http://127.0.0.1:\(port)/static/music/radio.html?channel=\(station.channelNumber)")
+    }
+
     private func guideChannelURL() -> URL? {
         // Loads from MASTER's origin — the guide's schedule data
         // (/summary, /schedules/*) must come from master's live DB,
@@ -2410,7 +2490,8 @@ actor PlaybackController {
                 creditsAt: item.credits_at,
                 planPath: item.path,
                 isShow: item.content_type == "feature" || item.content_type == "carryover",
-                audioLang: ScheduleReader.preferredAudioLang(forPath: item.path)
+                audioLang: ScheduleReader.preferredAudioLang(forPath: item.path),
+                gainDB: item.gain_db
             ))
         }
         if skipped > 0 {
@@ -2553,7 +2634,8 @@ actor PlaybackController {
                 creditsAt: item.credits_at,
                 planPath: item.path,
                 isShow: item.content_type == "feature" || item.content_type == "carryover",
-                audioLang: ScheduleReader.preferredAudioLang(forPath: item.path)
+                audioLang: ScheduleReader.preferredAudioLang(forPath: item.path),
+                gainDB: item.gain_db
             ))
         }
 

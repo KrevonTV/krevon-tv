@@ -32,8 +32,12 @@
     .tx-summary .pill.failed   { color:#ffb3ab; }
     .tx-summary .pill.cancelled{ color:#cbb8ea; }
 
-    .tx-form .row { display: grid; grid-template-columns: 1fr 1fr 1fr 1fr; gap: 0.8em 1em; margin-bottom: 0.8em; }
-    .tx-form .row > div { display: flex; flex-direction: column; }
+    /* minmax(0, …): a column is never wider than its share because of
+       what is in it (a long choice in a list pushed the page past the
+       window). The video choice gets the widest share. */
+    .tx-form .row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.7fr) minmax(0, 1fr) minmax(0, 1fr); gap: 0.8em 1em; margin-bottom: 0.8em; }
+    .tx-form .row > div { display: flex; flex-direction: column; min-width: 0; }
+    .tx-form .row .p-select, .tx-form .row .p-input { width: 100%; min-width: 0; box-sizing: border-box; }
     .tx-form label { font-size: 0.84em; color: var(--p-text-muted); margin-bottom: 0.25em; }
     .tx-form textarea.p-input {
       min-height: 5em; font-family: ui-monospace, Menlo, monospace; font-size: 0.85em; resize: vertical;
@@ -116,6 +120,7 @@
       font-size: 0.74em; color: var(--p-text-muted); text-transform: uppercase;
       letter-spacing: 0.04em;
     }
+    .tx-sub-detail { display: block; font-size: 0.82em; color: var(--p-text-muted); margin-top: 0.15em; }
     .tx-fmt-row .cnt {
       font-variant-numeric: tabular-nums; color: var(--p-text-muted);
       font-size: 0.85em; white-space: nowrap;
@@ -146,7 +151,9 @@
 </head>
 <body>
 <script src="/static/krevon_client.js"></script>
-<script src="/static/common.js?v=portal81"></script>
+<script src="/static/common.js?v=portal102"></script>
+<script src="/static/help_panel.js"></script>
+<script src="/static/help_topics.js"></script>
 <script>
 document.addEventListener('DOMContentLoaded', async () => {
   const content = `
@@ -160,7 +167,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     <div class="p-page-title">
       <div>
         <h1>Convert</h1>
-        <p class="desc">Re-encode source media, or copy it unchanged into a new container (<strong>Copy</strong>), for smoother streaming. By default the output is a sibling <code>.converted.&lt;ext&gt;</code> file and the source is left untouched; turn on <strong>Replace original</strong> below to swap the converted file in-place and quarantine the source.</p>
+        <p class="desc">Re-encode a file, or copy it into a new container, for smoother playing.<button type="button" class="kh-q" data-help="convert" aria-label="About convert" title="About convert">?</button></p>
       </div>
       <div>
         <button id="tx-clear-done" class="pure-button" type="button" title="Delete all completed (done) jobs from this list. Queued/running/failed are kept.">Clear completed</button>
@@ -169,22 +176,7 @@ document.addEventListener('DOMContentLoaded', async () => {
       </div>
     </div>
 
-    <div class="tx-help">
-      <strong>When to convert:</strong> if a file stutters during streaming playback (typically old DivX / Xvid AVIs with high bitrate or non-standard frame rate),
-      re-encoding to MKV or MP4 with a modern x264 stream eliminates the per-packet
-      read pathologies that cause those failures.
-      <strong>MKV</strong> is recommended for content with embedded subtitles or multiple audio tracks;
-      <strong>MP4</strong> is the broadly compatible alternative.
-      <br><br>
-      <strong>MP4s slow to start away from home:</strong> an MP4 keeps its index in one block
-      (often at the end of the file, up to ~20&nbsp;MB for an hour of video) that a player
-      has to download whole before the first frame. On the home network that takes a
-      moment; on a phone or over the internet it can take half a minute. An MKV's index is
-      a few kilobytes. Choose <strong>MKV</strong> with video <strong>Copy</strong>: the same
-      picture, sound and subtitles in the new container, nothing re-encoded, as fast as the
-      disk allows. With <strong>Replace original</strong> the library, schedules, chapter
-      and break points all follow the file.
-    </div>
+    <div class="tx-help">Convert a file that stutters while it plays, or an MP4 that starts slowly away from home.<button type="button" class="kh-q" data-help="convert" aria-label="About converting" title="About converting">?</button></div>
 
     <div class="tx-card">
       <h3 style="margin-top:0;">Find by source format</h3>
@@ -198,6 +190,17 @@ document.addEventListener('DOMContentLoaded', async () => {
         <span id="tx-fmt-feedback" style="font-size:0.86em; color:var(--p-text-muted);"></span>
       </div>
       <div id="tx-fmt-results" class="tx-fmt-results"></div>
+    </div>
+
+    <div class="tx-card">
+      <h3 style="margin-top:0;">Subtitles written as web code</h3>
+      <p class="desc" style="margin-top:-0.3em;">Find and fix subtitles that show web code (<code>&amp;gt;</code> for <code>&gt;</code>).<button type="button" class="kh-q" data-help="subtitle_webcode" aria-label="About web-code subtitles" title="About web-code subtitles">?</button></p>
+      <div class="tx-fmt-bar">
+        <button id="tx-sub-check" class="pure-button" type="button">Check subtitles</button>
+        <button id="tx-sub-stop" class="pure-button" type="button" style="display:none;">Stop</button>
+        <span id="tx-sub-feedback" class="tx-fmt-total"></span>
+      </div>
+      <div id="tx-sub-results" class="tx-fmt-results"></div>
     </div>
 
     <div class="tx-card">
@@ -219,19 +222,20 @@ document.addEventListener('DOMContentLoaded', async () => {
           <div>
             <label>Video codec</label>
             <select id="tx-vcodec" class="p-select">
-              <option value="h264_nvenc">H.264 (NVENC · GPU — fast)</option>
-              <option value="hevc_nvenc">H.265 (NVENC · GPU — fast)</option>
-              <option value="libx264" selected>H.264 (libx264 · CPU — best size)</option>
-              <option value="libx265">H.265 (libx265 · CPU — best size)</option>
-              <option value="copy">Copy — no re-encode (new container only, lossless)</option>
+              <option value="auto" selected>Automatic — re-encode only if needed</option>
+              <option value="copy">Copy — never re-encode</option>
+              <option value="h264_nvenc">Re-encode: H.264 (GPU)</option>
+              <option value="hevc_nvenc">Re-encode: H.265 (GPU)</option>
+              <option value="libx264">Re-encode: H.264 (CPU)</option>
+              <option value="libx265">Re-encode: H.265 (CPU)</option>
             </select>
           </div>
           <div>
-            <label>CRF (quality, lower = better)</label>
+            <label>CRF (lower = better)</label>
             <input id="tx-crf" class="p-input" type="number" min="0" max="51" value="20">
           </div>
           <div>
-            <label>Preset (speed vs. compression)</label>
+            <label>Preset (speed vs. size)</label>
             <select id="tx-preset" class="p-select">
               <option value="ultrafast">ultrafast</option>
               <option value="superfast">superfast</option>
@@ -250,12 +254,7 @@ document.addEventListener('DOMContentLoaded', async () => {
               <input type="checkbox" id="tx-swap">
               <span class="toggle-slider"></span>
             </span>
-            <span><strong>Replace original after conversion</strong> (quarantine source).
-              When on, each completed conversion swaps in-place &mdash; same library UUID,
-              metadata and chapter markers preserved &mdash; and the original moves to a
-              dated <code>.transcode_quarantine/</code> folder (not deleted). A file that's
-              live on a station right now is skipped until it's off-air. Off = a sibling
-              <code>.converted.&lt;ext&gt;</code> is written and nothing is touched.</span>
+            <span><strong>Replace original after conversion</strong><button type="button" class="kh-q" data-help="convert_replace" aria-label="About replacing the original" title="About replacing the original">?</button></span>
           </label>
         </div>
         <div style="display:flex; gap:0.6em; align-items:center;">
@@ -306,6 +305,9 @@ async function init() {
   document.getElementById('tx-clear-failed').addEventListener('click', clearFailed);
   document.getElementById('tx-filter').addEventListener('change', refresh);
   document.getElementById('tx-fmt-load').addEventListener('click', loadFormatFiles);
+  document.getElementById('tx-sub-check').addEventListener('click', startSubtitleCheck);
+  document.getElementById('tx-sub-stop').addEventListener('click', stopSubtitleCheck);
+  loadSubtitleCheck();
   loadFormats();
   loadEncoders();
   // Copy re-encodes nothing: quality and speed don't apply.
@@ -322,9 +324,12 @@ async function init() {
 
 // ----- source-format picker ------------------------------------------
 
-// Preselect the GPU encoder only where the server has a working one;
-// elsewhere the CPU encoder is the default and the GPU choices say why
-// they aren't.
+// The choice stays on Automatic: a file whose picture is already H.264
+// or H.265 only gets a new container, and the server's own encoder is
+// used for what has to be re-encoded. (The GPU encoder used to be
+// preselected where the server has one: a library's MP4s sent to MKV
+// were all re-encoded, larger and worse, 2026-12-26.) This only keeps
+// the list of encoders honest about what works on this server.
 async function loadEncoders() {
   const sel = document.getElementById('tx-vcodec');
   try {
@@ -338,18 +343,15 @@ async function loadEncoders() {
       if (![...sel.options].some(o => o.value === r.default) && names[r.default]) {
         const o = document.createElement('option');
         o.value = r.default;
-        o.textContent = `H.264 (${names[r.default]} · GPU — fast)`;
-        sel.insertBefore(o, sel.firstChild);
+        o.textContent = `Re-encode: H.264 (${names[r.default]})`;
+        sel.insertBefore(o, [...sel.options].find(x => x.value === 'h264_nvenc'));
       }
-      sel.value = [...sel.options].some(o => o.value === r.default)
-        ? r.default : 'h264_nvenc';
       return;
     }
-  } catch (e) { /* older server: keep the CPU default */ }
-  sel.value = 'libx264';
+  } catch (e) { /* older server: the list as written */ }
   for (const o of sel.options) {
-    if (o.value.endsWith('_nvenc') && !o.textContent.includes('needs')) {
-      o.textContent += ' — needs an NVIDIA GPU set up on the server';
+    if (o.value.endsWith('_nvenc') && !o.textContent.includes('no GPU')) {
+      o.textContent += ' — no GPU here';
     }
   }
 }
@@ -457,6 +459,111 @@ function addSelectedToQueue(out) {
   fb.style.color = 'var(--p-text-muted)';
   fb.textContent = `Added ${added} path${added === 1 ? '' : 's'} to the queue list (${existing.length} total). Review options, then Enqueue.`;
   ta.scrollIntoView({ behavior: 'smooth', block: 'center' });
+}
+
+// ----- subtitles written as web code ---------------------------------
+
+let _subTimer = null;
+
+async function startSubtitleCheck() {
+  try {
+    const r = await window.krevonApi.post('admin/subtitles/check', {});
+    renderSubtitleCheck(r);
+  } catch (e) {
+    krevonToast(`Couldn't start the check: ${e.message || e}`, 'error');
+  }
+}
+
+async function stopSubtitleCheck() {
+  try { await window.krevonApi.post('admin/subtitles/check/stop', {}); } catch (e) { /* shown on next look */ }
+  loadSubtitleCheck();
+}
+
+async function loadSubtitleCheck() {
+  try {
+    renderSubtitleCheck(await window.krevonApi.get('admin/subtitles/check'));
+  } catch (e) {
+    document.getElementById('tx-sub-feedback').textContent = `Couldn't load: ${e.message || e}`;
+  }
+}
+
+function renderSubtitleCheck(r) {
+  const fb = document.getElementById('tx-sub-feedback');
+  const out = document.getElementById('tx-sub-results');
+  document.getElementById('tx-sub-check').disabled = !!r.running;
+  document.getElementById('tx-sub-stop').style.display = r.running ? '' : 'none';
+  clearTimeout(_subTimer);
+  const files = r.files || [];
+  if (r.running) {
+    fb.textContent = `Checking… ${r.checked} of ${r.total} files, ${files.length} to clean so far.`;
+    _subTimer = setTimeout(loadSubtitleCheck, 4000);
+  } else if (r.finished_at) {
+    const when = new Date(r.finished_at * 1000).toLocaleString();
+    fb.textContent = files.length
+      ? `${files.length} file${files.length === 1 ? '' : 's'} to clean (checked ${when}).`
+      : `Nothing to clean (checked ${when}).`;
+  } else {
+    fb.textContent = 'Not checked yet.';
+  }
+  if (!files.length) { out.innerHTML = ''; return; }
+  window._txSubFiles = files;
+  const rows = files.map((f, i) => {
+    const parts = (f.tracks || []).map(t =>
+      `${t.lines} line${t.lines === 1 ? '' : 's'} in its ${escapeHtml(t.lang || 'unnamed')} track`);
+    (f.sidecars || []).forEach(sd =>
+      parts.push(`${sd.lines} line${sd.lines === 1 ? '' : 's'} in ${escapeHtml(basename(sd.path))}`));
+    const ex = (f.tracks && f.tracks[0]) || (f.sidecars && f.sidecars[0]) || {};
+    return `
+      <div class="tx-fmt-row" style="align-items:flex-start;">
+        <label style="align-items:flex-start;">
+          <span class="toggle-switch" style="margin-top:0.1em;">
+            <input type="checkbox" class="tx-sub-cb" data-idx="${i}">
+            <span class="toggle-slider"></span>
+          </span>
+          <span>
+            <span>${escapeHtml(basename(f.path))}</span>
+            <span class="tx-sub-detail">${parts.join('; ')}</span>
+            <span class="tx-sub-detail"><code>${escapeHtml(ex.before || '')}</code> &rarr; <code>${escapeHtml(ex.after || '')}</code></span>
+          </span>
+        </label>
+      </div>`;
+  }).join('');
+  out.innerHTML = `
+    <div class="tx-fmt-bar">
+      <label style="display:flex; align-items:center; gap:0.5em; font-size:0.86em; cursor:pointer;">
+        <span class="toggle-switch"><input type="checkbox" id="tx-sub-all"><span class="toggle-slider"></span></span> Select all
+      </label>
+      <button id="tx-sub-clean" class="pure-button pure-button-primary" type="button">Clean selected</button>
+      <span id="tx-sub-selinfo" class="tx-fmt-total"></span>
+    </div>
+    <div class="tx-fmt-list">${rows}</div>
+  `;
+  const sel = () => out.querySelectorAll('.tx-sub-cb:checked');
+  const info = () => {
+    const n = sel().length;
+    document.getElementById('tx-sub-selinfo').textContent = n ? `${n} selected` : '';
+  };
+  out.querySelectorAll('.tx-sub-cb').forEach(cb => cb.addEventListener('change', info));
+  document.getElementById('tx-sub-all').addEventListener('change', (e) => {
+    out.querySelectorAll('.tx-sub-cb').forEach(cb => { cb.checked = e.target.checked; });
+    info();
+  });
+  document.getElementById('tx-sub-clean').addEventListener('click', async () => {
+    const paths = Array.from(sel()).map(cb => (window._txSubFiles[parseInt(cb.dataset.idx, 10)] || {}).path)
+      .filter(Boolean);
+    if (!paths.length) { krevonToast('Check at least one file first.', 'error'); return; }
+    if (!confirm(`Clean the subtitles of ${paths.length} file${paths.length === 1 ? '' : 's'}? The originals go to media/.Trash.`)) return;
+    try {
+      const r = await window.krevonApi.post('admin/subtitles/clean', { paths });
+      const q = (r.queued || []).length;
+      krevonToast(`${q} job${q === 1 ? '' : 's'} queued, ${r.sidecars_cleaned} .srt file${r.sidecars_cleaned === 1 ? '' : 's'} cleaned` +
+                  ((r.skipped || []).length ? `, ${r.skipped.length} skipped` : '') + '.', 'success');
+      refresh();
+      loadSubtitleCheck();
+    } catch (e) {
+      krevonToast(`Couldn't clean: ${e.message || e}`, 'error');
+    }
+  });
 }
 
 function scheduleRefresh() {

@@ -7,7 +7,9 @@
     <link rel="stylesheet" href="/static/vendor/pure-min.css">
     <link rel="stylesheet" href="/static/vendor/grids-responsive-min.css">
     <link rel="stylesheet" id="theme-css" href="/static/themes/default.css?v=portal7">
-    <script src="/static/common.js?v=portal81"></script>
+    <script src="/static/common.js?v=portal102"></script>
+    <script src="/static/help_panel.js"></script>
+    <script src="/static/help_topics.js"></script>
     <script src="/static/krevon_client.js"></script>
     <style>
         .config-card {
@@ -72,7 +74,8 @@
             const content = `
                 <nav class="p-subnav" aria-label="Stream Settings sections">
                     <a href="/static/livetv_settings.html" class="p-subnav-link">Live TV</a>
-                    <a href="/static/ppv_stream_settings.html" class="p-subnav-link active">PPV</a>
+                    <a href="/static/ppv_stream_settings.html" class="p-subnav-link active">Movies</a>
+                    <a href="/static/tuner_settings.html" class="p-subnav-link">Plex &amp; Jellyfin</a>
                 </nav>
                 <div class="p-page-title">
                     <div>
@@ -83,18 +86,18 @@
 
 
                 <div class="config-card">
-                    <h2>PPV browser stream</h2>
-                    <p class="config-help">Settings for HLS sessions started by users via the "Stream in browser" button on the PPV page. Affects newly started sessions — already-running sessions keep their config until they reap. PPV streams are short (one rental at a time per user) so changes take effect quickly.</p>
+                    <h2>Movies in a browser</h2>
+                    <p class="config-help">How a rented movie is made for a browser. Changes apply to movies started afterwards.<button type="button" class="kh-q" data-help="ppv_streams" aria-label="About movie streams" title="About movie streams">?</button></p>
                 </div>
 
                 <div class="config-card">
                     <h2>Configuration</h2>
                     <div class="config-row">
                         <div>
-                            <div class="config-label">Enabled</div>
-                            <div class="config-help">When off, viewers can't start PPV browser streams and the "Stream in browser" button shows a disabled message.</div>
+                            <div class="config-label">Movies in a browser</div>
+                            <div class="config-help">On or off under <a href="/static/features.html#channels">Server › Features</a>.</div>
                         </div>
-                        <label class="toggle-switch">
+                        <label class="toggle-switch" style="display:none">
                             <input type="checkbox" id="enabledToggle">
                             <span class="toggle-slider"></span>
                         </label>
@@ -102,7 +105,7 @@
                     <div class="config-row">
                         <div>
                             <div class="config-label">Burn in subtitles</div>
-                            <div class="config-help">Off (default) = embedded subs in the source file don't appear in the browser stream. On = the first subtitle track is burned into the video for everyone watching. Per-viewer subtitle toggling isn't supported yet.</div>
+                            <div class="config-help">Shows the first subtitle track in the browser stream.<button type="button" class="kh-q" data-help="burn_subs" aria-label="About burn subs" title="About burn subs">?</button></div>
                         </div>
                         <label class="toggle-switch">
                             <input type="checkbox" id="subtitleBurnIn">
@@ -112,7 +115,7 @@
                     <div class="config-row">
                         <div>
                             <div class="config-label">Resolution ceiling</div>
-                            <div class="config-help">Output height ceiling. Width is computed from each source's actual aspect ratio (so 4:3 sources encode at 4:3, no stacked bars). 720 is plenty for browser playback; 1080 doubles encoder CPU.</div>
+                            <div class="config-help">The tallest picture sent; 720 is plenty in a browser.<button type="button" class="kh-q" data-help="stream_height" aria-label="About Picture height" title="About Picture height">?</button></div>
                         </div>
                         <div class="config-control">
                             <input type="number" id="videoHeight" min="240" max="1080" step="10"> px
@@ -130,7 +133,7 @@
                     <div class="config-row">
                         <div>
                             <div class="config-label">Video bitrate</div>
-                            <div class="config-help">kbps. Higher = better quality, more bandwidth, slightly more encode CPU. 3000 is a good 720p default; bump to 5000 for 1080p or to handle high-motion content cleanly.</div>
+                            <div class="config-help">Quality in kbps: 3000 for 720, 5000 for 1080.<button type="button" class="kh-q" data-help="stream_bitrate" aria-label="About Video bitrate" title="About Video bitrate">?</button></div>
                         </div>
                         <div class="config-control">
                             <input type="number" id="videoBitrate" min="200" max="12000" step="100"> kbps
@@ -182,7 +185,7 @@
                     <div class="config-row">
                         <div>
                             <div class="config-label">Idle timeout</div>
-                            <div class="config-help">How long an inactive stream session sticks around before cleanup. Higher values forgive tab crashes and dropped connections. PPV defaults higher than Live TV (300s vs 60s) because viewers pause movies and wander off.</div>
+                            <div class="config-help">How long a paused movie's stream waits before it is stopped.<button type="button" class="kh-q" data-help="stream_idle" aria-label="About Idle timeout" title="About Idle timeout">?</button></div>
                         </div>
                         <div class="config-control">
                             <input type="number" id="idleTimeout" min="30" max="3600" step="10"> seconds

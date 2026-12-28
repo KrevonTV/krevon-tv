@@ -249,9 +249,14 @@ def _run_ffmpeg_pass(
         # detection crash, store NO marker, and re-fail every scan (2 Once
         # Upon a Time eps, 2026-06-03). Decode tolerantly; the silencedetect
         # lines we actually parse are plain ASCII.
+        # Below the server's own priority, the disk only when nothing
+        # else wants it: detection is background work (a catch-up runs
+        # on every library pass), and a small server streaming to its
+        # TVs must serve them first.
+        from krevon.low_priority import idle_io_prefix, nice_prefix, popen_priority
         proc = subprocess.run(
-            cmd, capture_output=True, text=True, errors="replace",
-            check=False, timeout=timeout_s,
+            idle_io_prefix() + nice_prefix(15) + cmd, capture_output=True, text=True,
+            errors="replace", check=False, timeout=timeout_s, **popen_priority(15),
         )
     except FileNotFoundError:
         _log.error("ffmpeg binary not found at %r", ffmpeg_bin)

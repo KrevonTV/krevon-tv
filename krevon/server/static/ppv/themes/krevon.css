@@ -38,7 +38,6 @@
   --k-warning:       #ff9357;
   --k-danger:        #ff7b72;
 
-  --k-rail:          17vw;
   --k-safe:          3vh;
   --k-radius:        clamp(8px, 1.2vh, 22px);
   --k-radius-sm:     clamp(6px, 0.8vh, 14px);
@@ -75,11 +74,11 @@ b, strong { font-weight: inherit; }
   z-index: 1;
   background-size: cover;
   background-position: 50% 50%;
-  filter: blur(1vh) saturate(0.88) brightness(0.50);
-  opacity: 0.52;
+  filter: blur(0.5vh) saturate(1) brightness(0.62);
+  opacity: 0.8;
   transform: scale(1.05);
 }
-/* Darker behind the rail and the banner, lighter in the middle where
+/* Darker at the sides and behind the banner, lighter in the middle where
    the poster sits. */
 .backdrop::after {
   content: "";
@@ -87,10 +86,9 @@ b, strong { font-weight: inherit; }
   inset: 0;
   background:
     linear-gradient(90deg,
-      rgba(11,18,32,0.82) 0%,
-      rgba(11,18,32,0.45) calc(var(--k-rail) + 4vw),
-      rgba(11,18,32,0.24) 50%,
-      rgba(11,18,32,0.48) 100%),
+      rgba(11,18,32,0.55) 0%,
+      rgba(11,18,32,0.22) 50%,
+      rgba(11,18,32,0.55) 100%),
     linear-gradient(180deg,
       rgba(11,18,32,0.15) 0%,
       rgba(11,18,32,0.25) 60%,
@@ -104,103 +102,70 @@ b, strong { font-weight: inherit; }
   width: 100%;
   height: 100%;
   display: grid;
-  grid-template-columns: var(--k-rail) 1fr;
-  grid-template-rows: 1fr auto;
+  grid-template-columns: 1fr;
+  grid-template-rows: 7.4vh 1fr auto;
 }
 
-/* ===== Rail ===== */
-.rail {
+/* ===== The bar across the top (2026-12-12), as TV Shows' and Music's ===== */
+.topbar {
   grid-column: 1;
-  grid-row: 1 / span 2;
+  grid-row: 1;
   display: flex;
-  flex-direction: column;
-  justify-content: space-between;
   align-items: center;
-  padding: calc(var(--k-safe) + 1vh) 2vw calc(var(--k-safe) + 0.5vh);
-  background: rgba(11,18,32,0.55);
-  backdrop-filter: blur(2vh);
-  border-right: var(--k-line) solid var(--k-border);
+  gap: 1.6vh;
+  height: 7.4vh;
+  padding: 0 3.7vh;
+  background: #121a2c;
+  border-bottom: var(--k-line) solid #1f2a40;
 }
-.rail-brand { text-align: center; }
-.rail-mark {
+.topbar-name {
+  color: #eef2f8;
+  font-size: 2.3vh;
+  letter-spacing: 0.22em;
+  white-space: nowrap;
+}
+.topbar-where {
   display: inline-flex;
   align-items: center;
-  justify-content: center;
-  width: 8.5vh;
-  height: 8.5vh;
-  margin-bottom: 1.6vh;
-  border-radius: 1.8vh;
-  border: var(--k-line) solid rgba(121,184,255,0.30);
-  background: var(--k-accent-soft);
-  color: var(--k-accent);
-  font-size: 4.2vh;
-}
-.rail-title {
-  display: block;
-  color: var(--k-text);
-  font-size: 5.6vh;
-  font-weight: 700;
-  letter-spacing: 0.04em;
-  line-height: 1;
-}
-
-.rail-position { text-align: center; }
-.rail-count {
-  display: block;
-  color: var(--k-accent);
-  font-size: 4vh;
-  font-weight: 700;
-  letter-spacing: -0.05em;
+  gap: 1vh;
+  margin-left: 1.6vh;
+  color: var(--k-text-muted);
+  font-size: 2vh;
+  white-space: nowrap;
   font-variant-numeric: tabular-nums;
 }
-/* The genre the ▲▼ keys picked; big and bright enough for the couch. */
-.rail-genre {
-  display: block;
-  margin-top: 0.6vh;
-  color: var(--k-accent);
-  font-size: 2.8vh;
-  font-weight: 700;
-  letter-spacing: 0.18vh;
-  text-transform: uppercase;
-}
-
-.rail-keys {
-  list-style: none;
-  width: 100%;
-  display: flex;
-  flex-direction: column;
-  gap: 1vh;
-}
-.rail-keys li {
-  display: flex;
-  align-items: center;
-  gap: 1.4vh;
-  padding: 1.3vh 1.6vh;
-  border: var(--k-line) solid var(--k-border);
-  border-radius: var(--k-radius-sm);
-  background: var(--k-surface);
+.topbar-where i { font-style: normal; color: var(--k-text-faint); }
+.topbar-where #railGenre { color: var(--k-accent); font-weight: 600; }
+.topbar-clock {
   color: var(--k-text-muted);
-  font-size: 2.1vh;
-}
-.rail-keys b {
-  flex: 0 0 auto;
-  min-width: 3vh;
-  text-align: center;
-  color: var(--k-accent);
-  font-size: 2.3vh;
-  font-weight: 600;
+  font-size: 2vh;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
 }
 
 /* ===== Poster ===== */
 .poster-well {
-  grid-column: 2;
-  grid-row: 1;
+  grid-column: 1;
+  grid-row: 2;
   display: flex;
   align-items: center;
   justify-content: center;
-  padding: calc(var(--k-safe) + 2vh) 5vw 2vh;
+  gap: 5vw;
+  min-height: 0;
+  padding: 3vh 5vw 2vh;
   overflow: hidden;
 }
+/* The movie before and the one after: smaller, and dim. */
+.poster-side {
+  max-height: 72%;
+  max-width: 16vw;
+  border-radius: var(--k-radius-sm);
+  opacity: 0;
+  filter: saturate(0.75) brightness(0.8);
+  box-shadow: 0 2vh 5vh rgba(0,0,0,0.5);
+  transition: opacity 250ms ease;
+}
+.poster-side.is-shown { opacity: 0.3; }
 .poster {
   max-width: 100%;
   max-height: 100%;
@@ -227,8 +192,8 @@ b, strong { font-weight: inherit; }
 
 /* ===== Banner under the poster ===== */
 .banner {
-  grid-column: 2;
-  grid-row: 2;
+  grid-column: 1;
+  grid-row: 3;
   margin: 0 5vw var(--k-safe);
   padding: 2.2vh 2.5vw 2.4vh;
   border: var(--k-line) solid var(--k-border);
@@ -281,26 +246,21 @@ b, strong { font-weight: inherit; }
 
 /* ===== Credits (top right) ===== */
 .wallet {
-  position: absolute;
-  top: var(--k-safe);
-  right: var(--k-safe);
-  z-index: 3;
+  margin-left: auto;
   display: flex;
-  flex-direction: column;
-  align-items: flex-end;
-  gap: 0.8vh;
+  align-items: center;
+  gap: 1.6vh;
 }
 .wallet-pill {
   display: inline-flex;
   align-items: center;
-  gap: 1.4vh;
-  padding: 1.3vh 1.9vh 1.3vh 1.7vh;
-  border: var(--k-line) solid var(--k-border);
+  gap: 1.1vh;
+  padding: 0.8vh 1.7vh;
+  border: var(--k-line) solid #2c3850;
   border-radius: 999px;
-  background: var(--k-surface);
-  backdrop-filter: blur(2vh);
   color: var(--k-text);
-  font-size: 2.3vh;
+  font-size: 1.9vh;
+  white-space: nowrap;
 }
 .wallet-dot {
   --dot: var(--k-success);
@@ -314,7 +274,7 @@ b, strong { font-weight: inherit; }
 .wallet-pill.is-empty .wallet-dot { --dot: var(--k-danger); }
 .wallet-label {
   color: var(--k-text-muted);
-  font-size: 1.8vh;
+  font-size: 1.6vh;
   letter-spacing: 0.08em;
   text-transform: uppercase;
 }
@@ -325,22 +285,28 @@ b, strong { font-weight: inherit; }
 }
 /* Search pill, left of the credits (as the TV Shows page's). */
 .search-pill {
-  position: absolute;
-  top: 0;
-  right: calc(100% + 1.4vh);
   display: inline-flex;
   align-items: center;
-  gap: 1vh;
-  padding: 1.3vh 2vh 1.3vh 1.7vh;
+  gap: 0.9vh;
+  padding: 0.8vh 1.7vh;
+  border: var(--k-line) solid #2c3850;
+  border-radius: 999px;
+  color: var(--k-text-muted);
+  font-size: 1.9vh;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background 120ms ease, color 120ms ease, border-color 120ms ease;
+}
+/* Who this TV's Movies are for (profiles, 2026-12-10): under the credits. */
+.person-pill {
+  padding: 0.8vh 1.6vh 0.8vh 1vh;
   border: var(--k-line) solid var(--k-border);
   border-radius: 999px;
   background: var(--k-surface);
   backdrop-filter: blur(2vh);
-  color: var(--k-text-muted);
-  font-size: 2.3vh;
-  white-space: nowrap;
-  cursor: pointer;
-  transition: background 120ms ease, color 120ms ease, border-color 120ms ease;
+  color: var(--k-text);
+  font-size: 2vh;
+  font-weight: 600;
 }
 .search-pill svg {
   width: 2.4vh;
@@ -356,18 +322,12 @@ b, strong { font-weight: inherit; }
   font-size: 2vh;
   letter-spacing: -0.1em;
 }
-.wallet-reset {
-  padding-right: 0.6vh;
-  color: var(--k-text-faint);
-  font-size: 1.8vh;
-  letter-spacing: 0.05em;
-}
 
 /* ===== "Rented" tag (top left of the poster area) ===== */
 .owned-tag {
   position: absolute;
-  top: var(--k-safe);
-  left: calc(var(--k-rail) + var(--k-safe));
+  top: calc(7.4vh + 2.2vh);
+  left: 3.7vh;
   z-index: 3;
   display: inline-flex;
   align-items: center;
@@ -513,6 +473,9 @@ b, strong { font-weight: inherit; }
   background: var(--k-accent-soft);
   color: var(--k-accent);
 }
+/* The rent button wider than the others: with My List beside it, its
+   words ("Rent — 1 credit") ran onto a second line. */
+.sheet-btn-main { flex: 1.7; }
 .sheet-btn.is-focus {
   border-color: var(--k-accent);
   box-shadow: 0 0 0 0.3vh var(--k-accent-ring);

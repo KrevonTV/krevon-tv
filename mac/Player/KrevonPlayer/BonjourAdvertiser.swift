@@ -2,9 +2,9 @@
 //  BonjourAdvertiser.swift
 //  KrevonPlayer
 //
-//  Advertises this player on the local network via mDNS so Krevon Studio
-//  (Mac admin) and KrevonRemote (iOS) can discover it without the user
-//  having to type IP addresses. Same service type as the Python
+//  Advertises this player on the local network via mDNS so remote controls
+//  and the server can discover it without the user having to type IP
+//  addresses. Same service type as the Python
 //  player (`_krevon._tcp`) so existing client apps find us
 //  unchanged.
 //
@@ -30,7 +30,7 @@ import AppKit  // Just for the runtime warning when permission is missing.
 final class BonjourAdvertiser: NSObject, NetServiceDelegate, @unchecked Sendable {
 
     /// mDNS service type. Matches `krevon/bonjour.py` in the Python
-    /// codebase exactly so existing Studio/Remote browsers find us.
+    /// codebase exactly so existing browsers find us.
     static let serviceType = "_krevon._tcp"
 
     private var service: NetService?

@@ -189,12 +189,44 @@ def _backup_info() -> dict:
     except Exception:
         pass
 
+    # How old the newest backup is: a backup job that has quietly
+    # stopped shows here as an age that keeps growing.
+    newest_at = None
+    newest_age_hours = None
+    try:
+        stamps = [e.timestamp for e in entries if e.timestamp]
+        if stamps:
+            newest_at = max(stamps)
+            age = _dt.datetime.now() - _dt.datetime.fromisoformat(newest_at)
+            newest_age_hours = round(max(0.0, age.total_seconds()) / 3600.0, 1)
+    except Exception as e:  # noqa: BLE001
+        _log.debug("newest backup's age not known: %s", e)
+
     return {
         "count": len(entries),
         "pinned_count": pinned,
         "total_bytes": total,
         "retention_count": retention,
         "backup_dir": backup_manager.DEFAULT_BACKUP_DIR,
+        "newest_at": newest_at,
+        "newest_age_hours": newest_age_hours,
+    }
+
+
+def _agents_info() -> dict:
+    """How many background jobs run, and how many are waiting to start
+    again after dying. Counts only: this answer is open to anyone who can
+    reach the server (the names and errors are the admin's,
+    GET /system/background-jobs)."""
+    try:
+        from krevon import agent_supervisor
+        rows = agent_supervisor.snapshot()
+    except Exception as e:  # noqa: BLE001
+        return {"error": str(e)}
+    return {
+        "running": sum(1 for r in rows if r.get("state") == "running"),
+        "restarting": sum(1 for r in rows if r.get("state") == "restarting"),
+        "stopped": sum(1 for r in rows if r.get("state") == "stopped"),
     }
 
 
@@ -367,15 +399,44 @@ def get_server_info():
 
 
 @router.get("/ping")
-async def ping():
+async def ping(request: Request, nonce: str = "", player: str = ""):
     """Is this server there? What a TV asks every few seconds (2026-12-05).
 
     It used to ask /system/health, which also measures the disk, logs,
     backups and the library on a worker thread; while Incoming filed a new
     show, TVs went seconds without an answer and showed "lost connection"
     for a moment. This answers from the event loop itself, touching
-    nothing: if it is slow, the server really is stuck."""
-    return {"ok": True}
+    nothing: if it is slow, the server really is stuck.
+
+    `id` says which server this is (krevon/server_identity.py), so a device
+    knows the same server at its home and its public address. With
+    `nonce` and `player` (the device's player id) it also proves it is the
+    server that device paired with (`proof`), before the device sends it
+    anything private."""
+    from krevon import server_identity
+    out = {"ok": True, "id": server_identity.server_id()}
+    if nonce and player:
+        p = server_identity.proof(player, nonce, request.headers.get("host", ""))
+        if p:
+            out["proof"] = p
+    return out
+
+
+@router.get("/addresses")
+def own_addresses(request: Request):
+    """This server's ID, name and every address it answers at (home
+    network, Tailscale, its public names), for a paired device or a
+    signed-in user: the phone switches between them by itself."""
+    from krevon import auth as kauth, player_pairing, server_identity
+    if player_pairing.player_from_request(request) is None:
+        try:
+            user = kauth.current_user_from_request(request)
+        except Exception:  # noqa: BLE001
+            user = None
+        if user is None:
+            raise HTTPException(status_code=401, detail="Pair this device first.")
+    from krevon.station_manager import StationManager
+    return server_identity.describe(StationManager().server_conf or {})
 
 
 @router.get("/health")
@@ -390,9 +451,49 @@ def get_system_health():
         "database": _database_info(),
         "logs": _log_info(),
         "backups": _backup_info(),
+        "agents": _agents_info(),
         "uptime": _uptime_info(),
         "catalog": _catalog_info(),
         "timestamp": _dt.datetime.now().isoformat(timespec="seconds"),
+    }
+
+
+def _job_label(name: str) -> str:
+    """"transcripts_agent" as "Transcripts"."""
+    words = (name or "").replace("_agent", "").replace("_", " ").strip()
+    return (words[:1].upper() + words[1:]) if words else "?"
+
+
+@router.get("/background-jobs", dependencies=[Depends(require_admin)])
+def background_jobs():
+    """The server's background jobs for the Health page: each one's name
+    and state ("running", "restarting" after it died, "stopped"), how
+    often it has died since the server started and why last, and how old
+    the newest backup is. A job that died is started again a minute
+    later by itself (krevon/agent_supervisor.py); this is where an owner
+    sees that it keeps happening."""
+    from krevon import agent_supervisor
+    now = time.time()
+    jobs = []
+    for r in agent_supervisor.snapshot():
+        died = r.get("last_died_at")
+        jobs.append({
+            "name": r.get("name"),
+            "label": _job_label(r.get("name") or ""),
+            "state": r.get("state"),
+            "restarts": int(r.get("restarts") or 0),
+            "died_seconds_ago": (round(now - died) if died else None),
+            "last_error": r.get("last_error"),
+        })
+    backups = _backup_info()
+    return {
+        "jobs": jobs,
+        "running": sum(1 for j in jobs if j["state"] == "running"),
+        "restarting": [j for j in jobs if j["state"] == "restarting"],
+        "died_since_start": [j for j in jobs if j["restarts"] > 0],
+        "backup_newest_at": backups.get("newest_at"),
+        "backup_age_hours": backups.get("newest_age_hours"),
+        "backup_count": backups.get("count"),
     }
 
 
@@ -1048,6 +1149,58 @@ def _check_and_swap(tmp: str, dst: str, summary: dict) -> Optional[dict]:
     return None
 
 
+def _sync_people_list(master_url: str) -> bool:
+    """This TV's copy of its server's sign-ins, refreshed. True when it was.
+
+    The server hands the list (it carries password hashes) only to a
+    caller holding the library key, so the request goes with the key this
+    TV holds (krevon/media_secret_refresh.py: in the settings, else on
+    disk, else asked for now). The settings alone are not enough: the API
+    process of a Windows TV starts without the key in them, and was
+    refused here at every sync (2026-12-13). A refusal with a key in hand
+    means the server has changed its key since: ask for the new one and
+    try once more.
+    """
+    from krevon import media_secret_refresh
+
+    def ask(key: str):
+        return _sync_requests.get(
+            f"{master_url}/auth/users-snapshot",
+            headers={"X-Krevon-Media-Auth": key} if key else {},
+            timeout=10,
+        )
+
+    try:
+        live = StationManager().server_conf
+        key = media_secret_refresh.for_a_request(live)
+        ur = ask(key)
+        if ur.status_code == 401:
+            fresh = (media_secret_refresh.refresh_into_server_conf(live) or "").strip()
+            if fresh and fresh != key:
+                ur = ask(fresh)
+        if not ur.ok:
+            # Said as a warning: until it works, a person added or a
+            # password changed on the server never reaches this TV.
+            _log.warning("sync-from-master: the server did not hand over its "
+                         "list of people (HTTP %d); this TV keeps the copy it has",
+                         ur.status_code)
+            return False
+        users_list = (ur.json() or {}).get("users") or []
+        if not isinstance(users_list, list):
+            return False
+        # Route through krevon.auth so the cross-process _users_lock is
+        # acquired AND the in-process mtime cache is invalidated. Direct
+        # os.replace would win the last-writer race against a concurrent
+        # update_user() and clobber a just-saved password.
+        from krevon import auth as _kauth
+        with _kauth._users_lock:  # noqa: SLF001
+            _kauth._save_users_raw({"users": users_list})  # noqa: SLF001
+        return True
+    except Exception as e:  # noqa: BLE001
+        _log.info("sync-from-master: users snapshot fetch failed: %s", e)
+        return False
+
+
 def _do_sync_steps(request: Request) -> dict:
     """Inner implementation — caller holds _sync_in_progress_lock.
 
@@ -1259,41 +1412,8 @@ def _do_sync_steps(request: Request) -> dict:
     # locally on this box. Best-effort — a sync failure here doesn't
     # rollback the DB+confs sync that already succeeded; it just
     # means logins will use the previously-cached file (or none if
-    # this is a brand-new player). The endpoint streams back
-    # users.json verbatim including PBKDF2-600k hashes; same trust
-    # model as the DB dump above.
-    users_synced = False
-    try:
-        # Pass the cached media-auth secret if we have one — master
-        # gates /auth/users-snapshot on this header to keep the
-        # password-hash dump from being anonymously LAN-pullable.
-        media_secret = (conf.get("cached_media_secret") or "").strip()
-        users_headers = {}
-        if media_secret:
-            users_headers["X-Krevon-Media-Auth"] = media_secret
-        ur = _sync_requests.get(
-            f"{master_url}/auth/users-snapshot",
-            headers=users_headers,
-            timeout=10,
-        )
-        if ur.ok:
-            payload = ur.json()
-            users_list = (payload or {}).get("users") or []
-            if isinstance(users_list, list):
-                # Route through krevon.auth so the cross-process
-                # _users_lock is acquired AND the in-process mtime
-                # cache is invalidated. Direct os.replace would
-                # win the last-writer race against a concurrent
-                # update_user() and clobber a just-saved password.
-                from krevon import auth as _kauth
-                with _kauth._users_lock:  # noqa: SLF001
-                    _kauth._save_users_raw({"users": users_list})  # noqa: SLF001
-                users_synced = True
-        else:
-            _log.info("sync-from-master: users snapshot HTTP %d (skipped)",
-                      ur.status_code)
-    except Exception as e:  # noqa: BLE001
-        _log.info("sync-from-master: users snapshot fetch failed: %s", e)
+    # this is a brand-new player).
+    users_synced = _sync_people_list(master_url)
 
     elapsed_ms = int((_sync_time.monotonic() - started) * 1000)
     summary.update({
@@ -2313,7 +2433,7 @@ def get_conf(filename: str):
 
 @router.get("/guide-config")
 def get_guide_config():
-    """The on-TV guide's look: colours, text sizes, messages, images.
+    """The Guide's look: colours, text sizes, messages, images.
 
     Open on purpose. The guide page runs in every TV's webview with no
     credential, and these are display settings, not secrets. It used to

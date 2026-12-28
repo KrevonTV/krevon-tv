@@ -221,6 +221,14 @@ class TranscodeIO:
                 )
             cx.commit()
 
+    def set_codecs(self, job_id: int, video_codec: str, audio_codec: str) -> None:
+        """What an Automatic job turned out to be (a copy, or which
+        encoder), written when it starts."""
+        with connect_db(self.db_path) as cx:
+            cx.execute("UPDATE transcode_jobs SET video_codec=?, audio_codec=? WHERE id=?",
+                       (video_codec, audio_codec, int(job_id)))
+            cx.commit()
+
     def mark_done(self, job_id: int, output_path: str) -> None:
         now = datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None).isoformat(timespec="seconds")
         with connect_db(self.db_path) as cx:
@@ -293,25 +301,72 @@ class TranscodeIO:
             cx.commit()
         return n or 0
 
+    @staticmethod
+    def _utc_ts(value) -> "float | None":
+        """A job's stored UTC time ("2026-12-09T14:00:00") as a timestamp."""
+        if not value:
+            return None
+        try:
+            return datetime.datetime.fromisoformat(str(value)).replace(
+                tzinfo=datetime.timezone.utc).timestamp()
+        except ValueError:
+            return None
+
+    @classmethod
+    def _made_by(cls, path: str, started=None, finished=None) -> bool:
+        """Was the file at `path` written by a job that ran from `started`
+        to `finished`? Only then is it the job's to delete: the
+        conventional "<name>.converted.<ext>" can be another job's
+        (review 2026-12-09). Unknown times: not proven, kept."""
+        try:
+            mtime = os.path.getmtime(path)
+        except OSError:
+            return False
+        a, b = cls._utc_ts(started), cls._utc_ts(finished)
+        if a is None and b is None:
+            return False
+        if a is not None and mtime < a - 5:
+            return False
+        if b is not None and mtime > b + 60:
+            return False
+        return True
+
     def remove_copies_of_failed_swaps(self) -> int:
         """A copy (video "copy") whose swap failed left its finished
         ``.converted.<ext>`` beside the original; it is cheap to make
         again, so it is removed (a re-encode's is kept: it took hours).
         Returns how many files were removed."""
+        # Once per job, and only the copy that job made: this runs at every
+        # start, and a failed row matched for ever, removing whatever
+        # "<name>.converted.<ext>" a later job wrote there (review
+        # 2026-12-09). A copy newer than the job's end is not its own.
         n = 0
         with connect_db(self.db_path) as cx:
             rows = cx.execute(
-                "SELECT src_path, target_format FROM transcode_jobs WHERE state='failed' "
-                "AND video_codec='copy' AND swap_after_done=1 "
-                "AND error LIKE 'encode ok; swap-in failed:%'").fetchall()
-        for src, fmt in rows:
-            left = _converted_output_path(src, fmt)
-            try:
-                if os.path.exists(left):
-                    os.remove(left)
-                    n += 1
-            except OSError as e:
-                _log.warning("could not remove %s: %s", left, e)
+                "SELECT id, src_path, target_format, finished_at FROM transcode_jobs "
+                "WHERE state='failed' AND video_codec='copy' AND swap_after_done=1 "
+                "AND error LIKE 'encode ok; swap-in failed:%' "
+                "AND error NOT LIKE '%(copy removed)'").fetchall()
+            for job_id, src, fmt, finished in rows:
+                left = _converted_output_path(src, fmt)
+                try:
+                    if os.path.exists(left):
+                        ended = None
+                        if finished:
+                            try:
+                                ended = datetime.datetime.fromisoformat(str(finished)).replace(
+                                    tzinfo=datetime.timezone.utc).timestamp()
+                            except ValueError:
+                                ended = None
+                        if ended is None or os.path.getmtime(left) <= ended + 60:
+                            os.remove(left)
+                            n += 1
+                except OSError as e:
+                    _log.warning("could not remove %s: %s", left, e)
+                    continue
+                cx.execute("UPDATE transcode_jobs SET error = error || ' (copy removed)' WHERE id = ?",
+                           (job_id,))
+            cx.commit()
         if n:
             _log.info("removed %d copies left by failed swaps", n)
         return n
@@ -323,12 +378,15 @@ class TranscodeIO:
         how many."""
         with connect_db(self.db_path) as cx:
             rows = cx.execute(
-                "SELECT id, src_path, target_format FROM transcode_jobs WHERE state='failed' "
+                "SELECT id, src_path, target_format, started_at, finished_at FROM transcode_jobs "
+                "WHERE state='failed' "
                 "AND error LIKE 'encode ok; swap-in failed: SwapCurrentlyAiring%'").fetchall()
-            for job_id, src, fmt in rows:
+            for job_id, src, fmt, started, finished in rows:
                 left = _converted_output_path(src, fmt)
                 try:
-                    if os.path.exists(left):
+                    # Only the copy this job made (a later job's own
+                    # output at that name stays; review 2026-12-09).
+                    if os.path.exists(left) and self._made_by(left, started, finished):
                         os.remove(left)
                 except OSError as e:
                     _log.warning("could not remove %s: %s", left, e)
@@ -339,6 +397,53 @@ class TranscodeIO:
         if rows:
             _log.info("requeued %d conversions that had met a file on the air", len(rows))
         return len(rows)
+
+    def _settle_held_original(self, j: dict) -> bool:
+        """A same-name swap (MKV to MKV, the subtitle clean-up) moves the
+        original aside as ".<name>.original" just before it commits. A
+        stop right there left it hidden for good (review 2026-12-09).
+        The file's name back in place means the new file took it: the
+        swap is done, the original goes where it was going (True). The
+        name empty means the stop came between the two moves: the
+        original goes back and the job runs again (False)."""
+        src = j.get("src_path") or ""
+        d, base = os.path.split(src)
+        try:
+            held = sorted(os.path.join(d, f) for f in os.listdir(d)
+                          if f == f".{base}.original"
+                          or (f.startswith(f".{base}.original") and f[len(base) + 10:].isdigit()))
+        except OSError:
+            return False
+        if not held:
+            return False
+        if not os.path.exists(src):
+            try:
+                os.rename(held[-1], src)
+                _log.info("interrupted swap: put the original back at %s", src)
+            except OSError as e:
+                _log.warning("interrupted swap: could not put %s back: %s", held[-1], e)
+            return False
+        import shutil
+        try:
+            from krevon.transcode_swap import settle_same_name
+            settle_same_name(src, timing_kept=j.get("video_codec") in ("copy", "subtitles"),
+                             db_path=self.db_path)
+        except Exception as e:  # noqa: BLE001 — the next scan refreshes the details
+            _log.info("interrupted swap: library row for %s not refreshed: %s", src, e)
+        for h in held:
+            try:
+                if j.get("video_codec") == "subtitles":
+                    from krevon.library_retire import trash_path
+                    dest = trash_path(src)
+                else:
+                    from krevon.transcode_swap import _quarantine_path, _detect_media_root
+                    dest = _quarantine_path(src, _detect_media_root(src))
+                os.makedirs(os.path.dirname(dest), exist_ok=True)
+                shutil.move(h, dest)
+                _log.info("interrupted swap: original %s set aside to %s", h, dest)
+            except (OSError, shutil.Error) as e:
+                _log.warning("interrupted swap: could not set aside %s: %s", h, e)
+        return True
 
     def reset_stale_running(self) -> int:
         """Called at worker startup: if any job is in 'running' state
@@ -356,22 +461,37 @@ class TranscodeIO:
             cx.row_factory = sqlite3.Row
             cur = cx.cursor()
             stale = [dict(r) for r in cur.execute(
-                "SELECT id, src_path, target_format, swap_after_done, started_at "
+                "SELECT id, src_path, target_format, swap_after_done, started_at, video_codec "
                 "FROM transcode_jobs WHERE state='running'").fetchall()]
             finished = []
             for j in stale:
-                if j.get("swap_after_done") and self._settle_interrupted_swap(cx, j):
+                if j.get("swap_after_done") and (self._settle_held_original(j)
+                                                 or self._settle_interrupted_swap(cx, j)):
                     finished.append(j["id"])
                 partial = _converted_output_path(j["src_path"],
                                                  j["target_format"])
+                # Only what this job wrote while it ran (written after it
+                # started): a file of that name from before is another
+                # job's, or someone's, and stays (review 2026-12-09).
                 try:
                     if os.path.exists(partial):
-                        os.remove(partial)
-                        _log.info("removed interrupted partial %s "
-                                  "(job %s)", partial, j["id"])
+                        if self._made_by(partial, j.get("started_at")):
+                            os.remove(partial)
+                            _log.info("removed interrupted partial %s "
+                                      "(job %s)", partial, j["id"])
+                        else:
+                            _log.info("job %s: %s is older than the job; kept",
+                                      j["id"], partial)
                 except OSError as e:
                     _log.warning("could not remove partial %s: %s",
                                  partial, e)
+                # The subtitle clean-up's work folder beside it (the
+                # tracks it wrote; only the job's own files).
+                work = partial + ".subs"
+                if (os.path.isdir(work) and not os.path.islink(work)
+                        and self._made_by(work, j.get("started_at"))):
+                    import shutil
+                    shutil.rmtree(work, ignore_errors=True)
             for job_id in finished:
                 cur.execute("UPDATE transcode_jobs SET state='done', progress_pct=100, error=NULL "
                             "WHERE id=?", (job_id,))
@@ -386,11 +506,16 @@ class TranscodeIO:
             return n
 
     def _settle_interrupted_swap(self, cx, job: dict) -> bool:
-        """A restart can stop a swap between its steps. If the library
-        already plays the new file, the old one is moved to quarantine as
-        the swap would have, and the job is done (True). If the new name
-        holds a file this job made but the library never took it, that file
-        is removed so the job can run again cleanly (False)."""
+        """A restart can stop a swap between its steps. A swap is committed
+        when the library plays the new file and no longer the old one: then
+        the old one is set aside in quarantine as the swap would have, and
+        the job is done (True). Anything else is not a committed swap
+        (False, the job runs again): with both names in the library (the
+        new name arrived on its own while this one converted) nothing is
+        touched; a file under the new name the library never took goes to
+        .Trash, not away (it may be one dropped there during the encode).
+        Review 2026-12-09: "committed" used to be only "the new name is in
+        the library", and the other case was a hard delete."""
         src, fmt = job["src_path"], job["target_format"]
         final = os.path.splitext(src)[0] + "." + fmt
         if final == src:
@@ -398,27 +523,36 @@ class TranscodeIO:
         try:
             takes_new = cx.execute("SELECT 1 FROM library_entries WHERE realpath = ? LIMIT 1",
                                    (final,)).fetchone() is not None
+            takes_old = cx.execute("SELECT 1 FROM library_entries WHERE realpath = ? LIMIT 1",
+                                   (src,)).fetchone() is not None
         except sqlite3.Error:
             return False
-        if takes_new and os.path.exists(final):
+        if takes_new and not takes_old and os.path.exists(final):
             if os.path.exists(src):
                 from krevon.transcode_swap import _detect_media_root, _quarantine_path
                 dest = _quarantine_path(src, _detect_media_root(src))
                 try:
                     os.makedirs(os.path.dirname(dest), exist_ok=True)
-                    if not os.path.exists(dest):
-                        shutil.move(src, dest)
-                        _log.info("finished an interrupted swap: %s set aside in %s", src, dest)
+                    shutil.move(src, dest)
+                    _log.info("finished an interrupted swap: %s set aside in %s", src, dest)
                 except OSError as e:
                     _log.warning("could not set aside %s: %s", src, e)
             return True
+        if takes_new:
+            _log.info("interrupted swap of %s: %s is in the library on its own; both left as they are",
+                      src, final)
+            return False
         if os.path.exists(final) and job.get("started_at"):
             try:
                 began = datetime.datetime.fromisoformat(job["started_at"]).replace(
                     tzinfo=datetime.timezone.utc).timestamp()
                 if os.path.getmtime(final) >= began - 1:
-                    os.remove(final)
-                    _log.info("removed %s, made by an interrupted swap", final)
+                    from krevon import library_retire
+                    dest = library_retire.trash_path(final)
+                    os.makedirs(os.path.dirname(dest), exist_ok=True)
+                    shutil.move(final, dest)
+                    _log.info("set %s aside in %s: an interrupted swap may have made it, "
+                              "and the library never took it", final, dest)
             except (OSError, ValueError) as e:
                 _log.warning("could not check %s: %s", final, e)
         return False

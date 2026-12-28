@@ -645,6 +645,16 @@ def cmd_poll(request: Request, host: str = ""):
     if not allowed:
         return {"commands": []}
     cmds = player_command_queue.poll(host, device_id=device_id)
+    # Which name polls from this address, for the TVs page (a Mac or
+    # Apple TV polls under its own name, not the computer's).
+    try:
+        client = getattr(request, "client", None)
+        ip = (request.headers.get("cf-connecting-ip")
+              or (request.headers.get("x-forwarded-for", "").split(",")[0].strip() or None)
+              or (client.host if client else None))
+        player_command_queue.note_poll_address(ip, host)
+    except Exception:  # noqa: BLE001 — never in the way of the commands
+        pass
     return {"commands": cmds}
 
 
@@ -675,6 +685,37 @@ async def cmd_result(cmd_id: str, request: Request):
     if rec is None:
         raise HTTPException(status_code=404, detail=f"Unknown command id {cmd_id}")
     return rec
+
+
+@router.get("/profile")
+def get_tv_profile():
+    """The person this TV's TV Shows, Music and Movies are for (profiles,
+    2026-12-10): {"profile": {id, name, colour} | null, "profiles": [...]}.
+    null: not chosen yet, so those screens ask "Who's watching?"."""
+    from krevon import player_settings_store, profiles
+    people = profiles.listing()
+    chosen = player_settings_store.get_profile_id()
+    current = next((p for p in people if p["id"] == chosen), None)
+    return {"profile": current, "profiles": people}
+
+
+@router.put("/profile")
+async def set_tv_profile(request: Request):
+    """Choose this TV's person ({"id": user id}; "" forgets the choice):
+    kept until switched (a TV used by one person is never asked again)."""
+    from krevon import player_settings_store, profiles
+    try:
+        body = await request.json()
+    except Exception:  # noqa: BLE001
+        body = {}
+    pid = str((body or {}).get("id") or "").strip() if isinstance(body, dict) else ""
+    people = profiles.listing()
+    if pid and not any(p["id"] == pid for p in people):
+        raise HTTPException(status_code=404, detail="No such person")
+    player_settings_store.set_profile_id(pid)
+    current = next((p for p in people if p["id"] == pid), None)
+    logger.info("this TV's profile: %s", current["name"] if current else "not chosen")
+    return {"profile": current}
 
 
 @router.get("/disabled-channels")
@@ -1039,6 +1080,18 @@ def get_player_status():
     typing = typing_relay.state()
     if typing is not None:
         base["typing"] = typing
+    # A TV's own settings, for the server's TVs page (krevon/tv_settings.py).
+    try:
+        conf = StationManager().server_conf or {}
+        # A TV: a player box, or a server that has a screen of its own
+        # (a headless server has no web view and so no token for one).
+        # Its own pages read these too (a show's theme music, 2026-12-13).
+        from krevon import request_trust
+        if conf.get("role") == "player" or request_trust.webview_token():
+            from krevon import tv_settings
+            base["tv_settings"] = tv_settings.current(conf)
+    except Exception:  # noqa: BLE001
+        pass
     return base
 
 
@@ -2129,6 +2182,18 @@ async def trigger_info_banner(request: Request):
         else:
             sep = "" if channel_logo.startswith("/") else "/"
             image_url = f"{master_url}{sep}{channel_logo}"
+            # A logo under runtime/ is answered by this box's own server:
+            # from its copy, or fetched from the household's server with
+            # this TV's pairing token. The picture loader on the TV's
+            # screen sends no token of its own, so asked of the server
+            # directly it is a caller the server doesn't know (the
+            # report named it, 2026-12-13).
+            if channel_logo.lstrip("/").startswith("runtime/"):
+                try:
+                    here = listen_port.port(StationManager().server_conf)
+                except Exception:
+                    here = listen_port.port()
+                image_url = f"http://127.0.0.1:{here}{sep}{channel_logo}"
 
     # Standard stations try to enrich with live now-showing data.
     # Other types (loop / music / web / streaming) always render the
@@ -2689,8 +2754,15 @@ def _ordered_sub_tracks():
     {id, lang, title, selected}. Empty when the file has no subs."""
     out = []
     try:
+        # A file's own track a plain copy stands in for ("&gt;&gt;" read
+        # as ">>") isn't offered: the copy is.
+        from krevon.qt.mpv_item import replaced_sub_ids
+        skip = replaced_sub_ids(_mpv_get_property("path"))
+    except Exception:  # noqa: BLE001
+        skip = set()
+    try:
         for t in (_mpv_get_property("track-list") or []):
-            if t.get("type") == "sub":
+            if t.get("type") == "sub" and t.get("id") not in skip:
                 out.append({
                     "id": t.get("id"),
                     "lang": (t.get("lang") or ""),
@@ -2846,14 +2918,15 @@ def playback_seek(seconds: int, request: Request):
     Mirrors
     PlayerState.recordSeekAndCheckDoubleTap on the Mac player.
     """
-    # Music channel: FF/RW = skip track (not scrub). The bridge
-    # sends +N for forward, -N for rewind; sign picks next/prev.
+    # Music channel: FF/RW pressed = skip track; held = on through the song
+    # the key was pressed on (krevon/music_track_keys.py, 2026-12-12; a
+    # held key skipped five songs a second). The bridge sends ±15 for a
+    # press and ±10 every 0.2 s while the key stays down.
     if _is_music_channel():
-        cmd = ["playlist-next", "weak"] if seconds >= 0 else ["playlist-prev", "weak"]
-        resp = _mpv_ipc(cmd)
-        return {"ok": resp.get("error") == "success",
-                "skipped": "next" if seconds >= 0 else "prev",
-                "context": "music"}
+        direction = 1 if seconds >= 0 else -1
+        with _music_lock:
+            keys = _music_track_keys()
+            return keys.held(direction) if abs(seconds) <= 10 else keys.pressed(direction)
     if not (_is_playing_ppv() or _is_playing_tvshow()):
         return {"ok": False, "reason": "not_in_ppv", "seconds": 0, "display_hint": 0}
     extra, display_hint = _record_seek_check_double_tap(seconds)
@@ -2883,8 +2956,38 @@ def _resolve_track(path: str):
     open: a local file path OR an http(s) master-stream URL, exactly
     like the PPV path. mpv already has the X-Krevon-Media-Auth header
     wired globally for master-direct streaming."""
+    episode = podcast_episode(path)
+    if episode is not None:
+        return _episode_address(episode)
     from krevon import media_path
     return media_path.resolve_library_path(path)
+
+
+def podcast_episode(path):
+    """The episode's number when a queue item is a podcast episode (its
+    `path` is "podcast:<number>", as on the phone), else None."""
+    p = str(path or "")
+    if not p.startswith("podcast:"):
+        return None
+    try:
+        return int(p[len("podcast:"):])
+    except ValueError:
+        return None
+
+
+def _episode_address(episode_id: int) -> str:
+    """Where this box's player gets a podcast episode's audio: the
+    server's hand-on (GET /library/music/podcasts/episodes/{id}/audio),
+    which asks the episode's host. A TV asks its server; a server with its
+    own screen asks itself. The player's requests to the server carry the
+    media key, as its streams of the library do."""
+    from krevon.station_manager import StationManager
+    conf = StationManager().server_conf or {}
+    base = str(conf.get("master_url") or "").strip().rstrip("/")
+    if not base:
+        from krevon import listen_port
+        base = f"http://127.0.0.1:{listen_port.port(conf)}"
+    return f"{base}/library/music/podcasts/episodes/{int(episode_id)}/audio"
 
 
 # All /player/music/* control endpoints mutate ONE mpv instance +
@@ -2905,6 +3008,17 @@ _music_shuffle = False
 # so this maps the now-playing entry back to its original slot
 # unambiguously. Without it, shuffling/dupes show the wrong song.
 _music_ids: dict = {}
+# The queue as it was handed over (titles, artists, covers) and a number
+# that changes with every new queue (2026-12-10): a queue started from
+# elsewhere (a phone's "Play on a TV") reaches this TV's music page, which
+# sees the number change, fetches the queue and shows it On air.
+_music_queue: list = []
+_music_queue_id = 0
+# Whose queue it is when a phone handed it over ("Play on a TV",
+# 2026-12-12): that person's id, "" for a queue this TV's page started.
+# The page says it with each play it reports, so the plays are the
+# phone's person's, whoever is signed in on the TV.
+_music_queue_for = ""
 
 
 def _require_music():
@@ -2948,17 +3062,144 @@ async def music_play(request: Request):
     if not urls:
         raise HTTPException(status_code=400, detail="no resolvable tracks")
     start_index = max(0, min(start_index, len(urls) - 1))
-    global _music_shuffle, _music_ids
+    global _music_shuffle, _music_ids, _music_queue, _music_queue_id, _music_queue_for
+    # Each song at one level (krevon/music_loudness.py): its gain from the
+    # library, as that file's own audio filter.
+    try:
+        from krevon import music_loudness
+        from krevon.library_io import LibraryIO
+        kept = [t for t in tracks if (t or {}).get("path")]
+        gains = music_loudness.gains_for(LibraryIO().db_path, [t["path"] for t in kept])
+        opts = [music_loudness.af_option(gains.get(t["path"])) for t in kept]
+    except Exception as e:  # noqa: BLE001
+        logger.debug("music gains unknown: %s", e)
+        opts = [""] * len(urls)
     with _music_lock:
         _music_shuffle = False  # fresh queue = original order
         _mpv_ipc(["stop"])
         _mpv_ipc(["playlist-clear"])
-        for u in urls:
-            _mpv_ipc(["loadfile", u, "append"])
+        for u, o in zip(urls, opts + [""] * (len(urls) - len(opts))):
+            _loadfile_append(u, o)
         _mpv_set_property("playlist-pos", start_index)
         _mpv_set_property("pause", False)
         _music_ids = _snapshot_music_ids()
-    return {"ok": True, "count": len(urls), "start_index": start_index}
+        _music_queue = [_queue_track(t) for t in tracks if (t or {}).get("path")]
+        _music_queue_id += 1
+        queue_id = _music_queue_id
+        person = str(body.get("person") or "").strip()
+        _music_queue_for = person if len(person) <= 64 else ""
+    # Where in the first song to start (a queue handed over mid-song):
+    # once the song is open, a seek there.
+    try:
+        start_time = float(body.get("start_time") or 0)
+    except (TypeError, ValueError):
+        start_time = 0.0
+    if start_time > 1:
+        threading.Thread(target=_seek_when_open, args=(start_time, queue_id),
+                         name="music-start-time", daemon=True).start()
+    return {"ok": True, "count": len(urls), "start_index": start_index, "queue_id": queue_id}
+
+
+def _loadfile_append(url: str, opts: str = "") -> None:
+    """loadfile append with this file's options: the index before them on
+    mpv 0.38+, third on older mpv (each refuses the other form)."""
+    if not opts:
+        _mpv_ipc(["loadfile", url, "append"])
+        return
+    r = _mpv_ipc(["loadfile", url, "append", "-1", opts])
+    if r.get("error") != "success":
+        r = _mpv_ipc(["loadfile", url, "append", opts])
+        if r.get("error") != "success":
+            _mpv_ipc(["loadfile", url, "append"])
+
+
+def _queue_track(t: dict) -> dict:
+    """What the music page needs of a queued song."""
+    return {k: t.get(k) for k in ("path", "title", "artist", "album", "art", "entry_id", "duration")}
+
+
+def _seek_when_open(start_time: float, queue_id: int, wait_s: float = 8.0) -> None:
+    import time as _t
+    deadline = _t.time() + wait_s
+    while _t.time() < deadline:
+        if _music_queue_id != queue_id:
+            return                                  # another queue came meanwhile
+        if _mpv_get_property("duration"):
+            with _music_lock:
+                if _music_queue_id == queue_id:
+                    _mpv_ipc(["seek", start_time, "absolute"])
+            return
+        _t.sleep(0.2)
+
+
+_track_keys = None
+
+
+def _music_track_keys():
+    """The Music channel's track keys (one for the player's life)."""
+    global _track_keys
+    if _track_keys is None:
+        from krevon.music_track_keys import TrackKeys
+        _track_keys = TrackKeys(_mpv_get_property, _mpv_set_property, _mpv_ipc, _when_song_open)
+    return _track_keys
+
+
+def _when_song_open(place: int, then, wait_s: float = 6.0) -> None:
+    """Call `then` once the song at this place in mpv's playlist is open
+    (its length is known), on a thread of its own; not at all when another
+    song or queue came meanwhile."""
+    import time as _t
+    queue_id = _music_queue_id
+
+    def _wait():
+        _t.sleep(0.15)                       # the song before it is let go first
+        deadline = _t.time() + wait_s
+        while _t.time() < deadline:
+            if _music_queue_id != queue_id or _mpv_get_property("playlist-pos") != place:
+                return
+            if _mpv_get_property("duration") and _mpv_get_property("time-pos") is not None:
+                with _music_lock:
+                    if _music_queue_id == queue_id and _mpv_get_property("playlist-pos") == place:
+                        then()
+                return
+            _t.sleep(0.1)
+
+    threading.Thread(target=_wait, name="music-track-key", daemon=True).start()
+
+
+@router.get("/music/upcoming")
+def music_upcoming(limit: int = 100):
+    """Every song still to play, in the order they will (their places in
+    the queue as it was handed over): the music page's Coming up
+    (2026-12-12; /music/status says the next four)."""
+    _require_music()
+    with _music_lock:
+        return {"ok": True, "upcoming": _music_upcoming(max(1, min(int(limit), 2000)))}
+
+
+@router.post("/music/jump/{index}")
+def music_jump(index: int):
+    """Play the queue's song at `index` (its place in the queue as it was
+    handed over) now. The queue and its order, shuffled or not, stay as
+    they are: Coming up's "play from here"."""
+    _require_music()
+    with _music_lock:
+        pl = _mpv_get_property("playlist")
+        if isinstance(pl, list) and _music_ids:
+            for i, entry in enumerate(pl):
+                if isinstance(entry, dict) and _music_ids.get(entry.get("id")) == index:
+                    _mpv_set_property("playlist-pos", i)
+                    _mpv_set_property("pause", False)
+                    return {"ok": True, "pos": index}
+    return {"ok": False}
+
+
+@router.get("/music/queue")
+def music_queue():
+    """The queue playing, as it was handed over, and its number (the music
+    page fetches it when the number in /music/status isn't its own)."""
+    _require_music()
+    return {"ok": True, "queue_id": _music_queue_id, "tracks": _music_queue, "person": _music_queue_for}
 
 
 @router.post("/music/pause")
@@ -3021,6 +3262,26 @@ def _music_orig_pos():
     return pos
 
 
+def _music_upcoming(limit: int = 4):
+    """The ORIGINAL-order indices of the next `limit` songs in the order they
+    will play (shuffled or not), for the music channel's Coming up strip
+    (2026-12-10). Empty when unknown."""
+    pl = _mpv_get_property("playlist")
+    if not isinstance(pl, list) or not _music_ids:
+        return []
+    pos = _mpv_get_property("playlist-pos")
+    cur = next((i for i, e in enumerate(pl) if isinstance(e, dict) and e.get("current")), pos)
+    if not isinstance(cur, int) or cur < 0:
+        return []
+    out = []
+    for e in pl[cur + 1:]:
+        if len(out) >= limit:
+            break
+        if isinstance(e, dict) and e.get("id") in _music_ids:
+            out.append(_music_ids[e["id"]])
+    return out
+
+
 def _repeat_mode() -> str:
     """Derive the repeat mode from mpv's loop properties.
     loop-file=inf → 'one'; loop-playlist=inf → 'all'; else 'off'."""
@@ -3044,6 +3305,13 @@ async def music_shuffle(request: Request):
     on = bool(body.get("on"))
     with _music_lock:
         _mpv_ipc(["playlist-shuffle"] if on else ["playlist-unshuffle"])
+        if on:
+            # mpv shuffles the whole list, the song playing included: the
+            # songs that land before it were never played (one of four in
+            # a test, 2026-12-09). The song playing goes first.
+            pos = _mpv_get_property("playlist-pos")
+            if isinstance(pos, int) and pos > 0:
+                _mpv_ipc(["playlist-move", str(pos), "0"])
         _music_shuffle = on
         return {"ok": True, "shuffle": _music_shuffle,
                 "pos": _music_orig_pos()}
@@ -3089,6 +3357,8 @@ def music_status():
             "idle": bool(_mpv_get_property("idle-active")),
             "shuffle": _music_shuffle,
             "repeat": _repeat_mode(),
+            "upcoming": _music_upcoming(),
+            "queue_id": _music_queue_id,
         }
 
 

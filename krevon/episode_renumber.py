@@ -286,7 +286,7 @@ def _new_name(basename: str, season: int, episode: int,
               title: Optional[str], sub: Optional[int] = None) -> Optional[str]:
     """Same prefix and separator style, new SxxEyy, title suffix set to
     the episode's title (whatever followed the token is replaced)."""
-    from krevon.episode_rename import _safe_title
+    from krevon.episode_rename import _fitted_title
     stem, ext = os.path.splitext(basename)
     m = _SE.search(stem)
     if m:
@@ -303,8 +303,9 @@ def _new_name(basename: str, season: int, episode: int,
         # number, kept in air order when names sort. Parses as E25.
         token += f".{sub}"
     name = stem[:m.start()] + token
-    if title:
-        name += " - " + _safe_title(title)
+    fitted = _fitted_title(title, name + " - " + ext) if title else ""
+    if fitted:
+        name += " - " + fitted
     return name + ext
 
 
@@ -780,7 +781,7 @@ def name_two_parter(show_tag: str, season: int, episode: int) -> Dict[str, Any]:
     (Krevon's parser reads the file as episode E alone)."""
     from krevon.content_verify import _conn, _season_episodes
     from krevon.db_util import connect_db
-    from krevon.episode_rename import _log_rename, _safe_title, _sidecars
+    from krevon.episode_rename import _fitted_title, _log_rename, _sidecars
     from krevon.library_io import (LibraryIO, migrate_path_keyed_rows,
                                    moved_relpath)
     if _is_locked(show_tag, season):
@@ -812,7 +813,8 @@ def name_two_parter(show_tag: str, season: int, episode: int) -> Dict[str, Any]:
     if not m:
         return {"error": "no SxxEyy token in the filename"}
     token = f"{m.group(0)}-{m.group(4)}{episode + 1:02d}"
-    new_stem = f"{stem[:m.start()]}{token} - {_safe_title(base)}"
+    head = f"{stem[:m.start()]}{token} - "
+    new_stem = (head + _fitted_title(base, head + ext)).rstrip(" -")
     new = os.path.join(os.path.dirname(old), new_stem + ext)
     if os.path.exists(new):
         return {"error": "target exists"}
@@ -1472,7 +1474,7 @@ def add_missing_tokens(show_tag: str, skip: tuple = (),
     their stored identity (which came from matching the title in the
     name). Without the token a fresh import can't place them at all."""
     from krevon.content_verify import _conn
-    from krevon.episode_rename import _safe_title
+    from krevon.episode_rename import _fitted_title, _safe_title
     from krevon.metadata.episode_parser import parse_episode_info
     conn = _conn()
     try:
@@ -1503,9 +1505,9 @@ def add_missing_tokens(show_tag: str, skip: tuple = (),
                 n = {"one": "1", "two": "2", "three": "3"}.get(
                     mp.group(1).lower(), mp.group(1))
                 title = f"{_part_base(title)} (Part {n})"
-        name = (f"{_safe_title(show_name)} S{int(sn):02d}"
-                f"E{int(en):02d}" + (f" - {_safe_title(title)}" if title else "")
-                + ext)
+        head = f"{_safe_title(show_name)} S{int(sn):02d}E{int(en):02d}"
+        fitted = _fitted_title(title, head + " - " + ext) if title else ""
+        name = head + (f" - {fitted}" if fitted else "") + ext
         new = os.path.join(os.path.dirname(rp), name)
         if os.path.exists(new) or new in targets.values() \
                 or parse_episode_info(new) is None:

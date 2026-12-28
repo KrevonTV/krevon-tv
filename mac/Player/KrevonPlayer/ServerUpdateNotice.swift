@@ -16,6 +16,15 @@
 //  TV's pairing token. The Linux and Windows players do the same
 //  (krevon/qt/server_notice.py).
 //
+//  The same card asks one question, once (2026-12-12, Away from home,
+//  AwayNet.swift): a device whose server can keep it connected away from
+//  home, and whose owner has not said yes or no on it yet, asks "Use this
+//  TV away from home?" when its Guide or Settings opens. OK is yes, Back
+//  is not now; either way it is not asked again, and the switch stays in
+//  Settings, under This Player. A server update that is due is shown
+//  first. On the Mac it is this card; the Apple TV shows it as the
+//  system's own question (AwayAsk, in the TV app).
+//
 
 import Foundation
 import SwiftUI
@@ -38,6 +47,9 @@ final class ServerUpdateNotice {
     /// On screen right now. While true the card owns OK and Back, and
     /// no other key reaches what is under it.
     private(set) var visible = false
+    /// What the card is showing.
+    enum Kind { case update, away }
+    private(set) var kind: Kind = .update
     private var place: Place?
     private var pollTask: Task<Void, Never>?
 
@@ -57,9 +69,16 @@ final class ServerUpdateNotice {
 
     // MARK: - On screen
 
-    /// The Guide or Settings opened: put the card up if it is due.
+    /// The Guide or Settings opened: put the card up if it is due. A
+    /// server update first; else the question about away from home.
     func show(_ where: Place) {
-        guard pending else { return }
+        if pending {
+            kind = .update
+        } else if AwayNet.shared.askDue {
+            kind = .away
+        } else {
+            return
+        }
         place = `where`
         visible = true
     }
@@ -67,6 +86,16 @@ final class ServerUpdateNotice {
     /// The Guide or Settings closed: take the card down, not dismissed.
     func hide(_ where: Place? = nil) {
         guard visible, `where` == nil || `where` == place else { return }
+        visible = false
+        place = nil
+    }
+
+    /// OK (yes) or Back (no) on the card. The update notice goes away
+    /// for this version either way; the question about away from home is
+    /// answered, and not asked again.
+    func answer(yes: Bool) {
+        guard kind == .away else { dismiss(); return }
+        AwayNet.shared.set(wanted: yes)
         visible = false
         place = nil
     }
@@ -140,17 +169,27 @@ struct ServerUpdateNoticeOverlay: View {
             : notice.how
     }
 
+    private var title: String {
+        notice.kind == .away ? AwayNet.questionTitle : "Your Krevon server has an update"
+    }
+
+    private var text: String {
+        notice.kind == .away
+            ? AwayNet.questionText
+            : "Krevon \(notice.availableVersion ?? "") is available for the server this TV plays from. "
+              + "\(howText) This TV updates itself after that."
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
-            Text("Your Krevon server has an update")
+            Text(title)
                 .font(.system(size: 24, weight: .bold, design: .monospaced))
                 .foregroundStyle(.white)
-            Text("Krevon \(notice.availableVersion ?? "") is available for the server this TV plays from. "
-                 + "\(howText) This TV updates itself after that.")
+            Text(text)
                 .font(.system(size: 17, design: .monospaced))
                 .foregroundStyle(.white.opacity(0.85))
                 .fixedSize(horizontal: false, vertical: true)
-            Text("OK or Back to dismiss")
+            Text(notice.kind == .away ? "OK: yes, turn it on  ·  Back: not now" : "OK or Back to dismiss")
                 .font(.system(size: 14, design: .monospaced))
                 .foregroundStyle(Color(red: 0.29, green: 0.56, blue: 0.89))
         }

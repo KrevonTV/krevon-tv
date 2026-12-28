@@ -10,7 +10,7 @@
     <link rel="stylesheet" href="/static/station_ui.css?v=portal38">
 </head>
 <body>
-    <script src="/static/common.js?v=portal81"></script>
+    <script src="/static/common.js?v=portal102"></script>
     <script src="/static/krevon_client.js"></script>
     <script>
     // The Stations page: every channel as a card, a type filter and a
@@ -43,20 +43,19 @@
             playlist: svg('<path d="M16 3h5v5"/><path d="M4 20L21 3"/><path d="M21 16v5h-5"/><path d="M15 15l6 6"/><path d="M4 4l5 5"/>'),
             streaming: svg('<circle cx="12" cy="12" r="2"/><path d="M16.2 7.8a6 6 0 0 1 0 8.4M7.8 16.2a6 6 0 0 1 0-8.4M19.1 4.9a10 10 0 0 1 0 14.2M4.9 19.1a10 10 0 0 1 0-14.2"/>'),
             music: svg('<path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/>'),
+            radio: svg('<rect x="3" y="8" width="18" height="12" rx="2"/><path d="M7 8l10-5"/><circle cx="15.5" cy="14" r="2.5"/><path d="M6.5 12.5h4M6.5 15.5h4"/>'),
         };
 
         // What the New Station dialog offers, in order.
         const KINDS = [
             ['standard', 'Standard', 'Scheduled TV: programmes in time slots through the week'],
-            ['web', 'Web Page', 'A web page, shown full screen as a channel'],
-            ['loop', 'Loop', 'Continuous folder play, no schedule (tune-back restarts)'],
-            ['playlist', 'Playlist', 'Time-anchored shuffle from a folder — equal-rotation, tune-back resumes correctly, optional bumps'],
-            ['streaming', 'Streaming', 'Live streams from outside sources'],
+            ['playlist', 'Playlist', 'A folder on a schedule, shuffled or in order — every TV shows the same video, tune-back resumes correctly, optional bumps'],
             ['music', 'Music', 'Random rotation from a music library with now-playing overlay'],
+            ['radio', 'Radio', 'Songs from your music by the time of day, with radio rotation — on the Guide like any channel'],
         ];
         const FILTERS = [
             ['all', 'All Types'], ['standard', 'Standard'], ['web', 'Web'],
-            ['guide', 'Guide'], ['loop', 'Loop'], ['streaming', 'Streaming'],
+            ['guide', 'Guide'], ['playlist', 'Playlist'],
         ];
 
         const kindOf = conf => conf.network_type || 'standard';

@@ -29,7 +29,7 @@ import logging
 import os as _os
 from typing import Any, Dict, Optional
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, ConfigDict
 
 from krevon.auth import require_capability
@@ -78,6 +78,24 @@ class FeaturesUpdate(BaseModel):
     # browser channels + the on-device TV players). Unlike the others
     # this hides no channels — it just gates the loudnorm audio filter.
     loudness: bool | None = None
+    # The apps find the server's best address by themselves (home /
+    # Tailscale / public, krevon/server_identity.py). Hides no channels.
+    address_switching: bool | None = None
+    # The Commercial Vault's YouTube import (krevon/youtube_tools.py).
+    youtube_import: bool | None = None
+    # Krevon Weather (channel 2) and the severe-weather popups.
+    weather: bool | None = None
+    # Adult channels (krevon/adult_feature.py).
+    adult: bool | None = None
+    # Lyrics looked up on LRCLIB and saved beside the songs
+    # (krevon/music_lyrics_lookup.py). Hides no channels.
+    lyrics_lookup: bool | None = None
+    # Artist bios from Wikipedia for artists with no description
+    # (krevon/music_bio.py). Hides no channels.
+    artist_bios: bool | None = None
+    # Away from home: the server on its owner's Tailscale network
+    # (krevon/away_net.py). Hides no channels.
+    away_net: bool | None = None
     # Era-matched commercials — house-wide default for the period-matched
     # ad picker. Hides no channels; gates commercial selection at generation.
     commercial_era_match: bool | None = None
@@ -133,8 +151,18 @@ def _host_section() -> Dict[str, Any]:
 
 @router.get("/features")
 def get_features() -> Dict[str, Any]:
+    try:
+        conf = getattr(StationManager(), "server_conf", None) or {}
+    except Exception:  # noqa: BLE001 — the switches still answer
+        conf = {}
     return {"ok": True, "features": _current_features(),
-            "cards": _addon_cards(), "host": _host_section()}
+            "cards": _addon_cards(), "host": _host_section(),
+            # House-wide switches kept outside "features" that the
+            # Features page shows (2026-12-09).
+            "house": {"bonjour_enabled": conf.get("bonjour_enabled", True) is not False,
+                      "ppv_credits_enabled": conf.get("ppv_credits_enabled", True) is not False,
+                      "game_credits_enabled": conf.get("game_credits_enabled", True) is not False,
+                      "incoming_enabled": (conf.get("incoming") or {}).get("enabled", True) is not False}}
 
 
 # ----------------------------------------------------------------------
@@ -150,7 +178,9 @@ def get_features() -> Dict[str, Any]:
 
 _BACKGROUND = {
     "livetv": ("limited", ("livetv_max_concurrent_channels",
-                           "livetv_video_width", "livetv_video_height")),
+                           "livetv_video_width", "livetv_video_height",
+                           # set by the profile on a Raspberry Pi 5 only
+                           "livetv_video_fps", "livetv_x264_preset")),
     "subtitle_ocr": ("off", ("subtitle_ocr.enabled",)),
     "media_segments": ("overnight", ("media_segments.overnight_only",)),
     "content_verify": ("overnight", ("content_verify.overnight_only",)),
@@ -175,7 +205,7 @@ def background_status(cfg: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
         if key == "livetv":
             lt = livetv_config.load()
             light = all(lt.get(k) == v for k, v in
-                        host_profile.LIGHT_LIVETV.items())
+                        host_profile.light_livetv().items())
             n = lt.get("livetv_max_concurrent_channels")
             now = (f"{n} channel{'' if n == 1 else 's'} at a time, "
                    f"{lt.get('livetv_video_width')}x"
@@ -227,9 +257,9 @@ def put_background(body: BackgroundUpdate) -> Dict[str, Any]:
     # and reloads the broadcaster's settings.
     if "livetv" in upd:
         try:
-            livetv_config.save(dict(host_profile.STANDARD_LIVETV
-                                    if upd["livetv"]
-                                    else host_profile.LIGHT_LIVETV))
+            livetv_config.save(host_profile.standard_livetv()
+                               if upd["livetv"]
+                               else host_profile.light_livetv())
         except (OSError, ValueError) as e:
             raise HTTPException(status_code=500,
                                 detail=f"failed to save Live TV settings: {e}")
@@ -309,8 +339,390 @@ async def put_features(body: FeaturesUpdate) -> Dict[str, Any]:
     except Exception as e:  # noqa: BLE001
         _log.warning("StationManager reload after features save failed: %s", e)
 
+    if "lyrics_lookup" in changed and new.get("lyrics_lookup"):
+        # Turned on: start looking now, not at the next six-hourly pass.
+        try:
+            from krevon import music_lyrics_lookup
+            music_lyrics_lookup.nudge()
+        except Exception:  # noqa: BLE001
+            pass
+
+    if "away_net" in changed:
+        # On: the server joins its owner's network (or waits for the
+        # sign-in); off: it leaves until turned on again.
+        try:
+            from krevon import away_net
+            await _asyncio.to_thread(away_net.apply)
+        except Exception as e:  # noqa: BLE001
+            _log.warning("Away from home didn't follow its switch: %s", e)
+
     _log.info("features updated: %s", changed)
     return {"ok": True, "features": new, "changed": changed}
+
+
+@router.get("/away", dependencies=[Depends(require_capability("system.features"))])
+def away_status() -> Dict[str, Any]:
+    """Away from home (krevon/away_net.py), for its card on Features: is
+    this install able to, is it on, how the server is doing on its owner's
+    Tailscale network, and the link the owner signs in at. For whoever may
+    change the features: the link joins a device to a network."""
+    from krevon.server.api.role_guard import require_master
+    require_master()
+    from krevon import away_net
+    return away_net.status()
+
+
+class AwayUpdate(BaseModel):
+    # The server's name on the network (left out: unchanged).
+    name: Optional[str] = None
+    # Portal from anywhere: on or off (left out: unchanged).
+    public: Optional[bool] = None
+
+
+@router.put("/away", dependencies=[Depends(require_capability("system.features"))])
+async def away_update(body: AwayUpdate) -> Dict[str, Any]:
+    """The name the server asks for on its owner's Tailscale network
+    (letters, digits and hyphens; "krevon" when left empty), and Portal
+    from anywhere (`public`: the server also answers on the public
+    internet at its name there, the portal only). While it is on, it
+    starts again with the change: the same device."""
+    from krevon.server.api.role_guard import require_master
+    require_master()
+    import asyncio as _asyncio
+    from krevon import away_net
+    typed = (body.name or "").strip()
+    name = away_net.clean_name(typed)
+    if typed and not name:
+        raise HTTPException(status_code=400, detail="A name needs letters or numbers.")
+
+    def _apply(cfg: Dict[str, Any]) -> None:
+        if body.name is not None:
+            if name and name != away_net.DEFAULT_NAME:
+                cfg["away_hostname"] = name
+            else:
+                cfg.pop("away_hostname", None)
+        if body.public is True:
+            cfg["away_public"] = True
+        elif body.public is False:
+            cfg.pop("away_public", None)
+    if body.public is True:
+        # The network has to allow it: the server sees to that itself when
+        # its credential may (one made before it had the right can't: the
+        # card then asks for an access token once more).
+        from krevon import away_tailscale
+        try:
+            await _asyncio.to_thread(away_tailscale.allow_public)
+        except away_tailscale.Problem as e:
+            _log.info("Away from home: Portal from anywhere needs its owner once more (%s)", type(e).__name__)
+        except Exception as e:  # noqa: BLE001
+            _log.info("Away from home: the network couldn't be asked to allow the portal's address (%s)",
+                      type(e).__name__)
+    try:
+        StationIO().update_main_config(_apply)
+        await _asyncio.to_thread(StationManager()._reload_stations)
+    except OSError as e:
+        raise HTTPException(status_code=500, detail=f"failed to write main_config.json: {e}")
+    await _asyncio.to_thread(away_net.restart)
+    if body.name is not None:
+        _log.info("Away from home: named %s by its owner", name or away_net.DEFAULT_NAME)
+    if body.public is not None:
+        _log.info("Away from home: Portal from anywhere turned %s by its owner", "on" if body.public else "off")
+    return {"ok": True, **away_net.status()}
+
+
+class AwayToken(BaseModel):
+    token: str
+
+
+@router.post("/away/public/allow", dependencies=[Depends(require_capability("system.features"))])
+async def away_public_allow(body: AwayToken) -> Dict[str, Any]:
+    """Portal from anywhere, for a server whose own Tailscale credential
+    may not change the network's settings (one made before it had that
+    right): with an access token the owner pasted, the credential is
+    replaced by one that can, HTTPS certificates are turned on for the
+    network and Funnel is allowed for Krevon's devices in its access rules
+    (krevon/away_tailscale.allow_public). The token is not kept, logged or
+    returned; after this the server does such things by itself."""
+    from krevon.server.api.role_guard import require_master
+    require_master()
+    import asyncio as _asyncio
+    from krevon import away_net, away_tailscale
+    try:
+        done = await _asyncio.to_thread(away_tailscale.allow_public, body.token)
+    except away_tailscale.Problem as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    # The program asks the network again within twenty seconds by itself;
+    # started again here it asks at once.
+    await _asyncio.to_thread(away_net.restart)
+    return {**done, **away_net.status()}
+
+
+def _admin(request: Request):
+    """The signed-in admin asking (krevon.auth.require_admin)."""
+    from krevon.auth import require_admin
+    return require_admin(request)
+
+
+def _admin_or_phone(request: Request):
+    """A signed-in admin, or an admin's own phone: invites are made
+    standing next to the device they are for."""
+    from krevon.auth import require_admin_or_admins_phone
+    return require_admin_or_admins_phone(request)
+
+
+def _invite_limiter():
+    from krevon.server.api._rate_limit import AttemptLimiter
+    return AttemptLimiter(max_failures=8, window_seconds=600, lockout_seconds=600, name="invite")
+
+
+_INVITE_LIMIT = _invite_limiter()
+
+
+def _paired(request: Request) -> Dict[str, Any]:
+    """The paired device asking (its token), or 401."""
+    from krevon import player_pairing
+    player = player_pairing.player_from_request(request)
+    if player is None:
+        raise HTTPException(status_code=401, detail="Only a TV or phone paired with this server can ask.")
+    return player
+
+
+class AwayJoin(BaseModel):
+    name: str = ""
+
+
+@router.get("/away/offer")
+def away_offer(request: Request) -> Dict[str, Any]:
+    """For a paired TV or phone: can it be reached away from home through
+    this server (krevon/away_join.py)? Where the server is on its owner's
+    network, and the program it can hand a TV of its own kind."""
+    from krevon.server.api.role_guard import require_master
+    require_master()
+    player = _paired(request)
+    from krevon import away_join
+    return away_join.offer(player)
+
+
+@router.post("/away/offer")
+def away_offer_named(request: Request, body: AwayJoin) -> Dict[str, Any]:
+    """The same, from a device that says its own name (an Apple TV, a Mac
+    or a phone: the server lists three Apple TVs as "Apple TV", and each
+    knows what its owner called it)."""
+    from krevon.server.api.role_guard import require_master
+    require_master()
+    player = _paired(request)
+    from krevon import away_join
+    return away_join.offer(player, body.name)
+
+
+@router.post("/away/join")
+async def away_join_route(request: Request, body: AwayJoin) -> Dict[str, Any]:
+    """A paired TV or phone joins its owner's network by itself: a key that
+    works once, within fifteen minutes, and where the server is there."""
+    from krevon.server.api.role_guard import require_master
+    require_master()
+    player = _paired(request)
+    import asyncio as _asyncio
+    from krevon import away_join, away_tailscale
+    try:
+        return await _asyncio.to_thread(away_join.join, player, body.name)
+    except away_tailscale.Problem as e:
+        raise HTTPException(status_code=502, detail=str(e))
+
+
+@router.post("/away/leave")
+async def away_leave(request: Request) -> Dict[str, Any]:
+    """A paired TV or phone whose owner turned this off: it is taken off
+    the network (its pairing stays)."""
+    from krevon.server.api.role_guard import require_master
+    require_master()
+    player = _paired(request)
+    import asyncio as _asyncio
+    from krevon import away_join
+    await _asyncio.to_thread(away_join.forget, str(player.get("id") or ""), "turned off on the device")
+    return {"ok": True}
+
+
+@router.get("/away/helper")
+def away_helper(request: Request, kind: str = ""):
+    """The program that joins the network, for a paired TV that has none:
+    the copy for its kind of computer ("linux-amd64", "linux-arm64"; with
+    no kind, the server's own)."""
+    from krevon.server.api.role_guard import require_master
+    require_master()
+    _paired(request)
+    from fastapi.responses import FileResponse
+    from krevon import away_net
+    path = away_net.tv_binaries().get(kind or away_net.kind())
+    if not path:
+        raise HTTPException(status_code=404, detail="This server has no such program for that kind of computer.")
+    return FileResponse(path, media_type="application/octet-stream", filename=_os.path.basename(path))
+
+
+# -- invites: a device that has never seen this server (krevon/away_invite.py) --
+
+class AwayInviteMake(BaseModel):
+    name: str = ""
+    hours: int = 24
+    # One of the server's people: a phone let in is signed in as them.
+    person: str = ""
+
+
+class AwayInviteUse(BaseModel):
+    token: str
+    name: str = ""
+    platform: str = ""
+    device: str = ""
+
+
+def _invite_fail(e) -> HTTPException:
+    return HTTPException(status_code=getattr(e, "status", 400), detail=str(e))
+
+
+@router.get("/away/invites")
+def away_invites(admin=Depends(_admin_or_phone)) -> Dict[str, Any]:
+    """The invites, for the card: the ones waiting (with their code) and
+    what became of the others."""
+    from krevon.server.api.role_guard import require_master
+    require_master()
+    from krevon import away_invite
+    return {"invites": away_invite.listing()}
+
+
+@router.post("/away/invites")
+async def away_invite_make(body: AwayInviteMake, admin=Depends(_admin_or_phone)) -> Dict[str, Any]:
+    """Make an invite for one device: a code its owner passes on. Made for
+    a signed-in admin, whatever they sign in from, or from the app on
+    an admin's own phone."""
+    from krevon.server.api.role_guard import require_master
+    require_master()
+    import asyncio as _asyncio
+    from krevon import away_invite
+    try:
+        made = await _asyncio.to_thread(away_invite.create, body.name, getattr(admin, "username", ""),
+                                        int(body.hours or 24) * 3600, body.person)
+    except away_invite.Problem as e:
+        raise _invite_fail(e)
+    return {"ok": True, "invite": made}
+
+
+@router.delete("/away/invites/{invite_id}")
+async def away_invite_cancel(invite_id: str, admin=Depends(_admin_or_phone)) -> Dict[str, Any]:
+    from krevon.server.api.role_guard import require_master
+    require_master()
+    import asyncio as _asyncio
+    from krevon import away_invite
+    if not await _asyncio.to_thread(away_invite.cancel, invite_id):
+        raise HTTPException(status_code=404, detail="That invite is gone already.")
+    return {"ok": True}
+
+
+@router.get("/away/invites/{invite_id}/qr")
+def away_invite_picture(invite_id: str, admin=Depends(_admin_or_phone)):
+    """A waiting invite's code as a picture a phone's camera reads."""
+    from krevon.server.api.role_guard import require_master
+    require_master()
+    from fastapi.responses import Response
+    from krevon import away_invite
+    row = next((r for r in away_invite.listing() if r["id"] == invite_id and r.get("code")), None)
+    svg = away_invite.qr_svg(row["code"]) if row else ""
+    if not svg:
+        raise HTTPException(status_code=404, detail="No picture for that invite.")
+    return Response(content=svg, media_type="image/svg+xml", headers={"Cache-Control": "no-store"})
+
+
+@router.post("/away/invite/redeem")
+async def away_invite_redeem(body: AwayInviteUse, request: Request) -> Dict[str, Any]:
+    """A device that joined the owner's network with an invite's key shows
+    the invite: it is paired on the spot. No credential yet, so a wrong
+    one counts against the address it came from."""
+    from krevon.server.api.role_guard import require_master
+    require_master()
+    import asyncio as _asyncio
+    from krevon import away_invite
+    from krevon.server.api._rate_limit import client_ip
+    ip = client_ip(request)
+    _INVITE_LIMIT.check(ip)
+    try:
+        out = await _asyncio.to_thread(away_invite.redeem, body.token, body.name, body.platform, body.device, ip)
+    except away_invite.Problem as e:
+        _INVITE_LIMIT.record(ip, ok=False)
+        raise _invite_fail(e)
+    _INVITE_LIMIT.record(ip, ok=True)
+    return out
+
+
+class AwayAutomatic(BaseModel):
+    token: str
+
+
+@router.post("/away/automatic", dependencies=[Depends(require_capability("system.features"))])
+async def away_automatic(body: AwayAutomatic) -> Dict[str, Any]:
+    """The one-time set-up that lets TVs and phones join by themselves and
+    never expire (krevon/away_tailscale.py): with the access token the
+    owner pasted, the server adds its tag to the network's access rules,
+    makes a credential of its own and forgets the token. The token is not
+    kept, logged or returned."""
+    from krevon.server.api.role_guard import require_master
+    require_master()
+    import asyncio as _asyncio
+    from krevon import away_net, away_tailscale
+    try:
+        done = await _asyncio.to_thread(away_tailscale.set_up, body.token)
+    except away_tailscale.Problem as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    return {**away_net.status(), **done}
+
+
+@router.delete("/away/automatic", dependencies=[Depends(require_capability("system.features"))])
+async def away_automatic_forget() -> Dict[str, Any]:
+    """Forget the server's Tailscale credential: no more keys are handed
+    out. Devices that joined stay. (The credential itself is removed in
+    Tailscale: Settings, Trust credentials.)"""
+    from krevon.server.api.role_guard import require_master
+    require_master()
+    import asyncio as _asyncio
+    from krevon import away_net, away_tailscale
+    await _asyncio.to_thread(away_tailscale.forget)
+    return {"ok": True, **away_net.status()}
+
+
+@router.post("/away/disconnect", dependencies=[Depends(require_capability("system.features"))])
+async def away_disconnect() -> Dict[str, Any]:
+    """Disconnect: the server signs out of the network, what it kept of
+    it is removed and the switch goes off. Turning it on again starts with
+    a sign-in."""
+    from krevon.server.api.role_guard import require_master
+    require_master()
+    import asyncio as _asyncio
+    from krevon import away_net
+    await _asyncio.to_thread(away_net.disconnect)
+
+    def _apply(cfg: Dict[str, Any]) -> None:
+        kept = cfg.get("features")
+        merged = dict(kept) if isinstance(kept, dict) else {}
+        merged[away_net.FEATURE] = False
+        cfg["features"] = merged
+    try:
+        StationIO().update_main_config(_apply)
+        await _asyncio.to_thread(StationManager()._reload_stations)
+    except Exception as e:  # noqa: BLE001
+        _log.warning("Away from home: the switch didn't go off after a disconnect: %s", e)
+    _log.info("Away from home: disconnected by its owner")
+    return {"ok": True, **away_net.status()}
+
+
+@router.get("/lyrics-lookup")
+def lyrics_lookup_status() -> Dict[str, Any]:
+    """The Lyrics lookup card's numbers: songs with lyrics of the owner's,
+    found on LRCLIB (and how many of those timed), with nothing there,
+    marked wrong, still to ask; and why nothing can be written, if so."""
+    from krevon import music_lyrics_lookup
+    from krevon.library_io import LibraryIO
+    out = music_lyrics_lookup.status(LibraryIO().db_path)
+    out["ok"] = True
+    out["enabled"] = music_lyrics_lookup.enabled()
+    return out
 
 
 # ----------------------------------------------------------------------
@@ -879,3 +1291,298 @@ def put_localai(body: LocalAIUpdate) -> Dict[str, Any]:
 
     return {"ok": True, "localai": _localai_status(),
             "changed": changed}
+
+
+# ---------------------------------------------------------------------------
+# The Direct address (krevon/direct_door.py)
+# ---------------------------------------------------------------------------
+# Watching in a browser from anywhere at a name of the owner's own. The
+# card: the switch, the name, the port on this machine, and how it is doing.
+
+class DirectAddress(BaseModel):
+    enabled: Optional[bool] = None
+    name: Optional[str] = None
+    port: Optional[int] = None
+
+
+@router.get("/direct", dependencies=[Depends(require_capability("system.features"))])
+def direct_address() -> Dict[str, Any]:
+    from krevon import direct_door, strangers
+    out = direct_door.status()
+    # Strangers at the internet's addresses: turned away today, shut out
+    # now (krevon/strangers.py).
+    out["strangers"] = strangers.summary()
+    return out
+
+
+@router.post("/direct/strangers/forget")
+def let_strangers_back_in(request: Request) -> Dict[str, Any]:
+    """Let every address the tripwire shut out back in (somebody of the
+    household's was caught by it, or the owner wants a clean start)."""
+    _admin(request)
+    from krevon import strangers
+    return {"ok": True, "let_back_in": strangers.forget(), "strangers": strangers.summary()}
+
+
+@router.put("/direct")
+async def set_direct_address(body: DirectAddress, request: Request) -> Dict[str, Any]:
+    _admin(request)
+    import asyncio as _asyncio
+    from krevon import direct_door
+    now = dict(direct_door._conf())
+    if body.name is not None:
+        name = direct_door.clean_name(body.name)
+        if body.name.strip() and not name:
+            raise HTTPException(status_code=400, detail=(
+                "That isn't a name the Direct address can use. It needs a name of your own, "
+                "like tv.example.com (no https://, no port)."))
+        now["name"] = name
+    if body.port is not None:
+        if not 1 <= int(body.port) <= 65535:
+            raise HTTPException(status_code=400, detail="The port is a number from 1 to 65535.")
+        now["port"] = int(body.port)
+    if body.enabled is not None:
+        if body.enabled and not direct_door.clean_name(now.get("name")):
+            raise HTTPException(status_code=400, detail=(
+                "Type the name first: the address of your own that points at your home."))
+        now["enabled"] = bool(body.enabled)
+    if not now.get("name"):
+        now["enabled"] = False          # no name: nothing to answer at
+    try:
+        StationIO().update_main_config(lambda cfg: cfg.__setitem__("direct_address", now))
+        await _asyncio.to_thread(StationManager()._reload_stations)
+    except OSError as e:
+        raise HTTPException(status_code=500, detail=f"failed to write main_config.json: {e}")
+    await _asyncio.to_thread(direct_door.restart)
+    _log.info("the Direct address: %s by its owner", "on" if now.get("enabled") else "off")
+    return direct_door.status()
+
+
+# ---------------------------------------------------------------------------
+# Known devices only (krevon/sides.py)
+# ---------------------------------------------------------------------------
+# Everything but signing in, pairing and the apps' updates is for a caller
+# the server knows. This is the card that lists what was refused. It has
+# no switch (retired 2026-12-14): the rule is how a server works.
+
+def _known_callers_state() -> Dict[str, Any]:
+    from krevon import player_pairing, sides
+    conf = StationManager().server_conf or {}
+    names: Dict[str, str] = {}
+    try:
+        for rec in player_pairing.list_players():
+            ip = str(rec.get("last_ip") or "")
+            if ip:
+                names[ip] = str(rec.get("name") or "")
+    except Exception:  # noqa: BLE001 (the names are a kindness, not the point)
+        pass
+    rows = []
+    for r in sides.seen():
+        who = str(r.get("who") or "")
+        rows.append({
+            "kind": r.get("kind"), "who": who,
+            # A paired TV or phone last seen at that address: its name.
+            "name": names.get(who, "") if r.get("kind") == "caller" else who,
+            "agent": r.get("agent") or "", "method": r.get("method") or "",
+            "asked": r.get("asked") or "", "first": r.get("first"), "last": r.get("last"),
+            "count": r.get("count") or 0, "refused": bool(r.get("refused")),
+        })
+    return {
+        "enforced": not sides.report_only(),
+        # Pairing switched off by the household: its TVs carry no proof
+        # yet, so the rule can't be on either.
+        "pairing_off": conf.get("require_paired_players") is False,
+        "seen": rows,
+    }
+
+
+@router.get("/known-callers", dependencies=[Depends(require_capability("system.features"))])
+def known_callers() -> Dict[str, Any]:
+    return _known_callers_state()
+
+
+@router.delete("/known-callers/seen")
+def clear_known_callers(request: Request) -> Dict[str, Any]:
+    _admin(request)
+    from krevon import sides
+    sides.forget_seen()
+    return _known_callers_state()
+
+
+# ----------------------------------------------------------------------
+# Server addresses (2026-12-09): what the apps are told about where this
+# server answers, for switching between home and away by themselves.
+# The switch itself is the "address_switching" feature above.
+# ----------------------------------------------------------------------
+
+
+class AddressPart(BaseModel):
+    tell: bool = True
+    url: str = ""
+
+
+class AddressSettings(BaseModel):
+    home: AddressPart = AddressPart()
+    tailscale: AddressPart = AddressPart()
+    public_off: list[str] = []
+    public_extra: list[str] = []
+    # Names the server was reached at that its owner removes (a tunnel
+    # that is gone): no longer told to the apps, no longer trusted.
+    public_forget: list[str] = []
+
+
+def _addresses_view() -> Dict[str, Any]:
+    from krevon import server_identity as si
+    conf = StationManager().server_conf or {}
+    return {"ok": True,
+            "switching": si.switching_on(conf),
+            "settings": si.address_settings(conf),
+            "found": si.found_addresses(conf),
+            "told": si.own_addresses(conf)}
+
+
+@router.get("/addresses/settings",
+            dependencies=[Depends(require_capability("system.features"))])
+def get_address_settings() -> Dict[str, Any]:
+    return _addresses_view()
+
+
+@router.put("/addresses/settings",
+            dependencies=[Depends(require_capability("system.features"))])
+def put_address_settings(body: AddressSettings) -> Dict[str, Any]:
+    from krevon import server_identity as si
+    try:
+        home = si.clean_url(body.home.url)
+        tailscale = si.clean_url(body.tailscale.url)
+        extra = []
+        for u in body.public_extra:
+            c = si.clean_url(u, "https")
+            if c and c not in extra:
+                extra.append(c)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    if len(extra) > 20 or len(body.public_off) > 200 or len(body.public_forget) > 200:
+        raise HTTPException(status_code=400, detail="Too many addresses.")
+    forget = {str(h).strip().lower().split(":")[0] for h in body.public_forget if str(h).strip()}
+    value = {
+        "home": {"tell": body.home.tell, "url": home},
+        "tailscale": {"tell": body.tailscale.tell, "url": tailscale},
+        "public_off": sorted({str(h).strip().lower() for h in body.public_off if str(h).strip()} - forget),
+        "public_extra": extra,
+    }
+    if forget:
+        from krevon import request_trust
+        for name in sorted(forget):
+            request_trust.forget_host(name)
+
+    def _apply(cfg: Dict[str, Any]) -> None:
+        cfg["server_addresses"] = value
+        # A removed name that was written in main_config by hand goes too.
+        named = cfg.get("trusted_hosts")
+        if forget and isinstance(named, list):
+            left = [h for h in named if str(h).strip().lower().split(":")[0] not in forget]
+            if left:
+                cfg["trusted_hosts"] = left
+            else:
+                cfg.pop("trusted_hosts", None)
+
+    try:
+        StationIO().update_main_config(_apply)
+        StationManager().load_main_config()
+    except OSError as e:
+        raise HTTPException(status_code=500, detail=f"failed to write main_config.json: {e}")
+    _log.info("server addresses updated: home %s, tailscale %s, %d public off, %d added",
+              "told" if body.home.tell else "not told",
+              "told" if body.tailscale.tell else "not told",
+              len(value["public_off"]), len(extra))
+    return _addresses_view()
+
+
+# ----------------------------------------------------------------------
+# House settings kept in main_config (krevon/house_settings.py): the
+# Advanced page, and the Features page's switches that aren't "features"
+# (Bonjour). 2026-12-09.
+# ----------------------------------------------------------------------
+
+
+@router.get("/settings",
+            dependencies=[Depends(require_capability("system.features"))])
+def get_house_settings(page: str = "advanced") -> Dict[str, Any]:
+    from krevon import house_settings as hs
+    conf = StationManager().server_conf or {}
+    return {"ok": True, "groups": [{"key": k, "title": t} for k, t in hs.GROUPS],
+            "settings": hs.describe(conf, "features" if page == "features" else None)}
+
+
+@router.put("/settings",
+            dependencies=[Depends(require_capability("system.features"))])
+async def put_house_settings(request: Request) -> Dict[str, Any]:
+    from krevon import house_settings as hs
+    try:
+        body = await request.json()
+    except Exception:  # noqa: BLE001
+        raise HTTPException(status_code=400, detail="Body must be JSON.")
+    if not isinstance(body, dict) or not body:
+        raise HTTPException(status_code=400, detail="Nothing to change.")
+    try:
+        changes = {k: hs.check(k, v) for k, v in body.items()}
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    try:
+        StationIO().update_main_config(lambda cfg: hs.apply(cfg, changes))
+        StationManager().load_main_config()
+    except OSError as e:
+        raise HTTPException(status_code=500, detail=f"failed to write main_config.json: {e}")
+    _log.info("house settings changed: %s", ", ".join(f"{k}={v}" for k, v in changes.items()))
+    conf = StationManager().server_conf or {}
+    return {"ok": True, "settings": [r for r in hs.describe(conf, None) + hs.describe(conf, "features")
+                                     if r["key"] in changes]}
+
+
+# ----------------------------------------------------------------------
+# Nightly housekeeping (Advanced, 2026-12-09): each job the server runs
+# by itself at night, on or off. On is the way it is meant to run.
+# ----------------------------------------------------------------------
+
+_HOUSEKEEPING_WORDS = {
+    "trash_sweep": ("Empty .Trash", "Files in .Trash for 30 days are deleted, and the transcripts of files that are gone."),
+    "transcode_quarantine_sweep": ("Clear converted originals", "Originals kept after a conversion go after 30 days."),
+    "paired_devices_sweep": ("Forget unused devices", "Devices unseen for 45 days are unpaired."),
+    "db_maintenance": ("Database tidy-up", "Old aired schedule cleared, the database kept compact."),
+    "orphan_sequence_sweep": ("Sequence tidy-up", "Series positions left by deleted shows are cleared."),
+    "program_guide_pdf_prune": ("Old Program Guides", "Program Guide PDFs from past weeks are cleared."),
+    "music_mixes_daily": ("Today's Krevon mixes", "The day's music mixes are made before anyone asks for them."),
+    "music_styles_nightly": ("Artists' styles", "With a local LLM: who sounds like whom, for Krevon radio."),
+    "show_art_daily": ("Shows' backdrops", "Backdrops and logos from TMDB, for shows that have none yet."),
+    "tv_for_you_daily": ("Today's TV Shows picks", "Each person's picks for the day are made ahead."),
+}
+
+
+@router.get("/housekeeping",
+            dependencies=[Depends(require_capability("system.features"))])
+def get_housekeeping() -> Dict[str, Any]:
+    from krevon import housekeeping_io
+    out = []
+    for t in housekeeping_io.list_tasks():
+        name = t.get("task_name") or ""
+        label, line = _HOUSEKEEPING_WORDS.get(name, (name.replace("_", " ").capitalize(), ""))
+        at = t.get("schedule_value") if t.get("schedule_kind") == "daily_at" else ""
+        out.append({"name": name, "label": label, "line": line, "at": at,
+                    "enabled": bool(t.get("enabled")),
+                    "last_status": t.get("last_run_status") or ""})
+    return {"ok": True, "tasks": out}
+
+
+class HousekeepingSwitch(BaseModel):
+    name: str
+    enabled: bool
+
+
+@router.put("/housekeeping",
+            dependencies=[Depends(require_capability("system.features"))])
+def put_housekeeping(body: HousekeepingSwitch) -> Dict[str, Any]:
+    from krevon import housekeeping_io
+    if not housekeeping_io.set_enabled(body.name, body.enabled):
+        raise HTTPException(status_code=404, detail=f"No housekeeping job {body.name!r}.")
+    _log.info("housekeeping %s switched %s", body.name, "on" if body.enabled else "off")
+    return get_housekeeping()

@@ -114,6 +114,8 @@
       prompt: o.prompt || '',
       secure: !!o.secure,
       text: o.text || '',
+      // At most this many characters (a station name: 16).
+      max: o.max > 0 ? o.max : 200,
       symbols: !!o.numbers,
       shift: false,
       caps: o.capitals !== undefined ? !!o.capitals : o.kind === 'name',
@@ -160,8 +162,8 @@
     }
 
     kb.type = function (s) {
-      if (!s) return;
-      kb.text += (kb.shift && kb.caps) ? s.charAt(0).toUpperCase() + s.slice(1) : s;
+      if (!s || kb.text.length >= kb.max) return;
+      kb.text += ((kb.shift && kb.caps) ? s.charAt(0).toUpperCase() + s.slice(1) : s).slice(0, kb.max - kb.text.length);
       kb.shift = kb.caps && s.slice(-1) === ' ';
       changed();
     };
@@ -172,7 +174,7 @@
       changed();
     };
     kb.setText = function (t, fromPhone) {
-      kb.text = String(t || '').slice(0, 200);
+      kb.text = String(t || '').slice(0, kb.max);
       kb.shift = kb.caps && (!kb.text || kb.text.slice(-1) === ' ');
       changed(fromPhone);
     };

@@ -101,7 +101,7 @@ class Places:
     show_posters: str = "runtime/show_posters"          # tmdb_image_cache.py
     tmdb_images: str = "runtime/tmdb_images"            # tmdb_image_cache.py (movies)
     episode_stills: str = "runtime/episode_stills"      # shared with uploads
-    cast_cache: str = "runtime/tvguide_cache/cast"      # exports/tvguide.py
+    cast_cache: str = "runtime/program_guide_cache/cast"      # exports/program_guide.py
     squeeze_cache: str = "runtime/livetv_squeeze"       # livetv_squeeze.py
 
 

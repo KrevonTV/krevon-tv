@@ -16,7 +16,18 @@
             text-transform: uppercase;
         }
         .role-pill.admin { color: #5b8def; }
-        .role-pill.member { color: var(--p-text-muted, #aaa); }
+        .role-pill.manager { color: var(--p-text, #ddd); }
+        /* A person's photo, or their initial in their colour until they have one. */
+        .u-face {
+            display: inline-flex; align-items: center; justify-content: center;
+            width: 2em; height: 2em; border-radius: 50%; overflow: hidden; flex: none;
+            font-weight: 600; color: #10151f; background: var(--p-accent, #5b8def);
+            vertical-align: middle; margin-right: 0.6em;
+        }
+        .u-face img { width: 100%; height: 100%; object-fit: cover; display: block; }
+        .u-face.big { width: 3.4em; height: 3.4em; font-size: 1.2em; margin-right: 0; }
+        .um-photo { display: flex; align-items: center; gap: 0.9em; margin: 2px 0 10px; flex-wrap: wrap; }
+        .role-pill.watcher { color: var(--p-text-muted, #aaa); }
         .row-actions { display: flex; gap: 6px; justify-content: flex-end; }
 
         /* ---------- Modal ---------- */
@@ -184,21 +195,47 @@
             <a href="/static/clients.html" data-cap="system.clients" class="p-subnav-link">Health</a>
             <a href="/static/users.html" class="p-subnav-link krevon-admin-only active" style="display:none">Users</a>
             <a href="/static/features.html" data-cap="system.features" class="p-subnav-link">Features</a>
-            <a href="/static/api_keys.html" data-cap="system.features" class="p-subnav-link">API Keys</a>
+            <a href="/static/api_keys.html" data-cap="system.api_keys" class="p-subnav-link">API Keys</a>
             <a href="/static/backups.html" data-cap="system.backups" class="p-subnav-link">Backups</a>
             <a href="/static/logs.html" data-cap="system.logs" class="p-subnav-link">Logs</a>
         </nav>
         <h1 style="margin-bottom:6px">Users</h1>
         <p style="color: var(--p-text-muted, #888); max-width: 720px;">
-            Manage portal accounts. Admin can do everything; members
-            can only access the capabilities you grant them.
-            <strong>Channel Hiding</strong> on player portals stays
-            admin-only regardless of capabilities.
+            The people who use this server. An <strong>admin</strong> has
+            everything. A <strong>manager</strong> watches, and looks after
+            the parts of the server you switch on for them. A
+            <strong>watcher</strong> only watches and listens.
         </p>
         <div style="margin: 14px 0;">
             <button class="p-btn p-btn-primary" id="add-btn">+ Add user</button>
         </div>
         <div id="users-table-wrap"></div>
+
+        <!-- Access keys (krevon/access_keys.py): a script or another
+             system signing in as one of the accounts above. -->
+        <div style="margin-top:2.2em;">
+            <h2 style="margin:0 0 0.2em 0;">Access keys</h2>
+            <p style="margin:0 0 0.9em 0; color:var(--p-text-muted, #888); max-width:52em;">
+                For a script or another system (a home-automation hub, say) that needs this server.
+                A key signs in as an account and can do exactly what that account can, so make an
+                account for it with only what it needs. Send the key with each request in the
+                header <code>X-Krevon-Key</code>.
+            </p>
+            <div id="keys-wrap"></div>
+            <div style="display:flex; gap:0.6em; align-items:center; flex-wrap:wrap; margin-top:0.9em;">
+                <input type="text" id="key-name" class="p-input" style="flex:1; min-width:14em;" placeholder="What uses it, for example: Home Assistant" data-no-autofill>
+                <select id="key-user" class="p-input" style="min-width:12em;"></select>
+                <button class="p-btn p-btn-primary" type="button" id="key-make">Make a key</button>
+            </div>
+            <div class="err-msg" id="key-msg"></div>
+            <div id="key-once" style="display:none; margin-top:0.9em; padding:0.9em 1em; border:1px solid var(--p-accent, #5b8def); border-radius:8px;">
+                <div style="margin-bottom:0.5em;"><b id="key-once-name"></b>: copy this key now. It is shown this once and can't be read again.</div>
+                <code id="key-once-value" style="display:block; word-break:break-all; user-select:all; padding:0.5em; margin-bottom:0.6em;"></code>
+                <button class="p-btn p-btn-outline" type="button" id="key-copy">Copy</button>
+                <button class="p-btn p-btn-outline" type="button" id="key-done">Done</button>
+                <span id="key-copied" style="opacity:0.8; margin-left:0.6em;"></span>
+            </div>
+        </div>
 
         <div class="users-modal-overlay" id="user-modal">
             <div class="users-modal-card">
@@ -217,11 +254,23 @@
                     <div class="um-field">
                         <label for="um-role">Role</label>
                         <select id="um-role">
-                            <option value="member">Member</option>
+                            <option value="watcher">Watcher</option>
+                            <option value="manager">Manager</option>
                             <option value="admin">Admin</option>
                         </select>
                     </div>
                 </div>
+                <!-- Their photo: an admin can set or remove anyone's. Shown
+                     once the person exists (it is kept under their id). -->
+                <div class="um-photo" id="um-photo" style="display:none;">
+                    <span id="um-photo-face"></span>
+                    <button class="p-btn p-btn-outline" type="button" id="um-photo-choose">Choose a photo</button>
+                    <button class="p-btn p-btn-outline" type="button" id="um-photo-remove" style="display:none;">Remove photo</button>
+                    <input type="file" id="um-photo-file" accept="image/*" hidden>
+                    <span id="um-photo-msg" style="opacity:0.8;"></span>
+                </div>
+                <!-- What the chosen tier is, in a line. -->
+                <div id="um-role-what" style="margin:2px 0 8px; opacity:0.8; font-size:0.92em;"></div>
 
                 <div id="um-caps-wrap" style="margin-top: 4px;">
                     <div class="um-scroll">
@@ -248,6 +297,10 @@
     const tableWrap = document.getElementById('users-table-wrap');
     let CAPS = [];
     let PRESETS = {};
+    // The three tiers and which permissions are for looking after the
+    // server, as the server names them (/auth/capabilities).
+    let ROLES = [];
+    let MANAGING = new Set();
 
     const me = await window.krevonCommon.fetchCurrentUser();
     if (!me || me.role !== 'admin') {
@@ -260,6 +313,9 @@
         const r = await fetch('/auth/capabilities', { cache: 'no-store' });
         const j = await r.json();
         CAPS = j.capabilities || [];
+        ROLES = j.roles || [];
+        MANAGING = new Set(j.managing || []);
+        PRESETS = j.presets || {};
     } catch (_) { /* leave empty */ }
     // (Preset chips removed — admin picks individual capabilities
     // per user.)
@@ -299,7 +355,145 @@
     document.getElementById('um-save').addEventListener('click', save);
     document.getElementById('um-role').addEventListener('change', refreshCapsEnabled);
 
+    // ----- a person's photo ------------------------------------------------
+    let photoFor = null;      // the person the dialog is open on
+    function face(u, big) {
+        const initial = escapeHtml(((u.username || '?').trim()[0] || '?').toUpperCase());
+        const inside = u.photo
+            ? `<img src="${escapeHtml(u.photo)}" alt="">`
+            : initial;
+        const colour = (!u.photo && u.colour) ? ` style="background:${escapeHtml(u.colour)}"` : '';
+        return `<span class="u-face${big ? ' big' : ''}"${colour}>${inside}</span>`;
+    }
+    function drawDialogPhoto() {
+        const row = document.getElementById('um-photo');
+        row.style.display = photoFor ? '' : 'none';
+        if (!photoFor) return;
+        document.getElementById('um-photo-face').innerHTML = face(photoFor, true);
+        document.getElementById('um-photo-choose').textContent = photoFor.photo ? 'Change photo' : 'Choose a photo';
+        document.getElementById('um-photo-remove').style.display = photoFor.photo ? '' : 'none';
+    }
+    // Their own photo also shows in the account button: keep it in step.
+    function photoChanged(url) {
+        photoFor.photo = url || '';
+        drawDialogPhoto();
+        if (me && me.id === photoFor.id) {
+            me.photo = photoFor.photo;
+            if (window.krevonCommon.applyUserToNav) window.krevonCommon.applyUserToNav(me);
+        }
+        loadUsers();
+    }
+    document.getElementById('um-photo-choose').addEventListener('click', () => {
+        document.getElementById('um-photo-file').click();
+    });
+    document.getElementById('um-photo-file').addEventListener('change', async (ev) => {
+        const file = ev.target.files && ev.target.files[0];
+        ev.target.value = '';
+        const msg = document.getElementById('um-photo-msg');
+        if (!file || !photoFor) return;
+        msg.textContent = 'Saving…';
+        const body = new FormData();
+        body.append('file', file);
+        try {
+            const r = await fetch(`/auth/users/${encodeURIComponent(photoFor.id)}/photo`, { method: 'POST', body });
+            const j = await r.json().catch(() => ({}));
+            if (!r.ok) throw new Error(_fmtErr(j.detail) || `the server said ${r.status}`);
+            msg.textContent = 'Saved.';
+            photoChanged(j.photo);
+        } catch (e) {
+            msg.textContent = `Not saved: ${e.message || e}`;
+        }
+        setTimeout(() => { msg.textContent = ''; }, 6000);
+    });
+    document.getElementById('um-photo-remove').addEventListener('click', async () => {
+        if (!photoFor) return;
+        if (!confirm(`Remove ${photoFor.username}'s photo? Their initial shows in its place.`)) return;
+        const msg = document.getElementById('um-photo-msg');
+        try {
+            const r = await fetch(`/auth/users/${encodeURIComponent(photoFor.id)}/photo`, { method: 'DELETE' });
+            if (!r.ok) throw new Error(`the server said ${r.status}`);
+            msg.textContent = 'Removed.';
+            photoChanged('');
+        } catch (e) {
+            msg.textContent = `Not removed: ${e.message || e}`;
+        }
+        setTimeout(() => { msg.textContent = ''; }, 6000);
+    });
+
     await loadUsers();
+
+    // ----- access keys ------------------------------------------------------
+    const keysWrap = document.getElementById('keys-wrap');
+    const day = t => t ? new Date(t * 1000).toLocaleDateString([], {month: 'short', day: 'numeric', year: 'numeric'}) : '';
+    async function loadKeys() {
+        try {
+            const r = await fetch('/auth/keys', { cache: 'no-store' });
+            const j = await r.json().catch(() => ({}));
+            if (!r.ok) { keysWrap.innerHTML = `<p style="color:#e58a8a;">${escapeHtml(_fmtErr(j.detail) || 'Could not read the keys.')}</p>`; return; }
+            const keys = j.keys || [];
+            if (!keys.length) {
+                keysWrap.innerHTML = `<p style="color:var(--p-text-muted, #888);">No keys yet.</p>`;
+                return;
+            }
+            keysWrap.innerHTML = `
+                <table class="p-table">
+                    <thead><tr><th>Used by</th><th>Signs in as</th><th>Made</th><th>Last used</th><th></th></tr></thead>
+                    <tbody>${keys.map(k => `
+                        <tr data-kid="${escapeHtml(k.id)}">
+                            <td>${escapeHtml(k.name)}</td>
+                            <td>${k.works ? `${escapeHtml(k.username)} <span class="role-pill ${escapeHtml(k.role)}">${escapeHtml(k.role)}</span>`
+                                          : '<span style="color:#e58a8a;">an account that was removed (the key no longer works)</span>'}</td>
+                            <td style="color:var(--p-text-muted, #888);">${escapeHtml(day(k.created))}</td>
+                            <td style="color:var(--p-text-muted, #888);">${k.last_used ? escapeHtml(day(k.last_used)) : 'never'}</td>
+                            <td><div class="row-actions"><button class="p-btn p-btn-outline" type="button" data-revoke="${escapeHtml(k.id)}" data-name="${escapeHtml(k.name)}">Revoke</button></div></td>
+                        </tr>`).join('')}</tbody>
+                </table>`;
+            keysWrap.querySelectorAll('button[data-revoke]').forEach(btn => btn.addEventListener('click', async () => {
+                if (!confirm(`Revoke the key "${btn.dataset.name}"? Whatever uses it stops working at once.`)) return;
+                const r = await fetch(`/auth/keys/${encodeURIComponent(btn.dataset.revoke)}`, { method: 'DELETE' });
+                if (!r.ok) { alert('Could not revoke it.'); return; }
+                loadKeys();
+            }));
+        } catch (e) {
+            keysWrap.innerHTML = `<p style="color:#e58a8a;">Network error: ${escapeHtml(e.message)}</p>`;
+        }
+    }
+    document.getElementById('key-make').addEventListener('click', async () => {
+        const msg = document.getElementById('key-msg');
+        msg.textContent = '';
+        const name = document.getElementById('key-name').value.trim();
+        const user_id = document.getElementById('key-user').value;
+        if (!name) { msg.textContent = 'Give the key a name, so you know later what uses it.'; return; }
+        try {
+            const r = await fetch('/auth/keys', {
+                method: 'POST', headers: { 'content-type': 'application/json' },
+                body: JSON.stringify({ name, user_id }),
+            });
+            const j = await r.json().catch(() => ({}));
+            if (!r.ok) { msg.textContent = _fmtErr(j.detail) || 'Could not make the key.'; return; }
+            document.getElementById('key-once-name').textContent = j.record.name;
+            document.getElementById('key-once-value').textContent = j.key;
+            document.getElementById('key-copied').textContent = '';
+            document.getElementById('key-once').style.display = '';
+            document.getElementById('key-name').value = '';
+            loadKeys();
+        } catch (e) {
+            msg.textContent = `Network error: ${e.message}`;
+        }
+    });
+    document.getElementById('key-copy').addEventListener('click', async () => {
+        const said = document.getElementById('key-copied');
+        try {
+            await navigator.clipboard.writeText(document.getElementById('key-once-value').textContent);
+            said.textContent = 'Copied.';
+        } catch (_) { said.textContent = 'Select the key above and copy it.'; }
+    });
+    document.getElementById('key-done').addEventListener('click', () => {
+        // The key leaves the page for good: it can't be shown again.
+        document.getElementById('key-once-value').textContent = '';
+        document.getElementById('key-once').style.display = 'none';
+    });
+    await loadKeys();
 
     // ----- helpers --------------------------------------------------------
 
@@ -318,11 +512,24 @@
         return out;
     }
 
+    // Three tiers. An admin has everything, so the list is dimmed. A
+    // watcher only watches: the groups for looking after the server are
+    // not offered (and whatever was switched on in them is switched off,
+    // so what is saved is what is shown). A manager gets the whole list.
     function refreshCapsEnabled() {
-        const isAdmin = document.getElementById('um-role').value === 'admin';
+        const role = document.getElementById('um-role').value;
+        const isAdmin = role === 'admin';
         const wrap = document.getElementById('um-caps-wrap');
         wrap.style.opacity = isAdmin ? '0.4' : '1';
         wrap.querySelectorAll('input,button').forEach(el => { el.disabled = isAdmin; });
+        wrap.querySelectorAll('.cap-group').forEach(group => {
+            const boxes = Array.from(group.querySelectorAll('input[type=checkbox]'));
+            const managing = boxes.length > 0 && boxes.every(cb => MANAGING.has(cb.getAttribute('data-cap')));
+            group.style.display = (role === 'watcher' && managing) ? 'none' : '';
+            if (role === 'watcher') boxes.forEach(cb => { if (MANAGING.has(cb.getAttribute('data-cap'))) cb.checked = false; });
+        });
+        const what = (ROLES.find(r => r.id === role) || {}).what || '';
+        document.getElementById('um-role-what').textContent = what;
     }
 
     function openModal(user) {
@@ -332,9 +539,17 @@
         document.getElementById('um-password').value = '';
         document.getElementById('um-pw-label').textContent =
             user ? 'New password (blank = keep)' : 'Password';
-        document.getElementById('um-role').value = user ? user.role : 'member';
+        document.getElementById('um-role').value = user ? user.role : 'watcher';
         document.getElementById('um-title').textContent = user ? `Edit ${user.username}` : 'Add user';
-        applyPreset(user ? user.capabilities : []);
+        // A new account starts with everything for watching switched on
+        // (the first watcher made with this dialog was saved with every
+        // toggle off and could open neither Live TV nor a rental,
+        // 2026-12-13): the admin switches off what this person shouldn't
+        // have. Nothing for looking after the server is on until chosen.
+        applyPreset(user ? user.capabilities : (PRESETS.household || []));
+        photoFor = user || null;
+        document.getElementById('um-photo-msg').textContent = '';
+        drawDialogPhoto();
         refreshCapsEnabled();
         document.getElementById('user-modal').classList.add('open');
         setTimeout(() => document.getElementById('um-username').focus(), 0);
@@ -401,13 +616,20 @@
             tableWrap.innerHTML = `<p style="color:var(--p-text-muted, #888);">No users yet.</p>`;
             return;
         }
+        // The accounts a new access key can sign in as.
+        const pick = document.getElementById('key-user');
+        if (pick) {
+            const was = pick.value;
+            pick.innerHTML = users.map(u => `<option value="${escapeHtml(u.id)}">${escapeHtml(u.username)} (${escapeHtml(u.role)})</option>`).join('');
+            if (was) pick.value = was;
+        }
         const rows = users.map(u => {
             const caps = (u.capabilities || []).length;
             const last = u.last_login ? new Date(u.last_login * 1000).toLocaleString() : '—';
             const isMe = (me && me.id === u.id);
             return `
                 <tr data-uid="${escapeHtml(u.id)}">
-                    <td>${escapeHtml(u.username)}${isMe ? ' <span style="color:#888;font-size:11px;">(you)</span>' : ''}</td>
+                    <td>${face(u)}${escapeHtml(u.username)}${isMe ? ' <span style="color:#888;font-size:11px;">(you)</span>' : ''}</td>
                     <td><span class="role-pill ${u.role}">${u.role}</span></td>
                     <td>${u.role === 'admin' ? 'all' : caps}</td>
                     <td style="color:var(--p-text-muted, #888);">${escapeHtml(last)}</td>

@@ -65,11 +65,38 @@ _log = logging.getLogger("Krevon.db_schema")
 #   6  2026-12-07  programming_rules.timing: a scheduled show on a
 #                  back-to-back station starts "at" its time or "around" it
 #                  (the first break after it; scheduler_v2/back_to_back.py).
-SCHEMA_VERSION = 6
+#   7  2026-12-08  continue_cleared: the spot a show's removal from Continue
+#                  Watching cleared, so a player still sitting on it (left
+#                  paused) doesn't bring the show back (watch_progress.py).
+#   8  2026-12-09  idx_library_path on library_entries(path): the guide
+#                  looks every programme up by path (a full scan each).
+#   9  2026-12-09  library_entries.album_artist_tag, album_artist: the
+#                  album's artist, what music groups by
+#                  (music_album_artist.py).
+#  10  2026-12-10  library_entries.loudness_lufs: a song's measured loudness,
+#                  so songs play at one level (music_loudness.py).
+#  11  2026-12-10  Profiles (docs/profiles-scope.md): music_recent_by_user
+#                  (recently played per person), music_playlists.owner_id
+#                  and music_playlist_shares (a playlist is its owner's,
+#                  shared with chosen people).
+#  12  2026-12-10  TV Shows, phase 1: show_art (a show's backdrop, logo and
+#                  years from TMDB; krevon/show_art.py) and tv_my_list (My
+#                  List, per person).
+#  13  2026-12-11  music_plays (which songs each person plays; a row per
+#                  play; krevon/music_plays.py).
+#  14  2026-12-11  library_entries.release_kind (an album marked album,
+#                  single or EP by hand; NULL: by its tags).
+#  15  2026-12-14  music_never (the artists a person never wants picked for
+#                  them; krevon/music_never.py).
+#  16  2026-12-17  music_liked (what a person likes: songs, with room for
+#                  artists, albums and playlists; krevon/music_liked.py).
+#  17  2026-12-17  podcasts: podcast_shows, podcast_episodes,
+#                  podcast_follows and podcast_places (krevon/podcasts.py).
+SCHEMA_VERSION = 17
 
 # Fingerprint of the schema ensure_schema() builds in an EMPTY database.
 # It only exists so the test notices a schema change that forgot the bump.
-SCHEMA_FINGERPRINT = "1bd128274dbfac60"
+SCHEMA_FINGERPRINT = "0c782ff05530d17a"
 
 LEGACY = 0      # what an unstamped database reads
 _BLOCK_COMMENT = re.compile(r"/\*.*?\*/", re.S)

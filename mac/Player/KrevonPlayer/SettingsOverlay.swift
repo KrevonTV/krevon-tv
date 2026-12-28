@@ -74,7 +74,7 @@ struct SettingsOverlay: View {
             // AppDelegate key monitor routes the d-pad here while
             // it's up (keyboard takes priority over the section
             // focus engine).
-            #if os(tvOS)
+            #if os(tvOS) || os(visionOS)
             // The Krevon keyboard (2026-12-07): the remote drives it as
             // every other screen (SettingsRemote hands it the events).
             if playerState.keyboardVisible {
@@ -197,7 +197,7 @@ struct SettingsOverlay: View {
         }
     }
 
-    #if os(tvOS)
+    #if os(tvOS) || os(visionOS)
     /// tvOS lays out a 4K TV in 1920 × 1080 points: sized from the
     /// points alone the panel came out half the size the Mac shows on
     /// the same TV (it lays out in pixels). Scaled up for the couch,
@@ -231,6 +231,8 @@ struct SettingsOverlay: View {
             switch selectedSection {
             case .thisPlayer:
                 ThisPlayerSectionView(m: m)
+            case .whoIsWatching:
+                WhoIsWatchingSectionView(m: m)
             case .channels:
                 ChannelsSectionView(m: m)
             case .playback:
@@ -252,6 +254,13 @@ struct SettingsOverlay: View {
             #endif
             case .acknowledgements:
                 AcknowledgementsSectionView(m: m)
+            #if os(visionOS)
+            case .tvSet:
+                TVSetSectionView(m: m)
+            #else
+            case .tvSet:
+                EmptyView()   // the Vision Pro's (Section.offered)
+            #endif
             }
         }
         .padding(.horizontal, m.contentPadX)
@@ -323,6 +332,7 @@ extension SettingsOverlay {
 extension SettingsOverlay {
     enum Section: String, CaseIterable, Identifiable {
         case thisPlayer
+        case whoIsWatching
         case channels
         case playback
         case bluetooth
@@ -331,6 +341,8 @@ extension SettingsOverlay {
         case diagnostics
         case softwareUpdate
         case acknowledgements
+        /// The Vision Pro only: which TV set stands in the room (VisionSet).
+        case tvSet
 
         var id: String { rawValue }
 
@@ -340,15 +352,23 @@ extension SettingsOverlay {
         /// there) and updates through the App Store.
         static var offered: [Section] {
             #if os(macOS)
-            allCases
+            allCases.filter { $0 != .tvSet }
             #else
+            #if os(visionOS)
+            [.thisPlayer, .tvSet, .whoIsWatching, .channels, .playback, .remote, .diagnostics, .acknowledgements]
+            #elseif os(tvOS)
+            [.thisPlayer, .whoIsWatching, .channels, .playback, .remote, .diagnostics, .acknowledgements]
+            #else
+            // A phone's person is its sign-in (Settings' top card).
             [.thisPlayer, .channels, .playback, .remote, .diagnostics, .acknowledgements]
+            #endif
             #endif
         }
 
         var label: String {
             switch self {
             case .thisPlayer:     return "This Player"
+            case .whoIsWatching:  return "Who's Watching"
             case .channels:       return "Channels"
             case .playback:       return "Playback"
             case .bluetooth:      return "Bluetooth"
@@ -357,6 +377,7 @@ extension SettingsOverlay {
             case .diagnostics:    return "Diagnostics"
             case .softwareUpdate: return "Software Update"
             case .acknowledgements: return "Acknowledgements"
+            case .tvSet:          return "TV Set"
             }
         }
 
@@ -371,6 +392,8 @@ extension SettingsOverlay {
             case .diagnostics:    return "stethoscope"
             case .softwareUpdate: return "arrow.down.circle"
             case .acknowledgements: return "doc.text"
+            case .whoIsWatching:  return "person.2"
+            case .tvSet:          return "tv"
             }
         }
 
@@ -392,8 +415,12 @@ extension SettingsOverlay {
                 return "Master reachability, last sync time, app version, manual Sync Now button."
             case .softwareUpdate:
                 return "Check for updates and install, all from the remote. Backed by Sparkle. Update available → press Install → app relaunches."
+            case .whoIsWatching:
+                return "The person this TV's TV Shows, Music and Movies are for: what they watched and played, and their playlists."
             case .acknowledgements:
                 return "Third-party notices and licence texts for the software Krevon Player includes."
+            case .tvSet:
+                return "Which TV set stands in the room: a modern panel, a classic wooden set, or only the picture."
             }
         }
     }

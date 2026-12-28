@@ -119,7 +119,7 @@ box's own time zone.
 
 | Key | Type | Default | Meaning |
 |---|---|---|---|
-| `fallback_tag_id` | string or null | `null` | ID of the tag whose content fills slots that would otherwise be off the air with nothing authored. A station can override it. Unset (and no station fallback): a gap of up to an hour gets a station break, commercials and the station's bumps; a longer gap shows the off-air screen. Edited on **Server → Features**, section **Scheduling**. |
+| `fallback_tag_id` | string or null | `null` | ID of the tag whose content fills slots that would otherwise be off the air with nothing authored. A station can override it. Unset (and no station fallback): a gap of up to an hour gets a station break, commercials and the station's bumps; a longer gap shows the off-air screen. Edited on **Server → Features**, **Schedules** tab, **Fallback content**. |
 | `schedule_agent` | object or null | `null` | No longer used; accepted so older configs still load. The Auto-Extend page keeps schedules filled; its settings are in `runtime/auto_extend_config.json`. |
 | `liquid_retention_days` | integer | `45` | Nightly clean-up: schedule blocks that have aired, and scheduling decision records, older than this many days are deleted. `0` or negative turns the pruning off. |
 | `airtime_credit_interval_seconds` | integer | `60` | How often the task runs that records what actually aired and advances each show's "next episode" position. |
@@ -185,14 +185,15 @@ These apply on the master. Most are edited on **Stream Settings**.
 | `livetv_default_aspect` | string | `"16_9"` | Frame shape a station is encoded at when it has no `livetv_aspect` of its own: `"16_9"` or `"4_3"`. No page; set it in the file. |
 | `livetv_subtitle_burn_in` | boolean | `false` | Draw the first subtitle track into the picture for all viewers. |
 | `livetv_loudness_target_lufs` | integer | `-24` | Loudness target for loudness leveling, in LUFS. Used for TVs and browser streams. The on/off switch is `features.loudness`. |
+| `tuner` | object or null | `null` | Krevon as a tuner for Plex, Jellyfin and other TV apps ([plex-jellyfin.md](plex-jellyfin.md)). Shape: `{"enabled": false, "key": "…"}`. The key is made when the tuner is first switched on and is part of every address the apps use; a new key changes the addresses. They see as many tuners as `livetv_max_concurrent_channels`. Edited on **Stream Settings**, tab **Plex & Jellyfin**. |
 
 ### Local LLM and background analysis
 
 Each block is read by its task on every pass, so a change is picked up
-without a restart. On the **Features** page, section **Background work**
+without a restart. On the **Features** page, **Library** tab, **Background work**
 switches `enabled` inside `subtitle_ocr` and `overnight_only` inside
-`media_segments`, `content_verify` and `chapter_detection`; section
-**Local LLM** switches `enabled` inside `transcripts` and `break_judge`.
+`media_segments`, `content_verify` and `chapter_detection`; **Library** tab,
+**Transcripts and a local LLM** switches `enabled` inside `transcripts` and `break_judge`.
 
 | Key | Type | Default | Meaning |
 |---|---|---|---|
@@ -215,7 +216,7 @@ wraps through midnight (`[22, 6]` is 22:00 to 06:00).
 
 | Key | Type | Default | Meaning |
 |---|---|---|---|
-| `profile` | object or null | `null` | Written once, by the setup wizard, when a new master runs on a small server: a NAS (`KREVON_HOST` in `.env`), or a machine with 4 cores or fewer or less than 8 GB of RAM, in each case without a hardware video encoder. Shape: `{"name": "light", "reasons": ["no hardware encoder", "4 cores"], "settings": [...], "applied": "2026-11-28"}`. `settings` lists what the wizard set: `livetv_max_concurrent_channels` 1, `livetv_video_width` 960, `livetv_video_height` 540, `subtitle_ocr.enabled` false, `media_segments.overnight_only`, `content_verify.overnight_only` and `chapter_detection.overnight_only` true, `transcripts.enabled` false, each only where the file did not have it already. A setting switched on **Server > Features** leaves the list. A record, not a switch: changing it changes nothing else. See [install-master.md](install-master.md#synology-style-nas). |
+| `profile` | object or null | `null` | Written once, by the setup wizard, when a new master runs on a small server: a NAS (`KREVON_HOST` in `.env`), or a machine with 4 cores or fewer or less than 8 GB of RAM, in each case without a hardware video encoder. Shape: `{"name": "light", "reasons": ["no hardware encoder", "4 cores"], "settings": [...], "applied": "2026-11-28"}`. `settings` lists what the wizard set: `livetv_max_concurrent_channels` 1, `livetv_video_width` 960, `livetv_video_height` 540, `subtitle_ocr.enabled` false, `media_segments.overnight_only`, `content_verify.overnight_only` and `chapter_detection.overnight_only` true, `transcripts.enabled` false, each only where the file did not have it already. On a Raspberry Pi 5 the Live TV values are `livetv_video_width` 1280, `livetv_video_height` 720, `livetv_video_fps` 25 and `livetv_x264_preset` "veryfast" (still one channel), and the block also has `"board"`, the board's name. A setting switched on **Server > Features** leaves the list. A record, not a switch: changing it changes nothing else. See [install-master.md](install-master.md#synology-style-nas). |
 
 ### Backups
 
@@ -317,10 +318,9 @@ portal where you can. It writes the same file.
 
 | Key | Type | Meaning |
 |---|---|---|
-| `content_dir` | string | Folder the channel plays from. Used by `loop` and `music` stations. Standard stations get content through tags and the library roots instead. |
+| `content_dir` | string | Folder the channel plays from. Used by `music` stations. Standard stations get content through tags and the library roots instead. |
 | `uses_library` | boolean | `true`: the station takes its content from the library (library roots and tags) instead of scanning its own `content_dir`. Set by the Standard template. |
 | `library_filter` | object or null | PPV stations. Which library entries the channel lists, as `{"category": "movies", "tag": "..."}`. Unset: every movie in the library. `null`: list the files in `content_dir` instead. |
-| `loop_shuffle` | boolean | Loop stations. `true`: shuffle the files each time the channel is tuned. `false` (default): play in alphabetical order by title. |
 | `playlist_dir` | string | Playlist stations. Path relative to a media root, for example `shows/My Mix Folder`. The folder and all its subfolders are used. Must be inside one of your library roots. |
 | `playlist_bumps_enabled` | boolean | Playlist stations. Insert bumps between videos. Default `false`. Needs `bump_dir` and `playlist_bump_cadence_minutes`. |
 | `playlist_bump_cadence_minutes` | integer | Playlist stations. Minimum minutes between bumps. Bumps only go between videos. `0` turns bumps off for this station. |
@@ -373,6 +373,7 @@ portal where you can. It writes the same file.
 |---|---|---|
 | `livetv_multi_aspect` | boolean or null | Browser streams. `true`: always encode a 16:9 and a 4:3 version of this station side by side. `false`: never. Unset: follow `livetv_multi_aspect_default` in `main_config.json`. |
 | `livetv_aspect` | string | Browser streams. Frame shape this station is encoded at: `16_9` or `4_3`. Unset: `livetv_default_aspect` in `main_config.json`. No form field; set it in the file. |
+| `tuner_offered` | boolean | Plex, Jellyfin and other TV apps. `false`: leave this station out of the channels the tuner offers. Unset: offered, if it is a standard or playlist station that is not hidden or adult. Station form, section **Live TV, Plex and Jellyfin**: **Offer to Plex and Jellyfin**. |
 
 ### Web and guide stations
 
@@ -398,6 +399,8 @@ portal where you can. It writes the same file.
 | `top_section_ratio` | number | Guide stations. Share of the screen height given to the top section, 0 to 1. Set to 0.5 on the built-in guide. No form field. |
 
 ### Streaming stations
+
+Existing ones keep working. New ones can't be made.
 
 | Key | Type | Meaning |
 |---|---|---|

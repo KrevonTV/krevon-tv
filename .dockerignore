@@ -30,6 +30,13 @@ confs
 # response to admin-page actions; bundling them in the image is a
 # data-loss risk (silent clobber via the runtime-defaults overlay).
 runtime/secrets.json
+# Away from home (krevon/away_net.py): the server's key on its owner's
+# Tailscale network. An image holding it would hand that device to whoever
+# has the image, and the overlay would put an old key back over the live one.
+runtime/away
+# The same program built outside the image (away/build.sh): the image
+# builds its own.
+away/bin
 
 # Auth: admin user list + active sessions. users.json holds the
 # admin (and any operator-added) account password hashes; the master
@@ -99,6 +106,10 @@ runtime/*.socket
 # enricher; never source-of-truth defaults.
 runtime/music_art
 runtime/musicbrainz_cache
+# The YouTube downloader's own yt-dlp and Deno (krevon/youtube_tools.py),
+# downloaded on the server and its choice of version.
+runtime/tools
+runtime/youtube_tools.json
 runtime/tmdb_cache
 runtime/.tmdb_cache
 runtime/ppv_tmdb_cache
@@ -180,3 +191,7 @@ addons
 # mac/ folder) are built with Xcode, never into the image.
 mac
 mac/
+# This server's own identity (krevon/server_identity.py): made on first
+# start; never shipped, or every install would share one.
+runtime/server_id
+runtime/server_id.tmp

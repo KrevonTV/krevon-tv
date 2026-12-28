@@ -18,6 +18,17 @@ assumes, and how to reach it from outside safely.
 approves it on the server's *Clients* page after checking the code matches. The
 TV then holds a long random token; *Unpair* on the same page revokes it.
 
+**Known devices only.** The server answers people who are signed in, TVs and
+phones you paired, and scripts with an access key (made on the *Users* page;
+a key can do what its account can). Anyone else gets the sign-in page, pairing,
+an invite and the apps' own updates, and nothing more, on the home network too:
+not what is on, and not the library's titles. *Server → Features → Advanced*
+lists who was refused. A server run with pairing switched off is the exception:
+its TVs can't say who they are, so it answers the home network.
+
+**Watch and Admin.** An account is an admin, a manager or a watcher, and the
+server holds each to what it may do, whatever a page shows.
+
 **Browsers.** Only Krevon's own pages may call the API: pages served by the
 server itself, by a TV on the home network, or at a host name the server trusts.
 Requests sent to a host name the server doesn't know are refused (this is what
@@ -30,17 +41,29 @@ when an admin signs in at it, when a paired TV uses it, or when you list it in
 - **Devices on your home network can control the TVs.** Channel changes, volume,
   the web remote and the on-screen guide have no login, the same as a physical
   remote. Don't run Krevon on a network you share with people you don't trust.
-- **Reading what's on** (guide data, the library's titles and artwork) is open
-  on the home network.
 - Secrets are stored in `runtime/secrets.json`, readable only by the server's
   account (mode 0600). They are not encrypted; protect the disk and backups.
 
 ## Reaching Krevon from outside your home
 
-Do **not** forward the server's port on your router.
+Do **not** forward the server's own port (7979) on your router.
 
-Use one of:
-- a mesh VPN such as Tailscale or WireGuard (simplest — nothing is public), or
+The server has three ways of its own, all off as installed, under
+*Server → Features → Apps & network*:
+
+| Switch | What it opens | Who can come in |
+|---|---|---|
+| **Away from home** | Nothing public: the server and your TVs join a private Tailscale network of your own | Devices on that network, then a paired TV or a sign-in |
+| **Portal from anywhere** | Admin's pages at a public https address (Tailscale Funnel). No video, no music, nothing a TV uses | Anyone can open the sign-in page; past it, an account that looks after the server |
+| **Direct address** | The watching side at your own domain name, over https, through one port you send to the server | Anyone can open the sign-in page; past it everyone is held to watching, admins too |
+
+On the two public ones, wrong sign-ins lock for a while, wrong PINs from
+outside share a budget of ten an hour, and an address that probes for other
+software is shut out for a day. Leave them off unless you need them, and use
+strong passwords if you do.
+
+Or use one of your own:
+- a mesh VPN such as Tailscale or WireGuard, or
 - a tunnel / reverse proxy that requires its own login (Cloudflare Access,
   an authenticating nginx or Caddy) in front of the server.
 

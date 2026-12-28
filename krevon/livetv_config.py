@@ -160,9 +160,7 @@ def save(updates: Dict[str, Any]) -> Dict[str, Any]:
         cleaned[k] = iv
 
     # Merge into the on-disk main_config + atomic write.
-    current = _read_main_config()
-    current.update(cleaned)
-    _atomic_write(current)
+    update_main_config(lambda cfg: cfg.update(cleaned))
 
     # Reload server_conf so live-readers (broadcaster's `get_or_start`)
     # see the new values without a master restart. This mirrors what
@@ -176,6 +174,19 @@ def save(updates: Dict[str, Any]) -> Dict[str, Any]:
         _log.warning("livetv config reload after save failed: %s", e)
 
     return load()
+
+
+def update_main_config(mutator, path: str = None) -> Dict[str, Any]:
+    """Change main_config.json through StationIO.update_main_config: one
+    lock with every other settings page, the file read with or without a
+    byte-order mark, and an unreadable file raises instead of being
+    replaced. These saves read it themselves and took a parse error for an
+    empty config, so one save could leave only its own section (review
+    2026-12-09: a config saved with a BOM)."""
+    from krevon.station_io import StationIO
+    io = StationIO()
+    io.main_config_path = path or _CFG_PATH
+    return io.update_main_config(mutator)
 
 
 def _read_main_config() -> Dict[str, Any]:

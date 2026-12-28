@@ -10,6 +10,13 @@ Portal paths below are in the master's portal. **Server** is in the sidebar.
 Its tabs are **Health**, **Users**, **Features**, **API Keys**, **Backups**
 and **Logs**.
 
+**Features** has tabs of its own: **Channels**, **Playback**, **Commercials**,
+**Schedules**, **Apps & network**, **Library** and **Advanced**. A feature's
+settings appear inside its card while it is switched on. **Find a setting**
+at the top searches every tab. The **?** beside a setting opens a short
+explanation at the side of the page. **Advanced** holds the settings few
+houses need to change, which used to be edited in files.
+
 ## Summary
 
 | Feature | What it needs | Without it | Where to configure |
@@ -20,11 +27,11 @@ and **Logs**.
 | Album and label on the music-video info strap | A **Discogs** personal access token | Album and label come from MusicBrainz only | **Server → API Keys** |
 | Director and year on the music-video info strap | An **IMVDb** app key | No director. Other details from MusicBrainz. | **Server → API Keys** |
 | Subtitle download | An **OpenSubtitles** account: user name and password (a free account works). Krevon brings its own API key. | No downloads. Off by default. | **Server → API Keys** |
-| Speech-to-text transcripts | Docker: an image built with `KREVON_TRANSCRIPTS=gpu` (or `cpu`), an **NVIDIA GPU** strongly recommended. The Mac and Windows server apps: built in. | No transcripts, and none of the LLM features below | **Server → Features**, section **Local LLM** (Docker: `KREVON_TRANSCRIPTS` in `.env` first) |
-| Commercial-break judging, subtitle translation, naming commercials | **Ollama** with a language model, on this computer or another one, plus transcripts | The tasks wait. Breaks are placed without the model's opinion. | **Server → Features**, section **Local LLM** |
+| Speech-to-text transcripts | Docker: an image built with `KREVON_TRANSCRIPTS=gpu` (or `cpu`), an **NVIDIA GPU** strongly recommended. The Mac and Windows server apps: built in. | No transcripts, and none of the LLM features below | **Server → Features**, **Library** tab, **Transcripts and a local LLM** (Docker: `KREVON_TRANSCRIPTS` in `.env` first) |
+| Commercial-break judging, subtitle translation, naming commercials | **Ollama** with a language model, on this computer or another one, plus transcripts | The tasks wait. Breaks are placed without the model's opinion. | **Server → Features**, **Library** tab, **Transcripts and a local LLM** |
 | Hardware video encoding (**NVENC**) | An NVIDIA GPU passed into the container | Video is encoded on the CPU with libx264 | The NVIDIA GPU block in the Compose override file |
 | Access from outside your home | A VPN, or a tunnel or reverse proxy with its own login | Krevon is reachable on your home network only | [SECURITY.md](../SECURITY.md); `trusted_hosts` |
-| Weather data | Internet access. No key. | The weather channel has nothing to show | **Server → Features**, section **Weather** |
+| Weather data | Internet access. No key. | The weather channel has nothing to show | **Server → Features**, **Channels** tab, **Weather** |
 | Emulator cores for game rentals | Internet access on the player, once per core | Games cannot start | On-TV settings menu, **Emulator Cores** |
 | Remote control | A SofaBaton U2 or a FLIRC USB receiver | Use the web remote | [install-player.md](install-player.md) |
 
@@ -92,7 +99,7 @@ The points that matter here:
   terms themselves have not been reworded, so if you would rather keep
   TMDB text away from the model, switch those features off: break judging
   with the **Language model (Ollama)** card under **Server → Features**,
-  section **Local LLM**, subtitle translation with
+  **Library** tab, **Transcripts and a local LLM**, subtitle translation with
   `"subtitle_translate": {"enabled": false}`. The check of episode
   numbering compares TMDB's episode names with transcripts as plain text;
   no model reads them.
@@ -134,7 +141,9 @@ the fallback for both.
 Downloads a subtitle file for a movie or episode that has none: no subtitle
 file next to it and no text subtitle track inside it. The subtitle is saved
 next to the video. Sign in with your own OpenSubtitles account: a free
-account works, and its plan sets the daily download limit. Krevon brings its
+account works, and its plan sets the daily download limit. Switch it on under
+**Server**, tab **Features**, **Library** tab, **Subtitle downloads**; the
+account goes on **API Keys**. Krevon brings its
 own API key, so you need no key of your own; if you have one, you may enter
 it instead. Choose the languages on the same page.
 
@@ -180,7 +189,7 @@ about five minutes after the server.
   days, working through it in the background, and the computer stays busy
   meanwhile. A Mac with Apple silicon is the quickest of the two.
 - To pause it, switch **Whisper Transcription** off under **Server →
-  Features**, section **Local LLM**. Switch it back on later; it carries on
+  Features**, **Library** tab, **Transcripts and a local LLM**. Switch it back on later; it carries on
   where it stopped.
 
 **2. Install Ollama** for the language model. It can run on the server's
@@ -199,7 +208,7 @@ better graphics card.
    run, so use a computer with 16 GB or more. On a computer with 8 GB, use
    `qwen2.5:7b-instruct` instead (about 5 GB; its judgments are less
    reliable).
-3. In Krevon, open **Server → Features**, section **Local LLM**:
+3. In Krevon, open **Server → Features**, **Library** tab, **Transcripts and a local LLM**:
    - If Ollama is on the server's own computer and you pulled the model
      above, leave both boxes empty: those are the defaults.
    - Otherwise enter the **Ollama address**, `http://<that computer's
@@ -246,8 +255,7 @@ the GPU first and falls back to the processor if the GPU cannot be used.
 
 **The language model.** Install and start Ollama on the Docker host or on
 another machine, pull the model there (`ollama pull
-qwen2.5:14b-instruct-q4_K_M`), then set the address and model under **Server
-→ Features**, section **Local LLM**, as above. Because the container uses host
+qwen2.5:14b-instruct-q4_K_M`), then set the address and model under **Server → Features**, **Library** tab, **Transcripts and a local LLM**, as above. Because the container uses host
 networking, `http://127.0.0.1:11434` (the default) reaches an Ollama running
 on the Docker host. The environment variables `KREVON_OLLAMA_URL` and
 `KREVON_BREAK_JUDGE_MODEL` change the defaults.
@@ -298,11 +306,27 @@ it off. See [config-reference.md](config-reference.md#player).
 
 ## Remote access
 
-Krevon is built for a home network. Do not forward its port on your router.
-[SECURITY.md](../SECURITY.md) explains the options: a mesh VPN, or a tunnel
-or reverse proxy that requires its own login.
+Krevon is built for a home network. Do not forward its own port on your
+router. The server has three ways of its own to be reached from elsewhere, all
+under **Server**, tab **Features**, **Apps & network** tab, and all off as
+installed:
 
-On the Krevon side:
+- **Away from home**: your TVs reach the server over a private network of your
+  own (Tailscale, a free account). Set up once with one token; each TV joins
+  by itself, and nothing is opened on your router. A TV that has never been at
+  home joins with an invite, made on the same card.
+- **Portal from anywhere**, on the Away from home card: Admin at a public
+  https address, on any computer, with nothing installed. You still sign in,
+  and nothing plays there.
+- **Direct address**: watching in a browser at a domain name of your own, for
+  someone willing to send one router port to the server. The server sees to
+  the certificate. Admin does not answer there.
+
+[SECURITY.md](../SECURITY.md) explains what each one opens, and the other
+options: a mesh VPN you run yourself, or a tunnel or reverse proxy that
+requires its own login.
+
+For a tunnel, a proxy or a name of your own:
 
 - **Host names.** Krevon refuses requests addressed to a host name it does
   not know. IP addresses, single-word names and home-network names such as
@@ -344,7 +368,7 @@ The weather channel needs internet access and no account.
 | Radar images | RainViewer | The TV or browser showing the page |
 | Map outlines and city names | Natural Earth, bundled with Krevon | Nothing is fetched |
 
-Set the location under **Server → Features**, section **Weather**. Until you
+Set the location under **Server → Features**, **Channels** tab, **Weather**. Until you
 do, the channel shows a built-in location (Indianapolis), and the master does
 not fetch weather when it starts: the first visit to the channel then waits
 a few seconds for the data.

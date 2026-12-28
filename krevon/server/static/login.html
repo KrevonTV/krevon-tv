@@ -134,9 +134,13 @@
             msg.className = 'login-msg ' + (kind || '');
         }
 
-        function nextURL() {
+        function nextURL(land) {
             const params = new URLSearchParams(location.search);
-            const next = params.get('next') || '/';
+            // Nothing asked for: where the server says this person lands
+            // (Watch; Admin through the public address).
+            // The bare address counts as nothing asked for.
+            const asked = params.get('next');
+            const next = (asked && asked !== '/') ? asked : (land || '/');
             // Same-origin only. Let the browser resolve it the way a
             // redirect would, so tricks like ?next=/\evil.example or
             // /%09/evil (which browsers read as //evil) can't send a
@@ -208,7 +212,7 @@
                     return;
                 }
                 setMsg('Signed in. Redirecting…', 'ok');
-                location.href = nextURL();
+                location.href = nextURL(j.land);
             } catch (e) {
                 setMsg('Network error: ' + e.message, 'err');
                 btn.disabled = false;

@@ -21,6 +21,7 @@ import logging
 import os
 import re
 import sqlite3
+import statistics
 import time
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -496,6 +497,36 @@ class _Context:
             self._rows[tag] = out
         return self._rows[tag]
 
+    def usual_minutes(self, tag: Optional[str], season: Optional[int],
+                      rel: str) -> Optional[float]:
+        """How long this season's episodes run, going by the files there
+        are: the library's of that season and the ones waiting in the
+        same folder. For when TMDB gives an episode no running time, so a
+        double-length file can still be told from the rest. None with
+        fewer than three to go by."""
+        if season is None:
+            return None
+        lens: List[float] = []
+        if tag:
+            lens += [float(r["duration"]) for r in self.rows(tag)
+                     if r.get("season_number") == season and r.get("duration")]
+        folder = folder_of(rel)
+        try:
+            for r in self.conn.execute(
+                    "SELECT relpath, signals_json FROM incoming_items "
+                    "WHERE relpath != ? AND signals_json IS NOT NULL", (rel,)):
+                if folder_of(r["relpath"] or "") != folder:
+                    continue
+                sig = json.loads(r["signals_json"] or "{}")
+                if (sig.get("parsed") or {}).get("season") == season \
+                        and (sig.get("probe") or {}).get("duration"):
+                    lens.append(float(sig["probe"]["duration"]))
+        except (sqlite3.Error, ValueError, TypeError):
+            pass
+        if len(lens) < 3:
+            return None
+        return statistics.median(lens) / 60.0
+
     def find_new_show(self, names: List[str]) -> Optional[Dict[str, Any]]:
         """A TMDB show whose name matches the folder/file name exactly
         enough to trust (same bar as a library show). A name that leads
@@ -530,14 +561,22 @@ class _Context:
 # ---------------------------------------------------------------------
 
 def _shows_root() -> str:
+    """The shows folder, spelled as the library spells its files: with
+    links followed. The library keeps each file's real path, and what is
+    done to a filed episode afterwards (its title, its pin, its place in
+    the sequences, taking it back) finds it by that path. A media folder
+    reached through a link gave a new season's files the link's spelling
+    and none of that found them (2026-12-20, on the test server, whose
+    media folder is a link to another disk)."""
     from krevon.media_path import media_dir
     fallback = os.path.join(media_dir(), "TV Shows")
     try:
         from krevon.station_manager import StationManager
-        return (StationManager().server_conf or {}).get(
+        root = (StationManager().server_conf or {}).get(
             "library_roots", {}).get("shows") or fallback
     except Exception:  # noqa: BLE001
-        return fallback
+        root = fallback
+    return os.path.realpath(root)
 
 
 def multi_title(eps: List[Dict[str, Any]]) -> Optional[str]:
@@ -556,7 +595,7 @@ def target_path(show_dir: str, rows: List[Dict[str, Any]], season: int,
     """Name a new episode the way the show's existing files are named:
     same season-folder style ("S01" / "Season 1" / none) and the same
     "<prefix>SxxEyy<sep>Title" filename shape."""
-    from krevon.episode_rename import _safe_title
+    from krevon.episode_rename import _fitted_title, _safe_title
     from krevon.episode_title_match import _SE_RE
     dirs: Dict[int, collections.Counter] = collections.defaultdict(
         collections.Counter)
@@ -595,8 +634,9 @@ def target_path(show_dir: str, rows: List[Dict[str, Any]], season: int,
     if last_episode and last_episode == episode + 1:
         token += f"-E{last_episode:02d}"     # the standard two-part name
     name = prefix + token
-    if title:
-        name += sep + _safe_title(title)
+    fitted = _fitted_title(title, name + sep + ext) if title else ""
+    if fitted:
+        name += sep + fitted
     return os.path.normpath(os.path.join(show_dir, sub, name + ext))
 
 
@@ -737,15 +777,30 @@ def identify(item: Dict[str, Any], ctx: _Context) -> Dict[str, Any]:
         alt = ctx.alt_pools(show.get("title") or names[0])
         if alt:
             ident = ii.identify_episode(parsed, pool, alt_pools=alt, **kw)
+    # A name with a number and no title: what the file says of itself is
+    # looked at too, and said when it doesn't agree (2026-12-14).
+    if not parsed.get("title") and len(ident["targets"]) == 1:
+        from krevon import episode_identity
+        own = ii.clean_own_title(episode_identity.own_title(path), names)
+        sig["own_title"] = own or None
+        if own:
+            ident = ii.own_title_says(ident, own, parsed, pool, **kw)
     sig["identify"] = ident
     why += ident["reasons"]
     targets = [tuple(t) for t in ident["targets"]]
     upd["confidence"] = ident["confidence"]
+    # How long this season's episodes run, going by the files there are:
+    # what tells a double-length file from the rest when TMDB gives no
+    # running time (2026-12-13).
+    usual = ctx.usual_minutes(None if new_show else tag,
+                              targets[0][0] if targets else parsed.get("season"), rel)
+    sig["usual_minutes"] = round(usual, 1) if usual else None
     if not targets:
-        return _done(upd, sig, "needs_review", why)
+        long = ii.long_for_its_season(q_new["duration"], usual)
+        return _done(upd, sig, "needs_review", why + ([long] if long else []))
     by_slot = {(int(e["season"]), int(e["episode"])): e for e in pool}
     if len(targets) == 1:
-        more = ii.parts_in_file(q_new["duration"], targets[0], by_slot)
+        more = ii.parts_in_file(q_new["duration"], targets[0], by_slot, usual_min=usual)
         if more:
             targets += more
             why.append(f"{q_new['duration'] / 60:.0f} min — every part of "
@@ -762,6 +817,11 @@ def identify(item: Dict[str, Any], ctx: _Context) -> Dict[str, Any]:
     rt = next((by_slot[t].get("runtime") for t in targets
                if by_slot.get(t) and by_slot[t].get("runtime")), None)
     note = ii.runtime_note(q_new["duration"], rt, len(targets))
+    if not rt and len(targets) == 1:
+        # TMDB gives no running time: the season's own files say.
+        note = ii.long_for_its_season(q_new["duration"], usual)
+        if note and upd["confidence"] == "high":
+            upd["confidence"] = "medium"      # asked, not filed by itself
     if note:
         why.append(note)
     # A source that splits one TMDB episode into parts ("Psych: The
@@ -778,8 +838,14 @@ def identify(item: Dict[str, Any], ctx: _Context) -> Dict[str, Any]:
     # number isn't some other TMDB episode. A streaming rip's "(Pt 1)"
     # matching TMDB's "(1)" is an ordinary episode — filed by the normal
     # path, never under the source's number (review 2026-10-01).
-    if (part and len(targets) == 1 and rt and src_slot
-            and q_new["duration"] < 0.75 * float(rt) * 60
+    # A name on TMDB that says it holds the parts ("…, Parts One and
+    # Two") is as good as its running time, which TMDB sometimes gives
+    # as one half's: then the season's own files say what a half runs.
+    half = bool(rt) and q_new["duration"] < 0.75 * float(rt) * 60
+    if ident.get("part_of_whole") and not half:
+        half = not rt or bool(
+            usual and q_new["duration"] < 1.5 * float(usual) * 60)
+    if (part and len(targets) == 1 and half and src_slot
             and ii.part_number((by_slot.get(targets[0]) or {}).get("name"))
             is None
             and (src_slot == targets[0] or src_slot not in by_slot)):
@@ -914,17 +980,26 @@ def _identical(a: str, b: str) -> bool:
         return False
 
 
+def part_title(name: Optional[str], part: int) -> str:
+    """What one part of an episode is called: its story and "(Part N)".
+    A name that lists the parts loses the list: "Beginning of the End,
+    Parts One and Two" → "Beginning of the End (Part 2)"."""
+    name = ii.whole_story(name) or name or ""
+    return f"{name} (Part {part})" if name else f"Part {part}"
+
+
 def _identify_part(upd, sig, why, ctx, tag, show, new_show, parsed, part,
                    tmdb_slot, by_slot, runtime_min, path, confidence):
     lib_slot = (int(parsed["season"]), int(parsed["episode"]))
     ep = by_slot.get(tuple(tmdb_slot)) or {}
     name = ep.get("name") or upd.get("target_title") or ""
-    title = f"{name} (Part {part})" if name else f"Part {part}"
+    title = part_title(name, part)
     rows = [] if new_show else ctx.rows(tag)
     why = [w for w in why if "cut?" not in w and "doesn't have" not in w]
     why.append(f"part {part} of TMDB S{tmdb_slot[0]:02d}E{tmdb_slot[1]:02d} "
-               f"{name!r} ({runtime_min} min) — filed as "
-               f"S{lib_slot[0]:02d}E{lib_slot[1]:02d}, pinned to it")
+               f"{name!r}" + (f" ({runtime_min} min)" if runtime_min else "")
+               + f" — filed as S{lib_slot[0]:02d}E{lib_slot[1]:02d}, pinned "
+               "to it")
     upd.update(action="add", target_season=lib_slot[0],
                target_episode=lib_slot[1],
                target_episodes_json=json.dumps([lib_slot]),

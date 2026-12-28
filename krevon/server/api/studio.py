@@ -186,8 +186,10 @@ async def unlock(request: Request) -> Dict[str, Any]:
         return fwd
     ip = _client_ip(request)
     _PIN_LIMIT.check(ip)
-    from krevon.server.api._rate_limit import via_tunnel
-    remote = via_tunnel(request)
+    # From outside by any door (the tunnel is gone; the public address and
+    # the Direct address took its place and arrive the same way).
+    from krevon.server.api._rate_limit import from_outside
+    remote = from_outside(request)
     if remote:
         _TUNNEL_PIN_LIMIT.check("tunnel")
     body = await request.json()
@@ -573,14 +575,28 @@ async def station_conf_get(request: Request, station: str = "") -> Any:
             "channel_number": sc.get("channel_number"),
             "commercial_free": bool(sc.get("commercial_free")),
             "commercials": _commercials_mode.mode_of(sc),
+            "break_mode": _break_mode_of(sc),
+            "coming_up_bumper": bool(sc.get("coming_up_bumper")),
+            "mid_show_promo": bool(sc.get("mid_show_promo")),
             "channel_logo": sc.get("channel_logo"),
             "logos": logos}
+
+
+# Where a station's mid-show breaks may go (station config `break_mode`;
+# liquid_blocks reads it when a day is built).
+_BREAK_MODES = ("scheduled", "natural", "end")
+
+
+def _break_mode_of(sc: dict) -> str:
+    mode = str(sc.get("break_mode") or "scheduled").strip().lower()
+    return mode if mode in _BREAK_MODES else "scheduled"
 
 
 @router.post("/station-conf")
 async def station_conf_set(request: Request) -> Any:
     """Apply couch edits to a station config: rename (portal's full
-    cascade), channel number, commercial breaks, logo. Whitelisted
+    cascade), channel number, commercial breaks, where the breaks go,
+    the Coming Up card and its mid-show promo, logo. Whitelisted
     fields only — everything else needs the portal."""
     fwd = await _forward_if_player(request)
     if fwd is not None:
@@ -598,11 +614,28 @@ async def station_conf_set(request: Request) -> Any:
         raise HTTPException(status_code=404, detail=f"No station {station!r}")
     sc = dict(raw.get("station_conf") or raw)
     allowed = {"network_name", "channel_number", "commercial_free",
-               "commercials", "channel_logo"}
+               "commercials", "channel_logo", "break_mode",
+               "coming_up_bumper", "mid_show_promo"}
     for k, v in changes.items():
         if k not in allowed:
             raise HTTPException(status_code=400,
                                 detail=f"{k} is portal-only")
+        if k == "break_mode" and v not in _BREAK_MODES:
+            raise HTTPException(status_code=400, detail="break_mode must be one of "
+                                + ", ".join(_BREAK_MODES))
+        if k in ("coming_up_bumper", "mid_show_promo"):
+            if not isinstance(v, bool):
+                raise HTTPException(status_code=400, detail=f"{k} must be true or false")
+            # The promo is the card shown mid-show: it needs a card, so
+            # turning it on turns the card on, and the card going off
+            # takes the promo with it (unless this call sets both). A
+            # station that squeezes its credits has a card of its own
+            # for the promo (liquid_blocks), so neither follows there.
+            if not sc.get("squeeze_credits"):
+                if k == "mid_show_promo" and v and "coming_up_bumper" not in changes:
+                    sc["coming_up_bumper"] = True
+                if k == "coming_up_bumper" and not v and "mid_show_promo" not in changes:
+                    sc["mid_show_promo"] = False
         if k == "channel_number":
             v = int(v)
         if k == "commercial_free":
@@ -621,6 +654,9 @@ async def station_conf_set(request: Request) -> Any:
     result = await _aio.to_thread(
         update_station, station, StationConfigRequest(station_conf=sc))
     return {"ok": True, "network_name": sc.get("network_name"),
+            "break_mode": _break_mode_of(sc),
+            "coming_up_bumper": bool(sc.get("coming_up_bumper")),
+            "mid_show_promo": bool(sc.get("mid_show_promo")),
             "result": getattr(result, "model_dump", lambda: {})() or {}}
 
 

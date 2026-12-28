@@ -30,6 +30,7 @@ Contents:
 - [First start and the setup wizard](#first-start-and-the-setup-wizard)
 - [Running the container as your own user](#running-the-container-as-your-own-user)
 - [Synology-style NAS](#synology-style-nas)
+- [Raspberry Pi](#raspberry-pi)
 - [Optional: NVIDIA GPU](#optional-nvidia-gpu)
 - [Backups and restore](#backups-and-restore)
 - [Where data lives](#where-data-lives)
@@ -45,8 +46,8 @@ Contents:
   Krevon Server app instead: see [install-server-app.md](install-server-app.md).
 - On ARM: a 64-bit system (on a Raspberry Pi, the 64-bit Raspberry Pi OS)
   and 4 GB of memory or more, so a Raspberry Pi 5 with 4 or 8 GB. The ARM
-  image passes the same release test as the Intel one; it has not run on a
-  real Raspberry Pi yet.
+  image passes the same release test as the Intel one, and has run on a
+  real Raspberry Pi 5: see [Raspberry Pi](#raspberry-pi).
 - About 4 GB of free disk space where Docker keeps its data, for the image.
 - A folder of media that the host can read. See
   [first-channel.md](first-channel.md) for the layout.
@@ -517,7 +518,7 @@ under `environment:` in `docker-compose.override.yml` instead:
 | `KREVON_OLLAMA_URL` | Address of an Ollama server. Default `http://127.0.0.1:11434`. |
 | `KREVON_BREAK_JUDGE_MODEL` | Ollama model name for the break judge. |
 | `KREVON_COOKIE_SECURE` | `1` forces the sign-in cookie to HTTPS only. `0` never does. Unset: decided per request. |
-| `KREVON_CHAPTER_AUTO_DETECT` | `0` turns off automatic detection of commercial-break points after a library scan. To run it overnight only instead, use the **Chapter detection: any time** card on **Server > Features**, section **Background work**. |
+| `KREVON_CHAPTER_AUTO_DETECT` | `0` turns off automatic detection of commercial-break points after a library scan. To run it overnight only instead, use the **Chapter detection: any time** card on **Server > Features**, **Library** tab, **Background work**. |
 | `KREVON_HEALTHCHECK_PORT` | Port the container's health check asks. Only needed if you start the server with its own `--port`; otherwise the check uses `server_port` from `main_config.json`. |
 
 ## Host networking
@@ -805,8 +806,8 @@ On Synology DSM. Other NAS systems are similar.
 
    ```sh
    cd /volume1/docker
-   curl -LO https://downloads.krevon.tv/1.0.2/krevon-server-1.0.2-kit.tar.gz
-   tar -xzf krevon-server-1.0.2-kit.tar.gz
+   curl -LO https://downloads.krevon.tv/1.1.0/krevon-server-1.1.0-kit.tar.gz
+   tar -xzf krevon-server-1.1.0-kit.tar.gz
    cd krevon
    sudo ./krevon-server install --media-dir /volume1/video
    ```
@@ -882,7 +883,7 @@ You do not need any of this for the steps above.
 
 ### Undoing the light defaults
 
-Open **Server > Features**, section **Background work**. A card the light
+Open **Server > Features**, **Library** tab, **Background work**. A card the light
 defaults switched off or limited says so in one line, for example "Off by
 default on this server: no hardware encoder, Synology NAS". Switch the card
 on to run that work the standard way: Live TV at 2 channels and 1280x720,
@@ -894,6 +895,42 @@ what the server found: cores, RAM, hardware encoder, NAS and network.
 Each switch takes effect without a restart. Live TV can also be tuned on
 **Stream Settings**. A card you have switched no longer mentions the light
 defaults, whichever way you set it.
+
+## Raspberry Pi
+
+A Raspberry Pi 5 can be the master. This is what was tried, on a Pi 5 with
+8 GB in a case with a fan, on the 64-bit Raspberry Pi OS ("trixie"),
+running from its SD card, with the media on a NAS mounted read-only:
+
+- **Docker** from the system's own packages:
+  `sudo apt install docker.io docker-compose`, then
+  `sudo usermod -aG docker $USER` and log in again.
+- **Install and first setup** as on any other machine
+  ([Install: download and run](#install-download-and-run)). The install
+  took a little over a minute, a first scan of 133 files half a minute,
+  a new channel's first week of schedule about a second, and its Station
+  ID about a minute to draw.
+- **Playing to the TVs** costs the Pi next to nothing: the TVs get the
+  files as they are.
+- **Live TV in a browser: one channel at a time, 1280x720 at 25 frames a
+  second, encoder preset "veryfast", 2000 kbps.** From a 1080p H.265 film
+  that held real time at about two and a half of the Pi's four cores and
+  70 °C. A second channel at the same time does not fit. A server first
+  set up on a Raspberry Pi 5 starts with exactly this, from 1.1.0
+  on; one set up before that has it on **Stream Settings** as one button,
+  **Raspberry Pi 5**. The Pi's own H.265
+  decoder is not used by the server: the video is decoded on the
+  processor.
+- **The other light defaults** are those of a small server
+  ([Synology-style NAS](#synology-style-nas)): no subtitle text from
+  pictures, the background tasks overnight, no transcripts.
+  [Undoing the light defaults](#undoing-the-light-defaults) applies here
+  too.
+
+Other boards: a Raspberry Pi 4 has not been tried. A Raspberry Pi 3 (1 GB)
+installs, scans and serves files to the TVs, but drawing one Station ID
+took it eight and a half minutes with most of its memory in swap: not a
+board for a server.
 
 ## Optional: NVIDIA GPU
 

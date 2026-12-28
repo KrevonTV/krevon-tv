@@ -109,6 +109,21 @@ def _safe_segment_name(name: str) -> bool:
     return True
 
 
+def browser_channel(station: dict, conf: Optional[dict] = None) -> bool:
+    """May the browser's Live TV show this channel? The tuner's own rule
+    (krevon/tuner.offered: a kind the broadcaster can play, not hidden,
+    not adult, not a playlist of the adult folder), without the tuner's
+    per-station opt-out. One rule for the list of channels and for the
+    stream itself: the list left the hidden and adult channels out, but
+    the stream's address started any channel by its number (2026-12-15;
+    review of 2026-10-03)."""
+    from krevon import tuner
+    try:
+        return tuner.offered({**station, "tuner_offered": True}, conf or {})
+    except Exception:  # noqa: BLE001 (can't tell: not shown)
+        return False
+
+
 # ---------------------------------------------------------------------
 # Manifest endpoint — spawn-on-demand entry point
 # ---------------------------------------------------------------------
@@ -130,6 +145,20 @@ def channel_manifest(channel_number: int, request: Request):
     redirect = _redirect_hls_to_master(request)
     if redirect is not None:
         return redirect
+    # Only a channel the list offers is started: a hidden or adult one
+    # answers as a channel that isn't there.
+    try:
+        from krevon.station_manager import StationManager as _SM
+        _manager = _SM()
+        _station = _manager.station_by_channel(channel_number)
+        _conf = _manager.server_conf or {}
+    except Exception:  # noqa: BLE001
+        _station, _conf = None, {}
+    if _station is None or not browser_channel(_station, _conf):
+        raise HTTPException(
+            status_code=404,
+            detail=f"Channel {channel_number} not found.",
+        )
     registry = BroadcasterRegistry.shared()
     broadcaster = registry.get_or_start(channel_number)
     if broadcaster is None:
@@ -313,15 +342,11 @@ async def list_channels(request: Request):
             ch_int = int(ch)
         except (TypeError, ValueError):
             continue
-        # Respect the station-level hidden flag — operators set this
-        # to mark channels that shouldn't surface in any picker
-        # (game rental slots, adult loops, in-progress test stations).
-        if bool(s.get("hidden")):
-            continue
-        # category="adult" stations are PIN-gated content; they
-        # SHOULD never reach a non-gated picker even if hidden=False
-        # was overlooked.
-        if (s.get("category") or "").lower() == "adult":
+        # Hidden channels (game rental slots, in-progress test
+        # stations), adult channels and playlists of the adult folder
+        # are left out, as are the kinds the broadcaster can't play:
+        # the rule the stream itself goes by (browser_channel).
+        if not browser_channel(s, conf):
             continue
         nt = (s.get("network_type") or "").lower()
         if nt not in SUPPORTED_TYPES:

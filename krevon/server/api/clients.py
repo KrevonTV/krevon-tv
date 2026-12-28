@@ -50,7 +50,10 @@ def get_fleet():
     # "✓ Sync done 30s ago" right on the card without a second
     # network roundtrip.
     for c in inbound:
-        host = c.get("hostname") or (f"ip:{c['ip']}" if c.get("ip") else None)
+        # The name this TV's commands go to: the one it polls under
+        # (krevon/player_command_queue.py command_host).
+        c["command_host"] = player_command_queue.command_host(c.get("ip"), c.get("hostname"))
+        host = c.get("command_host") or c.get("hostname") or (f"ip:{c['ip']}" if c.get("ip") else None)
         if host:
             c["recent_commands"] = player_command_queue.history_for_host(host, limit=3)
 

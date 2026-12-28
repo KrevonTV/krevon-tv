@@ -36,12 +36,21 @@ STATIC_DIR = os.path.join(os.path.dirname(__file__), "static")
 
 
 def _get_primary_lan_ip():
-    """Best-effort detection of the host's primary LAN IP address.
+    """The host's home-network address, where Bonjour is announced.
 
-    Opens a UDP socket to a public address - no packet is actually sent,
-    but the OS picks the interface it WOULD use, which is almost always
-    the primary LAN address. Falls back to 127.0.0.1 if everything fails.
+    net_addresses' answer (it leaves out VPN tunnels, Tailscale, virtual
+    machines' bridges): the interface that would reach the internet is a
+    VPN's when one is up (2026-12-09: a Mac server with a VPN announced
+    itself on the tunnel, ppp0, where no TV could see it). The guess by
+    route stays the fallback, then 127.0.0.1.
     """
+    try:
+        from krevon import net_addresses
+        lan, _tailscale = net_addresses.addresses()
+        if lan:
+            return lan
+    except Exception:  # noqa: BLE001
+        pass
     s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     try:
         s.connect(("8.8.8.8", 80))
@@ -175,6 +184,13 @@ async def _start_bonjour_advertisement():
             b"role": role.encode("utf-8"),
             b"setup_required": (b"true" if setup_required else b"false"),
         }
+        try:
+            # Which server this is: a device finds the same server again
+            # when its address changes (krevon/server_identity.py).
+            from krevon import server_identity
+            properties[b"id"] = server_identity.server_id().encode("ascii")
+        except Exception:  # noqa: BLE001
+            pass
         if setup_required:
             properties[b"setup_url"] = f"http://{ip}:{port}/static/setup.html".encode("utf-8")
 
@@ -342,6 +358,60 @@ async def _repair_stored_text() -> None:
         logging.getLogger("Krevon.server").info("stored text repair skipped: %s", e)
 
 
+def _weather_is_this_servers_to_fetch() -> bool:
+    """True on the household's server, once it is set up, with a weather
+    location its owner chose and Weather switched on: the same things the
+    start-up prewarm asks before it calls out."""
+    try:
+        from krevon import setup_state
+        from krevon.server.api.watch_progress import _is_player
+        from krevon.weather.snapshot import location_is_configured, weather_on
+        return (not _is_player() and not setup_state.is_setup_required()
+                and location_is_configured() and weather_on())
+    except Exception:  # noqa: BLE001 — can't tell: don't call out
+        return False
+
+
+def _weather_has_been_asked_for() -> bool:
+    """True on a server whose owner never saved a weather location, once
+    somebody has opened the Weather channel: the snapshot for the
+    built-in place exists, so keeping it fresh tells nobody anything new.
+    (The first one is still made only when somebody asks: nothing goes
+    out for a location nobody chose until then, release review
+    2026-11-28. Found on a server that had run on the built-in location
+    all along: it was never warmed at start, and never kept.)"""
+    try:
+        from krevon import setup_state
+        from krevon.server.api.watch_progress import _is_player
+        from krevon.weather import snapshot
+        return (not _is_player() and not setup_state.is_setup_required()
+                and snapshot.weather_on() and snapshot._get_cached()[0] is not None)
+    except Exception:  # noqa: BLE001
+        return False
+
+
+_kept_tasks: set = set()
+
+
+async def _keep_weather_warm() -> None:
+    """Rebuild the weather snapshot before the kept one goes stale, for as
+    long as the server runs, so nobody who opens the Weather channel
+    waits on the weather services (krevon.weather.snapshot.refresh). A
+    build that fails changes nothing: the last good one is served on
+    (snapshot._settle) and the next turn tries again."""
+    from krevon.weather import snapshot
+    log = logging.getLogger("Krevon.server")
+    while True:
+        await asyncio.sleep(snapshot.REFRESH_EVERY_SECONDS)
+        try:
+            if _weather_is_this_servers_to_fetch() or _weather_has_been_asked_for():
+                await snapshot.refresh()
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:  # noqa: BLE001 — never ends the keeper
+            log.info("weather snapshot not refreshed this time: %s", e)
+
+
 async def _prewarm_weather() -> None:
     """Warm the Channel 2 weather snapshot cache in the background at
     server startup.
@@ -381,6 +451,9 @@ async def _prewarm_weather() -> None:
                 "weather snapshot not prewarmed: no location set yet "
                 "(Server → Features → Weather)")
             return
+        from krevon.weather.snapshot import weather_on
+        if not weather_on():
+            return                          # Weather switched off
     except Exception:  # noqa: BLE001 — can't tell: don't call out
         return
     try:
@@ -429,6 +502,16 @@ async def _lifespan(app):
                     ip=_get_primary_lan_ip() if aiozc else None)
     follow = asyncio.create_task(_follow_network_changes())
 
+    # Plex and Jellyfin find the tuner by themselves while it is on
+    # (UDP 65001; krevon/tuner_discovery.py). Off: the port stays closed.
+    try:
+        from krevon import tuner_discovery
+        await asyncio.to_thread(tuner_discovery.sync)
+    except Exception as e:  # noqa: BLE001
+        logging.getLogger("Krevon.server").warning(
+            "tuner discovery startup failed (non-fatal): %s", e,
+        )
+
     # Watch for a database that stays locked, and say who holds it.
     try:
         from krevon import db_lock_watch
@@ -436,6 +519,25 @@ async def _lifespan(app):
     except Exception as e:  # noqa: BLE001
         logging.getLogger("Krevon.server").warning(
             "database lock watch startup failed (non-fatal): %s", e,
+        )
+
+    # The browser streams' folders a stopped server left behind (a server
+    # stopped mid-stream never removes its own): gone before the first
+    # stream of this run. Off the loop; it is a folder removal.
+    try:
+        from krevon import web_hls
+        await asyncio.to_thread(web_hls.clear_leftovers)
+    except Exception as e:  # noqa: BLE001
+        logging.getLogger("Krevon.server").info(
+            "leftover stream folders not cleared (non-fatal): %s", e,
+        )
+    # ...and the Live TV channels' folders, the same way.
+    try:
+        from krevon import livetv_broadcaster
+        await asyncio.to_thread(livetv_broadcaster.clear_leftovers)
+    except Exception as e:  # noqa: BLE001
+        logging.getLogger("Krevon.server").info(
+            "leftover Live TV folders not cleared (non-fatal): %s", e,
         )
 
     # Start the transcode-jobs worker (master/standalone only — idempotent
@@ -464,6 +566,11 @@ async def _lifespan(app):
     # cold upstream build (see _prewarm_weather). Background task so it
     # never delays server startup.
     asyncio.create_task(_prewarm_weather())
+    # ...and kept warm from then on (a reference is held: a task nobody
+    # holds can be collected while it sleeps).
+    _keeper = asyncio.create_task(_keep_weather_warm())
+    _kept_tasks.add(_keeper)
+    _keeper.add_done_callback(_kept_tasks.discard)
 
     # Episode text stored before TMDB's garbled characters were repaired on
     # the way in (krevon/text_repair.py): fixed once, on the master; the
@@ -686,6 +793,7 @@ _AUTH_PLAYER_VIEW_HTML = (
 # bypass was making the entire admin HTML surface discoverable
 # anonymously on LAN via a player's portal proxy.
 _PLAYER_ADMIN_HIDE_PATHS = {
+    "/admin",
     "/static/users.html",
     "/static/api_keys.html",
     "/static/adult.html",
@@ -693,6 +801,7 @@ _PLAYER_ADMIN_HIDE_PATHS = {
     "/static/backups.html",
     "/static/clients.html",
     "/static/livetv_settings.html",
+    "/static/tuner_settings.html",
     "/static/auto_extend.html",
     "/static/programming.html",
     "/static/sequences.html",
@@ -744,7 +853,8 @@ def _looks_like_browser_html(request) -> bool:
     """True when the request is a top-level HTML navigation, NOT an
     XHR/fetch call. Used to decide redirect-vs-401."""
     path = request.url.path
-    if not path.endswith(".html") and path != "/":
+    from krevon import sides
+    if not sides.is_page(path):     # *.html, and /, /livetv, /remote
         return False
     accept = (request.headers.get("accept") or "").lower()
     # Fetch/XHR usually sends `accept: */*` or application/json.
@@ -814,35 +924,130 @@ async def auth_gate(request, call_next):
 
     # Only gate browser HTML page loads. Everything else (API calls,
     # static asset GETs for CSS/JS/images) flows through unchanged.
+    from krevon import sides
+    rule = sides.page_rule(path) if sides.is_page(path) else None
+    # Before sign-in (the sign-in page, set-up, their assets) and the
+    # pages a TV shows on its own screen, where the TV is the caller.
+    answers_anyone = (
+        any(path == p or path.startswith(p) for p in _AUTH_ALWAYS_ALLOW_PREFIXES)
+        or any(path.startswith(p) for p in _AUTH_PLAYER_VIEW_HTML)
+        or (rule is not None and rule[0] in (sides.OPEN, sides.TV))
+        or (sides.is_page(path) and _addon_page_is_on_tv(path))
+    )
+
     if not _looks_like_browser_html(request) or method != "GET":
+        # Everything that isn't a person opening a page: what plays, what
+        # the apps ask, what the pages fetch. For a caller the server
+        # knows (krevon/sides.py). In report-only it is logged, not
+        # refused.
+        # (A page fetched by something that isn't a browser, a monitor's
+        # HEAD say, gets the same shipped file every install has, as
+        # before: what a page shows comes from the requests it makes.)
+        from krevon import direct_door, public_portal, request_trust
+        # From the internet, by either address: a stranger is refused
+        # whatever the household's switch says.
+        public = (public_portal.is_public(request.headers)
+                  or direct_door.is_direct(request.headers))
+        if (method != "OPTIONS" and not answers_anyone and not sides.is_page(path)
+                and not sides.is_open(path) and not _caller_is_known(request)):
+            try:
+                from krevon.server.api._rate_limit import client_ip
+                who = client_ip(request)
+            except Exception:  # noqa: BLE001
+                who = ""
+            # Switched off by the household: noted, and let through. (A
+            # stranger from the public internet is refused all the same:
+            # nothing of the household's comes in that way unsigned.)
+            refuse = public or not sides.report_only()
+            if not public:
+                # Kept for the Features card. Strangers knocking at the
+                # public address are not: that list is for the
+                # household's own things.
+                sides.report(who, request.headers.get("user-agent", ""), method,
+                             request_trust.redact_path(path), refused=refuse)
+            if refuse:
+                if public:
+                    from krevon import strangers
+                    strangers.turned_away()      # counted for the card
+                from fastapi.responses import JSONResponse
+                return JSONResponse(status_code=401, content=sides.REFUSAL)
+        # A watcher only watches: what a signed-in watcher may change is
+        # a short list (krevon/sides.py). Same report-only switch.
+        if method not in _SAFE_METHODS and not sides.is_open(path):
+            from krevon import auth as kauth
+            person = kauth.current_user_from_request(request)
+            if (person is not None and getattr(person, "role", "") == "watcher"
+                    and not sides.watcher_may_change(path)):
+                from krevon import direct_door, public_portal, request_trust
+                # From the internet, by either address, it is refused
+                # whatever the household's switch says.
+                held = (not sides.report_only() or direct_door.is_direct(request.headers)
+                        or public_portal.is_public(request.headers))
+                sides.report_watcher(getattr(person, "username", ""), method,
+                                     request_trust.redact_path(path), refused=held)
+                if held:
+                    from fastapi.responses import JSONResponse
+                    return JSONResponse(status_code=403, content=sides.WATCHER_REFUSAL)
         return await call_next(request)
 
-    # Always-allow paths (login page, setup wizard, themes, common assets).
-    if any(path == p or path.startswith(p) for p in _AUTH_ALWAYS_ALLOW_PREFIXES):
+    if answers_anyone:
         return await call_next(request)
 
-    # On-TV WKWebView HTML pages — trusted by virtue of being loaded
-    # inside the player's own browser. The portal sidebar never
-    # links to these so an admin browsing the master would be in
-    # the gated path below.
-    if any(path.startswith(p) for p in _AUTH_PLAYER_VIEW_HTML) \
-            or _addon_page_is_on_tv(path):
-        return await call_next(request)
-
-    # Logged-in browser → through.
+    # Not signed in: to the sign-in page, and back here after.
     from krevon import auth as kauth
     user = kauth.current_user_from_request(request)
-    if user is not None:
-        return await call_next(request)
+    if user is None:
+        from fastapi.responses import RedirectResponse
+        from urllib.parse import quote
+        next_url = path
+        if request.url.query:
+            next_url = f"{path}?{request.url.query}"
+        target = "/static/login.html?next=" + quote(next_url, safe="")
+        return RedirectResponse(url=target, status_code=307)
 
-    # Not logged in → bounce to login page with return URL.
-    from fastapi.responses import RedirectResponse
-    from urllib.parse import quote
-    next_url = path
-    if request.url.query:
-        next_url = f"{path}?{request.url.query}"
-    target = "/static/login.html?next=" + quote(next_url, safe="")
-    return RedirectResponse(url=target, status_code=307)
+    # Signed in: the page has to be part of this person's account. The
+    # menu hiding a link was the only thing that said so before
+    # (2026-12-13). A page the table doesn't know is an add-on's (any
+    # signed-in person) or one of Krevon's own that was never listed
+    # (admins, until it is).
+    if rule is None:
+        rule = (sides.WATCH, None) if _addon_page_file(path) is not None else (sides.ADMIN, None)
+    # The public address (Portal from anywhere) is Admin's door only: a
+    # Watch page isn't shown there. Whoever looks after the server goes
+    # to Admin; anyone else is told where watching is.
+    from krevon import public_portal
+    if public_portal.is_public(request.headers) and public_portal.page_not_shown(path, rule[0]):
+        if sides.manages(user):
+            from fastapi.responses import RedirectResponse
+            return RedirectResponse(url="/admin", status_code=307)
+        from fastapi.responses import HTMLResponse
+        return HTMLResponse(content=public_portal.watch_page(), status_code=403)
+    if not sides.may_open(user, rule):
+        logging.getLogger("Krevon.sides").info(
+            "%s opened %s, which their account doesn't include: refused",
+            getattr(user, "username", "someone"), path)
+        from fastapi.responses import HTMLResponse
+        return HTMLResponse(content=sides.refused_page(rule[0]), status_code=403)
+    return await call_next(request)
+
+
+def _caller_is_known(request) -> bool:
+    """A caller the household's server knows: a box holding the media key,
+    a paired TV or phone, a signed-in person, or this box's own screen.
+    Cheapest proof first: this runs on every request that isn't open."""
+    from krevon import auth as kauth
+    try:
+        if kauth._request_has_media_secret(request):
+            return True
+        from krevon import player_pairing
+        if player_pairing.player_from_request(request) is not None:
+            return True
+        if kauth.current_user_from_request(request) is not None:
+            return True
+        from krevon import request_trust
+        return bool(request_trust.is_local_webview(request))
+    except Exception:  # noqa: BLE001
+        return False
 
 
 # Paths that must answer even at an address this install doesn't know
@@ -854,6 +1059,7 @@ _UNTRUSTED_HOST_ALLOW_PREFIXES = _AUTH_ALWAYS_ALLOW_PREFIXES + (
     "/system/health",
     "/system/ping",
     "/system/pairing/",
+    "/system/away/invite/redeem",    # a device let in by an invite: no credential yet either
     "/static/vendor/pure-min.css",   # the sign-in page's own assets
     "/static/fonts/",
 )
@@ -874,6 +1080,52 @@ def _request_proves_itself(request) -> bool:
         return player_pairing.player_from_request(request) is not None
     except Exception:  # noqa: BLE001
         return False
+
+
+@fapi.middleware("http")
+async def public_portal_gate(request, call_next):
+    """Portal from anywhere: a request that came in from the public
+    internet gets the portal and nothing a TV or phone uses
+    (krevon/public_portal.py)."""
+    from krevon import direct_door, public_portal
+    from_internet = (public_portal.is_public(request.headers)
+                     or direct_door.is_direct(request.headers))
+    if from_internet:
+        path = request.url.path
+        # The well-behaved crawlers are asked to stay away.
+        if path == "/robots.txt":
+            from fastapi.responses import PlainTextResponse
+            return PlainTextResponse("User-agent: *\nDisallow: /\n")
+        # The tripwire (krevon/strangers.py): somebody not signed in who
+        # asks for what no Krevon page asks for is answered "nothing
+        # here" for everything, for a day. A person signed in never is.
+        from krevon import strangers
+        from krevon.server.api._rate_limit import client_ip
+        who = client_ip(request)
+        bait = strangers.is_bait(path)
+        if bait or strangers.is_shut(who):
+            from krevon import auth as kauth
+            try:
+                person = kauth.current_user_from_request(request)
+            except Exception:  # noqa: BLE001
+                person = None
+            if person is None:
+                if bait:
+                    strangers.shut(who, path)
+                else:
+                    strangers.turned_away()
+                from fastapi.responses import Response
+                return Response(status_code=404)
+    if public_portal.is_public(request.headers) and public_portal.refused(request.url.path):
+        from fastapi.responses import JSONResponse
+        return JSONResponse(status_code=403, content={"detail": public_portal.WORDS, "public_portal": True})
+    # The Direct address: for a person watching in a browser. What a TV or
+    # a phone uses is refused there (krevon/direct_door.py); what is a
+    # manager's is refused by who the person is there, a watcher.
+    if direct_door.is_direct(request.headers) and direct_door.refused(request.url.path):
+        from fastapi.responses import JSONResponse
+        return JSONResponse(status_code=403, content={"detail": direct_door.WORDS, "direct_address": True})
+    return await call_next(request)
 
 
 @fapi.middleware("http")
@@ -957,13 +1209,14 @@ async def log_exception_with_url(request, call_next):
     try:
         return await call_next(request)
     except Exception as exc:
+        from krevon import request_trust
         # exc_info=True records the full traceback. The URL+method
         # are added as a prefix so a grep for the URL turns up both
         # this line AND the traceback that follows in journalctl.
         logging.getLogger("Krevon.unhandled").error(
             "Unhandled exception in %s %s -> %s: %s",
             request.method,
-            request.url.path,
+            request_trust.redact_path(request.url.path),
             type(exc).__name__,
             exc,
             exc_info=True,
@@ -1005,11 +1258,18 @@ _STATIC_MIME_OVERRIDES = {
 }
 
 
+# The pages with an address of their own, outside /static/. They were
+# left out of the rule below, so a browser kept its copy for a while by
+# its own guess: after an update, /livetv could still be yesterday's page
+# (2026-12-16: a fixed Live TV page kept showing the old one).
+_NAMED_PAGES = ("/", "/admin", "/remote", "/livetv")
+
+
 @fapi.middleware("http")
 async def no_cache_for_static(request, call_next):
     response = await call_next(request)
     path = request.url.path
-    if path.startswith("/static/") or path == "/favicon.ico":
+    if path.startswith("/static/") or path == "/favicon.ico" or path in _NAMED_PAGES:
         # Pull the extension once so the MIME override + cache-control
         # branches share the same lookup.
         dot = path.rfind(".")
@@ -1030,6 +1290,10 @@ async def no_cache_for_static(request, call_next):
                 del response.headers["Pragma"]
             if "Expires" in response.headers:
                 del response.headers["Expires"]
+        elif getattr(request.state, "static_asked_again", False):
+            # A script, a style or a picture, to a browser: kept, and
+            # asked about every time it is used (_static_file).
+            response.headers["Cache-Control"] = "no-cache"
         else:
             # `no-store` forbids caching ENTIRELY (vs `no-cache` which
             # caches but always revalidates). WKWebView in KrevonPlayer
@@ -1097,6 +1361,13 @@ async def _serve_html_or_proxy(local_filename: str, master_path: str, request: R
 async def root(request: Request):
     return await _serve_html_or_proxy("index.html", "/", request)
 
+@fapi.get("/admin")
+async def admin_home(request: Request):
+    """Admin's home: the overview of the server (krevon/sides.py). The
+    same page as Home; it shows the managing sections there."""
+    return await _serve_html_or_proxy("index.html", "/admin", request)
+
+
 @fapi.get("/remote")
 async def remote(request: Request):
     return await _serve_html_or_proxy("remote.html", "/remote", request)
@@ -1152,6 +1423,71 @@ def _get_static_proxy_session():
 # instead of inside every static_proxy call.
 import requests as _StaticProxyRequests
 _StaticProxyRequestException = _StaticProxyRequests.RequestException
+
+
+# ---------------------------------------------------------------------
+# The portal's own files, sent smaller and not sent twice (2026-12-17).
+# Every script, stylesheet and picture under /static/ was sent whole and
+# uncompressed on every page, because nothing may be kept ("no-store",
+# for the TVs' page views: see no_cache_for_static). A browser now gets
+# the text files compressed, and for what is not a page (scripts, styles,
+# pictures) a tag to ask with next time: "not changed" is answered in a
+# few bytes, and a changed file is sent again at once, so an update still
+# shows on the next page. Pages themselves and the TVs' page views are
+# as they were: nothing kept.
+# ---------------------------------------------------------------------
+_STATIC_TEXT_EXTS = (".js", ".css", ".html", ".svg", ".json", ".txt", ".map")
+_STATIC_ASKED_AGAIN_EXTS = (".js", ".css", ".svg", ".json", ".png", ".jpg", ".jpeg", ".webp", ".gif", ".ico")
+_STATIC_GZ_MIN = 1024
+_static_gz = {}          # path -> (mtime_ns, size, the file gzipped)
+_static_gz_lock = None   # made on first use (threading)
+
+
+def _static_gzipped(local: str, st) -> bytes:
+    """The file gzipped, made once for each version of it."""
+    global _static_gz_lock
+    if _static_gz_lock is None:
+        import threading
+        _static_gz_lock = threading.Lock()
+    have = _static_gz.get(local)
+    if have and have[0] == st.st_mtime_ns and have[1] == st.st_size:
+        return have[2]
+    import gzip
+    with open(local, "rb") as f:
+        packed = gzip.compress(f.read(), compresslevel=6, mtime=0)
+    with _static_gz_lock:
+        _static_gz[local] = (st.st_mtime_ns, st.st_size, packed)
+    return packed
+
+
+def _static_file(local: str, request: Request):
+    """One of the portal's files from disk (see the note above)."""
+    import mimetypes
+    st = os.stat(local)
+    dot = local.rfind(".")
+    ext = local[dot:].lower() if dot != -1 else ""
+    tag = f'"{st.st_mtime_ns:x}-{st.st_size:x}"'
+    try:
+        agent = request.headers.get("user-agent", "") or ""
+    except Exception:  # noqa: BLE001
+        agent = ""
+    # The TVs' page views kept an old page once when told to ask again
+    # (2026-04-25): for them nothing is kept, as before.
+    asked_again = ext in _STATIC_ASKED_AGAIN_EXTS and not agent.startswith("Krevon-WebRender")
+    headers = {"ETag": tag}
+    if asked_again:
+        request.state.static_asked_again = True
+        have = request.headers.get("if-none-match", "") or ""
+        seen = [t.strip().removeprefix("W/") for t in have.split(",")]
+        if tag in seen or "*" in seen:
+            return Response(status_code=304, headers=headers)
+    kind = _STATIC_MIME_OVERRIDES.get(ext) or mimetypes.guess_type(local)[0] or "application/octet-stream"
+    if (ext in _STATIC_TEXT_EXTS and st.st_size >= _STATIC_GZ_MIN
+            and "gzip" in (request.headers.get("accept-encoding", "") or "").lower()):
+        headers["Content-Encoding"] = "gzip"
+        headers["Vary"] = "Accept-Encoding"
+        return Response(content=_static_gzipped(local, st), media_type=kind, headers=headers)
+    return FileResponse(local, media_type=kind, headers=headers)
 
 
 @fapi.get("/static/{path:path}", include_in_schema=False)
@@ -1226,7 +1562,7 @@ async def static_proxy(path: str, request: Request):
         if addon_file:
             return FileResponse(addon_file)
         raise HTTPException(status_code=404, detail=f"/static/{path} not found")
-    return FileResponse(local)
+    return _static_file(local, request)
 
 @fapi.get("/livetv")
 async def livetv(request: Request):
@@ -1268,6 +1604,14 @@ async def music_art(filename: str, request: Request):
         raise HTTPException(status_code=400, detail="Bad filename")
     local = os.path.join("runtime", "music_art", filename)
     if os.path.isfile(local):
+        # ?size=N: a copy no larger than N px, for a car's list or a lock
+        # screen (krevon/music_art_sizes.py); the original otherwise.
+        size = request.query_params.get("size")
+        if size and size.isdigit():
+            from krevon import music_art_sizes
+            sized = await asyncio.to_thread(music_art_sizes.sized_path, local, int(size))
+            if sized:
+                return _runtime_image_response(sized, os.path.basename(sized))
         return _runtime_image_response(local, filename)
     # Fall through to master if this is a player box.
     from krevon.server.api._master_proxy import proxy_get_to_master_if_player
@@ -1492,11 +1836,20 @@ for _api_area in routers:
     fapi.include_router(_api_area)
 
 
+
+
 class _HideStatusPolls(logging.Filter):
     """Players and portal pages ask /player/status every second or two;
-    a line per ask in the access log would drown everything else."""
+    a line per ask in the access log would drown everything else. And the
+    tuner's key (it is in every Plex/Jellyfin request's path) is left out
+    of the log (review 2026-12-09)."""
 
     def filter(self, record):
+        args = record.args
+        if isinstance(args, tuple) and len(args) >= 3 and isinstance(args[2], str) \
+                and "/tuner/" in args[2]:
+            from krevon import request_trust
+            record.args = args[:2] + (request_trust.redact_path(args[2]),) + args[3:]
         return "/player/status" not in record.getMessage()
 
 
@@ -1676,27 +2029,26 @@ def run_with_shutdown_queue(shutdown_queue, command_queue,
             "built-in channel logos skipped: %s", e,
         )
 
-    # Settings Krevon no longer has (aspect, panscan, scrambling) out of
-    # the station files, once.
+    # The YouTube import became a Features switch, off by default
+    # (2026-12-09): a server that had used it keeps it, once.
     try:
         if conf.get("role") in ("master", "standalone"):
-            from krevon import retired_settings
-            retired_settings.strip()
+            from krevon import youtube_tools
+            if youtube_tools.switch_on_if_used():
+                StationManager().load_main_config()
     except Exception as e:
         logging.getLogger("Krevon.api_boot").info(
-            "retired settings tidy skipped: %s", e,
+            "YouTube import switch skipped: %s", e,
         )
 
-    # Coming Up cards are silent now: the ones rendered with music go,
-    # once, and come back silent.
+    # The one-time steps both ways of starting a server share
+    # (krevon/start_steps.py): retired settings, the Coming Up cards,
+    # the account tiers.
     try:
-        if conf.get("role") in ("master", "standalone"):
-            from krevon import coming_up_bumper
-            coming_up_bumper.purge_cards_with_music_once()
-    except Exception as e:
-        logging.getLogger("Krevon.api_boot").info(
-            "Coming Up cards tidy skipped: %s", e,
-        )
+        from krevon import start_steps
+        start_steps.once(conf)
+    except Exception as e:  # noqa: BLE001
+        logging.getLogger("Krevon.api_boot").info("one-time start steps skipped: %s", e)
 
     # Installed add-ons: make sure their stations exist.
     _run_addon_start_steps(conf)
@@ -1733,6 +2085,20 @@ def run_with_shutdown_queue(shutdown_queue, command_queue,
         except Exception as e:  # noqa: BLE001
             logging.getLogger("Krevon.api_boot").info(
                 "sync after pairing did not run: %s", e)
+
+    # A TV's library key, into this process's settings from the file the
+    # player wrote before starting it. On Linux this process began as a
+    # copy of the player and has the key already; on Windows and macOS it
+    # began fresh, from the settings file, which never holds the key.
+    if conf.get("role") == "player" and conf.get("master_url"):
+        try:
+            from krevon import media_secret_refresh
+            key = media_secret_refresh.in_hand(StationManager().server_conf)
+            if key:
+                conf["cached_media_secret"] = key
+        except Exception as e:  # noqa: BLE001
+            logging.getLogger("Krevon.api_boot").info(
+                "library key not read at start: %s", e)
 
     try:
         from krevon import master_pairing
@@ -1805,6 +2171,18 @@ def run_with_shutdown_queue(shutdown_queue, command_queue,
             "MasterCommandPoller startup failed (continuing without "
             "remote-command support): %s", e,
         )
+
+    # The server moved (a new home address): find it at another of its
+    # addresses and start again there (krevon/server_addresses.py).
+    try:
+        if conf.get("role") == "player" and conf.get("master_url"):
+            from krevon.server_addresses import Agent as _AddrAgent
+            _krevon_addr_agent = _AddrAgent(conf["master_url"])
+            _krevon_addr_agent.start()
+            fapi.state.server_addresses = _krevon_addr_agent
+    except Exception as e:  # noqa: BLE001
+        logging.getLogger("Krevon.api_boot").warning(
+            "server address agent didn't start: %s", e)
 
     # Serve until the process ends: the player's "shutdown" message, or
     # the player's own exit taking this child process with it.

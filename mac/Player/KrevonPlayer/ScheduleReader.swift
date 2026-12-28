@@ -87,6 +87,9 @@ struct PlanItem: Codable, Sendable, Equatable {
     /// its last spoken line) — squeezed-credits stations shrink the
     /// picture there (2026-10-06). Absent on older plans.
     let credits_at: Double?
+    /// A song's level (the server's music_loudness): play it this many dB
+    /// louder or quieter. Absent when not measured (2026-12-10).
+    let gain_db: Double?
 }
 
 /// What should be on screen right now: which block we're in, which

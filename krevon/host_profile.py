@@ -10,7 +10,10 @@ set up, a few of those jobs start limited:
 
     Live TV in a browser      1 channel at a time, 960x540 (this also
                               limits browser playback of shows and
-                              movies to one at a time: they share the cap)
+                              movies to one at a time: they share the cap).
+                              On a Raspberry Pi 5: 1 channel at a time,
+                              1280x720 at 25 frames a second, x264's
+                              "veryfast" preset (PI5_LIVETV below)
     subtitle text from        off
       pictures (OCR)
     intro and credits         overnight only
@@ -61,6 +64,22 @@ LIGHT_LIVETV = {"livetv_max_concurrent_channels": 1,
                 "livetv_video_width": 960, "livetv_video_height": 540}
 STANDARD_LIVETV = {"livetv_max_concurrent_channels": 2,
                    "livetv_video_width": 1280, "livetv_video_height": 720}
+
+# A Raspberry Pi 5 has more to give than the light size (2026-12-11, the
+# first real one a server ran on, 8 GB, in Docker): one 1280x720 stream
+# at 25 frames a second on x264's "veryfast" preset, from a 1080p H.265
+# 10-bit film decoded in software, held real time at about 2.5 of its 4
+# cores and 70 °C. At 30 frames a second the same took 2.7 to 2.9 cores;
+# "superfast" was lighter and looked worse; 1920x1080 on "ultrafast" held
+# real time too and looked much worse than this. One stream at a time: a
+# second one of this kind does not fit.
+PI5_LIVETV = {"livetv_max_concurrent_channels": 1,
+              "livetv_video_width": 1280, "livetv_video_height": 720,
+              "livetv_video_fps": 25, "livetv_x264_preset": "veryfast"}
+# What switching the card back on restores for the two extra settings:
+# the schema's defaults.
+_PI5_STANDARD_EXTRA = {"livetv_video_fps": 24,
+                       "livetv_x264_preset": "ultrafast"}
 
 # Settings that only make sense together: if the config has either,
 # the profile writes neither (a width of the owner's with a height of
@@ -184,17 +203,59 @@ def hardware_encoder() -> Optional[str]:
 # The profile
 # ----------------------------------------------------------------------
 
+def board_model() -> Optional[str]:
+    """What the board says it is, on the kernels that say so: a Raspberry
+    Pi's /proc/cpuinfo has "Model : Raspberry Pi 5 Model B Rev 1.1", and
+    a container sees the same file. None on other machines."""
+    text = _read("/proc/cpuinfo") or ""
+    for line in text.splitlines():
+        name, _, value = line.partition(":")
+        if name.strip() == "Model" and value.strip():
+            return value.strip()
+    return None
+
+
+def is_pi5(profile: Optional[Dict[str, Any]]) -> bool:
+    board = (profile or {}).get("board")
+    return isinstance(board, str) and board.startswith("Raspberry Pi 5")
+
+
+def light_livetv(profile: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    """The limited Live TV values for a host: this one when none is given."""
+    profile = current() if profile is None else profile
+    return dict(PI5_LIVETV if is_pi5(profile) else LIGHT_LIVETV)
+
+
+def standard_livetv(profile: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    """What switching the Live TV card back on restores on a host."""
+    profile = current() if profile is None else profile
+    out = dict(STANDARD_LIVETV)
+    if is_pi5(profile):
+        out.update(_PI5_STANDARD_EXTRA)
+    return out
+
+
+def light_settings(profile: Optional[Dict[str, Any]]):
+    """Every setting the light profile writes on a host: LIGHT_SETTINGS,
+    with the host's own Live TV values."""
+    livetv = light_livetv(profile or {})
+    rest = tuple(e for e in LIGHT_SETTINGS
+                 if not (e[0] is None and e[1].startswith("livetv_")))
+    return tuple((None, k, v) for k, v in livetv.items()) + rest
+
+
 def _ram_text(gb: float) -> str:
     return f"{gb:.0f} GB" if abs(gb - round(gb)) < 0.05 else f"{gb:.1f} GB"
 
 
 def detect(*, cores: Optional[int] = None, ram: Optional[int] = None,
-           encoder: Any = ..., env: Optional[Dict[str, str]] = None
-           ) -> Dict[str, Any]:
+           encoder: Any = ..., env: Optional[Dict[str, str]] = None,
+           board: Any = ...) -> Dict[str, Any]:
     """The host profile. Each input can be given (tests); otherwise it
     is read from this machine. ``encoder`` None means "no hardware
-    encoder"."""
+    encoder"; ``board`` None means "the machine does not say"."""
     env = os.environ if env is None else env
+    board = board_model() if board is ... else board
     cores = cpu_cores() if cores is None else int(cores)
     ram = ram_bytes() if ram is None else int(ram)
     enc = hardware_encoder() if encoder is ... else encoder
@@ -219,6 +280,7 @@ def detect(*, cores: Optional[int] = None, ram: Optional[int] = None,
         "host": host or None,
         "nas": host in NAS_HOSTS,
         "network": network,
+        "board": board,
         "light": light,
         "reasons": reasons,
     }
@@ -229,8 +291,10 @@ def current() -> Dict[str, Any]:
     """This server's profile, read once per process (the machine does
     not change while the server runs)."""
     p = detect()
-    _log.info("host: %s cores, %s GB memory, hardware encoder %s, "
-              "host %s, network %s%s", p["cores"], p["ram_gb"],
+    _log.info("host: %s%s cores, %s GB memory, hardware encoder %s, "
+              "host %s, network %s%s",
+              (p["board"] + ", ") if p["board"] else "",
+              p["cores"], p["ram_gb"],
               p["hardware_encoder"] or "none", p["host"] or "-",
               p["network"],
               (" — light profile: " + ", ".join(p["reasons"]))
@@ -267,7 +331,7 @@ def light_setup_keys(existing: Dict[str, Any],
         return {}
     out: Dict[str, Any] = {}
     written: List[str] = []
-    for block, key, value in LIGHT_SETTINGS:
+    for block, key, value in light_settings(profile):
         if block is None:
             if key in existing:
                 continue
@@ -295,6 +359,9 @@ def light_setup_keys(existing: Dict[str, Any],
         "settings": written,
         "applied": (today or datetime.date.today()).isoformat(),
     }
+    if is_pi5(profile):
+        # Which Live TV values were the profile's (still_limited).
+        out["profile"]["board"] = profile["board"]
     return out
 
 
@@ -314,8 +381,10 @@ def _value(cfg: Dict[str, Any], path: str) -> Any:
     return cfg.get(path, ...)
 
 
-def _light_value(path: str) -> Any:
-    for block, key, value in LIGHT_SETTINGS:
+def _light_value(path: str, profile: Optional[Dict[str, Any]] = None) -> Any:
+    """The value the profile gave a setting; ``profile`` is the block the
+    config records (it names the board when that changed the values)."""
+    for block, key, value in light_settings(profile):
         if setting_path(block, key) == path:
             return value
     return ...
@@ -332,7 +401,7 @@ def still_limited(cfg: Dict[str, Any], paths) -> bool:
     ours = [path for path in paths if path in settings]
     if not ours:
         return False
-    return all(_value(cfg, path) == _light_value(path) for path in ours)
+    return all(_value(cfg, path) == _light_value(path, p) for path in ours)
 
 
 # What the Features page says, per kind of limit. One short line, the

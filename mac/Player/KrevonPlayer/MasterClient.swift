@@ -105,14 +105,7 @@ actor MasterClient {
         let bundleVer = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "?"
         // The platform the server's Clients page labels the box with
         // (the Apple TV said macOS until 2026-12-06).
-        #if os(tvOS)
-        let os = "tvOS"
-        #elseif os(iOS)
-        let os = "iOS"
-        #else
-        let os = "macOS"
-        #endif
-        extraHeaders["User-Agent"] = "KrevonPlayer/\(bundleVer) (\(os); \(host))"
+        extraHeaders["User-Agent"] = "KrevonPlayer/\(bundleVer) (\(MasterClient.osName); \(host))"
         // Cloudflare Access (Option A): when this Mac reaches the master over
         // the public tunnel, the master's sync endpoints (db/dump, credentials,
         // confs) sit behind a CF Access service-token policy. Attach the token
@@ -220,7 +213,9 @@ actor MasterClient {
     /// only changes if an admin runs /system/credentials/media/rotate.
     /// Krevon Master-Direct Streaming, Phase 2 (2026-04-26).
     func fetchMediaCredentials() async throws -> String {
-        let data = try await get("/system/credentials/media")
+        // 8 s, not the session's 30: three tries at a server that isn't
+        // there held a Mac's start for 91 s (2026-12-10).
+        let data = try await get("/system/credentials/media", timeout: 8)
         struct Resp: Decodable { let secret: String }
         let r = try JSONDecoder().decode(Resp.self, from: data)
         return r.secret
@@ -307,5 +302,24 @@ extension SyncCategory {
             hasher.update(data: chunk)
         }
         return hasher.finalize().map { String(format: "%02x", $0) }.joined()
+    }
+}
+
+
+extension MasterClient {
+    /// The platform in the User-Agent the server's TVs page labels the box
+    /// with. Every request to the server says the same (2026-12-09: the
+    /// strap and weather polls said macOS on an Apple TV, and the page
+    /// showed whichever came last).
+    static var osName: String {
+        #if os(tvOS)
+        return "tvOS"
+        #elseif os(visionOS)
+        return "visionOS"
+        #elseif os(iOS)
+        return "iOS"
+        #else
+        return "macOS"
+        #endif
     }
 }

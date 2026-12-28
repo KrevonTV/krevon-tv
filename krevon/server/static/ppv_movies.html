@@ -644,7 +644,7 @@
 </head>
 
 <body>
-    <script src="/static/common.js?v=portal81"></script>
+    <script src="/static/common.js?v=portal102"></script>
     <script src="/static/krevon_client.js"></script>
     <script src="/static/krevon-web-player.js?v=portal77"></script>
 
@@ -670,7 +670,7 @@
             window.krevonCommon.initTheme();
 
             const content = `
-                <nav class="p-subnav" aria-label="Movies sections">
+                <nav class="p-subnav krevon-not-for-watchers" aria-label="Movies sections">
                     <a href="/static/ppv_movies.html" data-feature="ppv" class="p-subnav-link active">PPV</a>
                     <a href="/static/movies.html" class="p-subnav-link">Movies</a>
                 </nav>
@@ -699,7 +699,8 @@
                     <div class="credits-actions">
                         <button type="button" class="p-btn p-btn-outline" onclick="toggleHistoryDrawer()">View History</button>
                         <button type="button" class="p-btn p-btn-default krevon-master-only" onclick="openBonusOrSetup()">Grant Bonus Credits</button>
-                        <label class="krevon-master-only credits-enable-toggle" title="Off = movies play free, no credits charged. Watch history is kept either way.">
+                        <a class="krevon-master-only" href="/static/features.html#channels" title="PPV credits are switched on and off under Features">Credits on/off &rarr;</a>
+                        <label class="credits-enable-toggle" style="display:none">
                             <input type="checkbox" id="credits-enable-checkbox" onchange="toggleCreditsEnabled(this.checked)">
                             <span class="switch" aria-hidden="true"></span>
                             <span class="label-text">Credits</span>
@@ -812,14 +813,18 @@
                                  endpoints (/ppv/credits/try-purchase, /credits/refund)
                                  don't gate on role — the ledger lives on master and
                                  is the single source of truth either way. -->
-                            <button type="button" class="view-rent-btn" id="view-rent-btn" onclick="rentCurrentMovie()">Rent with 1 credit</button>
-                            <button type="button" class="view-refund-btn" id="view-refund-btn" onclick="refundCurrentMovie()" style="display:none;">Refund</button>
+                            <!-- Renting, taking a rental back and watching it are
+                                 Watch's (krevon-watch-only): on Admin this popup is
+                                 for looking after the movie (its price, its rental,
+                                 refunding one), not for renting it (2026-12-13). -->
+                            <button type="button" class="view-rent-btn krevon-watch-only" id="view-rent-btn" onclick="rentCurrentMovie()">Rent with 1 credit</button>
+                            <button type="button" class="view-refund-btn krevon-watch-only" id="view-refund-btn" onclick="refundCurrentMovie()" style="display:none;">Refund</button>
                             <!-- Browser-stream button: visible whenever the user has an
                                  active rental for this movie this week, regardless of
                                  player vs master role (anyone with a rented credit can
                                  watch in their browser). Shown by enterRefundMode and
                                  the post-load rented-state refresh. -->
-                            <button type="button" class="view-stream-btn" id="view-stream-btn" onclick="streamCurrentMovieInBrowser()" style="display:none; background:var(--p-accent); color:#fff; border:0; padding:0.55em 1em; border-radius:6px; font-weight:600; cursor:pointer;">▶ Stream in browser</button>
+                            <button type="button" class="view-stream-btn krevon-watch-only" id="view-stream-btn" onclick="streamCurrentMovieInBrowser()" style="display:none; background:var(--p-accent); color:#fff; border:0; padding:0.55em 1em; border-radius:6px; font-weight:600; cursor:pointer;">▶ Stream in browser</button>
                             <button type="button" class="view-close-btn" onclick="closeViewModal()">Close</button>
                         </div>
                     </div>

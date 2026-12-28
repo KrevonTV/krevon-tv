@@ -302,3 +302,81 @@ def clear_jobs(
     deleted = TranscodeIO().clear_jobs(wanted)
     return {"ok": True, "deleted": deleted,
             "summary": TranscodeIO().state_summary()}
+
+
+# -------- subtitle clean-up (krevon/subtitle_cleanup.py) --------
+# Subtitle text kept as web code ("&gt;&gt;") in the library's files: a
+# check that changes nothing and lists what it finds, then the clean-up
+# of the files picked (a conversion job for a file's own tracks, at once
+# for a .srt beside it; originals to media/.Trash).
+
+
+class SubtitleClean(BaseModel):
+    paths: List[str] = Field(..., description="Files from the check's list to clean")
+
+
+@router.get(
+    "/admin/subtitles/check",
+    dependencies=[Depends(require_capability("system.features"))],
+)
+def subtitle_check_report() -> Dict[str, Any]:
+    from krevon import subtitle_cleanup
+    return subtitle_cleanup.get_check().report()
+
+
+@router.post(
+    "/admin/subtitles/check",
+    dependencies=[Depends(require_capability("system.features"))],
+)
+def subtitle_check_start() -> Dict[str, Any]:
+    from krevon import subtitle_cleanup
+    from krevon.station_manager import StationManager
+    paths = subtitle_cleanup.library_videos(StationManager().server_conf["db_path"])
+    started = subtitle_cleanup.get_check().start(paths)
+    return {"ok": True, "started": started, **subtitle_cleanup.get_check().report()}
+
+
+@router.post(
+    "/admin/subtitles/check/stop",
+    dependencies=[Depends(require_capability("system.features"))],
+)
+def subtitle_check_stop() -> Dict[str, Any]:
+    from krevon import subtitle_cleanup
+    subtitle_cleanup.get_check().stop()
+    return {"ok": True}
+
+
+@router.post(
+    "/admin/subtitles/clean",
+    dependencies=[Depends(require_capability("system.features"))],
+)
+def subtitle_clean(body: SubtitleClean) -> Dict[str, Any]:
+    from krevon import subtitle_cleanup
+    check = subtitle_cleanup.get_check()
+    found = {f["path"]: f for f in check.report()["files"]}
+    io = TranscodeIO()
+    queued, sidecars, skipped = [], 0, []
+    for path in body.paths:
+        finding = found.get(path)
+        if not finding:
+            skipped.append({"path": path, "why": "not in the check's list"})
+            continue
+        for side in finding.get("sidecars", []):
+            try:
+                if subtitle_cleanup.clean_sidecar(side["path"]):
+                    sidecars += 1
+            except OSError as e:
+                skipped.append({"path": side["path"], "why": str(e)})
+        if finding.get("tracks"):
+            if io.active_for_src(path):
+                skipped.append({"path": path, "why": "already queued"})
+                continue
+            job = io.enqueue(path, "mkv", video_codec=subtitle_cleanup.SUBTITLES,
+                             audio_codec="copy", swap_after_done=True,
+                             requested_by="subtitle clean-up")
+            queued.append(job["id"])
+        else:
+            check.forget(path)
+    _log.info("subtitle clean-up: %d jobs queued, %d .srt files cleaned, %d skipped",
+              len(queued), sidecars, len(skipped))
+    return {"ok": True, "queued": queued, "sidecars_cleaned": sidecars, "skipped": skipped}

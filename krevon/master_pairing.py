@@ -150,6 +150,45 @@ def _display_name(conf: Dict[str, Any]) -> str:
     return name or "Krevon TV"
 
 
+def _machine_id() -> str:
+    """The machine's own ID: /etc/machine-id on Linux, MachineGuid on
+    Windows. Same across reinstalls of the player; "" when unreadable."""
+    if sys.platform == "win32":
+        try:
+            import winreg
+            with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE,
+                                r"SOFTWARE\Microsoft\Cryptography",
+                                0, winreg.KEY_READ | winreg.KEY_WOW64_64KEY) as k:
+                return str(winreg.QueryValueEx(k, "MachineGuid")[0]).strip()
+        except Exception:  # noqa: BLE001
+            return ""
+    for path in ("/etc/machine-id", "/var/lib/dbus/machine-id"):
+        try:
+            with open(path, encoding="ascii") as f:
+                v = f.read().strip()
+            if v:
+                return v
+        except OSError:
+            continue
+    return ""
+
+
+def device_id() -> str:
+    """This device's fixed ID for pairing (one device, one entry on the
+    master). The machine ID is scrambled, never sent as it is."""
+    mid = _machine_id()
+    if not mid:
+        return ""
+    # With the network card's address: a cloned SD card or disk image
+    # keeps the machine ID, not the hardware (left out when Python had to
+    # make one up: the multicast bit is set then).
+    import hashlib
+    import uuid
+    node = uuid.getnode()
+    hw = "" if (node >> 40) & 1 else f"{node:012x}"
+    return hashlib.sha256(f"krevon-device\n{mid}\n{hw}".encode()).hexdigest()
+
+
 class PairingAgent:
     """Keeps this player paired. One per API server process."""
 
@@ -207,6 +246,13 @@ class PairingAgent:
             _log.info("this TV now points at a different master — pairing again")
             clear_token()
             stored = None
+            # The old server's addresses go with its pairing (the TV
+            # followed them back to it, 2026-12-11).
+            try:
+                from krevon import server_addresses
+                server_addresses.forget()
+            except Exception as e:  # noqa: BLE001
+                _log.info("old server addresses not dropped: %s", e)
         if stored:
             return self._check_token()
         return self._pair()
@@ -244,7 +290,8 @@ class PairingAgent:
         required = bool((r.json() or {}).get("required", True))
 
         r = self._post("/system/pairing/request",
-                       {"name": self.name, "platform": self.platform})
+                       {"name": self.name, "platform": self.platform,
+                        "device": device_id()})
         if r.status_code != 200:
             _publish("unreachable", master_url=self.master_url, required=required)
             return _RETRY_SECONDS

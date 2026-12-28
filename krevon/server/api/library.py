@@ -440,6 +440,29 @@ def search_entries(request: Request,
     return {"query": query, "count": len(rows), "entries": rows}
 
 
+@router.get("/bump-source")
+def bump_source_for_station(network_name: str = "", bump_dir: str = ""):
+    """What a station's breaks open and close with (the station form shows
+    it under Bump folder): its own folder's bumps, the shared loose ones,
+    or its Station ID when there are none. See catalog.bump_source."""
+    from krevon.catalog import bump_source
+    from krevon.db_util import connect_db
+    from krevon.station_manager import StationManager
+    io = LibraryIO()
+    with connect_db(io.db_path) as conn:
+        conn.row_factory = None
+        rows = [{"content_type": "bump", "derived_tag": t, "bump_theme": th}
+                for t, th in conn.execute(
+                    "SELECT derived_tag, bump_theme FROM library_entries "
+                    "WHERE content_type = 'bump'")]
+    try:
+        bumps_root = ((StationManager().server_conf or {})
+                      .get("library_roots") or {}).get("bumps")
+    except Exception:  # noqa: BLE001
+        bumps_root = None
+    return bump_source(rows, network_name.strip(), bump_dir.strip() or None, bumps_root)
+
+
 @router.get("/commercial-pools")
 def list_commercial_pools():
     """List the available commercial pools, derived from library_entries.
@@ -595,7 +618,7 @@ def list_tv_shows(offset: int = 0, limit: int = 25,
 
     Query params:
       - offset: 0-based row offset (default 0)
-      - limit: page size 1..200 (default 25)
+      - limit: page size 1..2000 (default 25)
       - search: optional case-insensitive substring of show_title or
                 derived_tag
       - health: when true, also return per-show missing-data tallies
@@ -607,6 +630,72 @@ def list_tv_shows(offset: int = 0, limit: int = 25,
     return LibraryIO().list_shows(offset=offset, limit=limit,
                                   search=search, health=health,
                                   sort=sort)
+
+
+def _tv_master(method: str, subpath: str, request: Request):
+    """A TV's My List is the server's (per person): forwarded there."""
+    from krevon.station_manager import StationManager
+    import requests as _rq
+    base = (StationManager().server_conf.get("master_url") or "").rstrip("/")
+    if not base:
+        raise HTTPException(status_code=503, detail="master_url not configured on this player")
+    try:
+        r = _rq.request(method, f"{base}/library/tv-shows{subpath}", timeout=10,
+                        headers=_person_headers(request))
+    except Exception as e:  # noqa: BLE001
+        raise HTTPException(status_code=502, detail=f"master unreachable: {e}")
+    if r.status_code >= 400:
+        raise HTTPException(status_code=r.status_code, detail=r.text)
+    return r.json() if r.content else {"ok": True}
+
+
+@router.get("/tv-shows/my-list")
+def get_my_list(request: Request):
+    """The shows on this person's My List (derived tags), newest first
+    (TV Shows, 2026-12-10). Registered before /tv-shows/{derived_tag}."""
+    if is_player():
+        return _tv_master("GET", "/my-list", request)
+    uid, _ = _person(request)
+    return {"shows": LibraryIO().my_list(uid)}
+
+
+@router.get("/tv-shows/for-you")
+def get_for_you(request: Request):
+    """Today's TV Shows hero and "Because you watched" rows for this person
+    (krevon/tv_for_you.py). Registered before /tv-shows/{derived_tag}."""
+    if is_player():
+        return _tv_master("GET", "/for-you", request)
+    from krevon.server.api.watch_progress import _require_user
+    from krevon import tv_for_you
+    return tv_for_you.for_you(_require_user(request))
+
+
+@router.get("/tv-shows/{derived_tag}/airings")
+def get_show_airings(derived_tag: str, request: Request, limit: int = 5):
+    """When a show next airs on Krevon's channels (the Guide's channels;
+    krevon/tv_for_you.py)."""
+    if is_player():
+        return _tv_master("GET", f"/{_url_quote(derived_tag, safe='')}/airings?limit={int(limit)}", request)
+    from krevon import tv_for_you
+    return {"airings": tv_for_you.airings(derived_tag, limit)}
+
+
+@router.put("/tv-shows/{derived_tag}/my-list")
+def add_to_my_list(derived_tag: str, request: Request):
+    if is_player():
+        return _tv_master("PUT", f"/{_url_quote(derived_tag, safe='')}/my-list", request)
+    uid, _ = _person(request)
+    LibraryIO().set_my_list(uid, derived_tag, True)
+    return {"ok": True, "shows": LibraryIO().my_list(uid)}
+
+
+@router.delete("/tv-shows/{derived_tag}/my-list")
+def remove_from_my_list(derived_tag: str, request: Request):
+    if is_player():
+        return _tv_master("DELETE", f"/{_url_quote(derived_tag, safe='')}/my-list", request)
+    uid, _ = _person(request)
+    LibraryIO().set_my_list(uid, derived_tag, False)
+    return {"ok": True, "shows": LibraryIO().my_list(uid)}
 
 
 @router.post("/tv-shows/{derived_tag}/health-ack",
@@ -780,7 +869,7 @@ def remove_show_preview(derived_tag: str):
              dependencies=[Depends(require_admin)])
 def remove_show(derived_tag: str, request: Request):
     """Every episode of the show to .Trash (each restorable from Library
-    Admin until .Trash is emptied), out of sequences, schedules repaired,
+    Admin for 30 days, until trash_sweep empties it), out of sequences, schedules repaired,
     empty folders removed. A file on the air right now is skipped."""
     require_master()
     from krevon import library_retire as lr
@@ -859,6 +948,90 @@ async def rename_apply(derived_tag: str, request: Request):
         raise HTTPException(status_code=400, detail="paths is required")
     from krevon.episode_rename import apply
     return {"ok": True, **apply(derived_tag, paths)}
+
+
+@router.get("/tv-shows/{derived_tag}/theme")
+async def tv_show_theme(derived_tag: str, request: Request):
+    """A show's theme music (krevon/show_themes.py): the theme.mp3 at the
+    top of its folder, for a TV's show page. 404 when the show has none,
+    or the server's switch is off. A TV box asks its server. Not given
+    out at the addresses the internet reaches: it is for the TVs."""
+    from krevon import direct_door, public_portal, show_themes
+    if public_portal.is_public(request.headers) or direct_door.is_direct(request.headers):
+        raise HTTPException(status_code=404, detail="No theme here.")
+    from krevon.server.api._master_proxy import proxy_get_to_master_if_player
+    proxied = await proxy_get_to_master_if_player(request)
+    if proxied is not None:
+        return proxied
+    if not show_themes.on():
+        raise HTTPException(status_code=404, detail="Theme music is switched off.")
+    found = show_themes.path(derived_tag)
+    if not found:
+        raise HTTPException(status_code=404, detail="This show has no theme.")
+    from fastapi.responses import FileResponse
+    return FileResponse(found, media_type="audio/mpeg",
+                        headers={"Cache-Control": "private, max-age=3600"})
+
+
+@router.get("/tv-shows/{derived_tag}/theme/level")
+async def tv_show_theme_level(derived_tag: str, request: Request):
+    """How much louder (dB; below 0, quieter) to play a show's theme, so
+    every theme is heard at one level (show_themes.gain): {"gain": dB or
+    null}. Answers whom the theme itself answers, and 404 when it does."""
+    from krevon import direct_door, public_portal, show_themes
+    if public_portal.is_public(request.headers) or direct_door.is_direct(request.headers):
+        raise HTTPException(status_code=404, detail="No theme here.")
+    from krevon.server.api._master_proxy import proxy_get_to_master_if_player
+    proxied = await proxy_get_to_master_if_player(request)
+    if proxied is not None:
+        return proxied
+    if not show_themes.on():
+        raise HTTPException(status_code=404, detail="Theme music is switched off.")
+    if not show_themes.path(derived_tag):
+        raise HTTPException(status_code=404, detail="This show has no theme.")
+    import asyncio as _asyncio
+    return {"gain": await _asyncio.to_thread(show_themes.gain, derived_tag)}
+
+
+@router.get("/tv-shows/{derived_tag}/episode-identity",
+            dependencies=[Depends(require_admin)])
+def episode_identity_choices(derived_tag: str, path: str):
+    """"Wrong episode?": the season as TMDB lists it, which file holds
+    each episode now, and what this file calls itself
+    (krevon/episode_identity.py). Read-only."""
+    require_master()
+    from krevon import episode_identity
+    try:
+        return episode_identity.choices(derived_tag, path)
+    except episode_identity.Problem as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+@router.post("/tv-shows/{derived_tag}/episode-identity",
+             dependencies=[Depends(require_admin)])
+async def episode_identity_set(derived_tag: str, request: Request):
+    """This file is episode `first` of its season, through `last` when it
+    holds more than one. Body: {"path": realpath, "first": n, "last": n
+    or null}. The file is renamed to say so and its records follow."""
+    require_master()
+    try:
+        body = await request.json()
+    except Exception:  # noqa: BLE001
+        body = {}
+    path = str(body.get("path") or "")
+    try:
+        first = int(body.get("first"))
+        last = int(body["last"]) if body.get("last") not in (None, "") else None
+    except (TypeError, ValueError):
+        raise HTTPException(status_code=400, detail="Pick the episode this file is.")
+    if not path:
+        raise HTTPException(status_code=400, detail="path is required")
+    import asyncio as _asyncio
+    from krevon import episode_identity
+    try:
+        return await _asyncio.to_thread(episode_identity.set_identity, derived_tag, path, first, last)
+    except episode_identity.Problem as e:
+        raise HTTPException(status_code=400, detail=str(e))
 
 
 @router.post("/tv-shows/{derived_tag}/unpin",
@@ -1225,11 +1398,17 @@ def list_music_artists(offset: int = 0, limit: int = 25, search: Optional[str] =
 
 
 @router.get("/music/albums")
-def list_music_albums(offset: int = 0, limit: int = 25, search: Optional[str] = None):
+def list_music_albums(offset: int = 0, limit: int = 25, search: Optional[str] = None,
+                      sort: str = "name", singles: Optional[bool] = None):
     """Paginated list of distinct (artist, album) pairs — powers the
     standalone Albums browse grid on the music channel. Mirrors
-    /library/music/artists query params."""
-    return LibraryIO().list_albums(offset=offset, limit=limit, search=search)
+    /library/music/artists query params. Each has its `year` (or null)
+    and its `kind` (album, single, ep); sort=newest lists them newest to
+    oldest. Singles are left out (they are on their artist's page) unless
+    singles=true or a search."""
+    return LibraryIO().list_albums(offset=offset, limit=limit, search=search,
+                                   sort="newest" if sort == "newest" else "name",
+                                   singles=singles)
 
 
 @router.get("/music/search")
@@ -1239,6 +1418,102 @@ def search_music(q: str = "", limit: int = 30):
     /music browse endpoints, so it works on a player box too — no
     master proxy needed."""
     return LibraryIO().search_music(q, limit=limit)
+
+
+def _lyrics_master(path: str):
+    from krevon.station_manager import StationManager
+    import requests as _rq
+    base = (StationManager().server_conf.get("master_url") or "").rstrip("/")
+    if not base:
+        raise HTTPException(status_code=503, detail="master_url not configured on this player")
+    try:
+        r = _rq.get(f"{base}/library/music/lyrics", params={"path": path}, timeout=10)
+    except Exception as e:  # noqa: BLE001
+        raise HTTPException(status_code=502, detail=f"master unreachable: {e}")
+    if r.status_code >= 400:
+        raise HTTPException(status_code=r.status_code, detail="no lyrics from the master")
+    return r.json()
+
+
+@router.get("/music/lyrics")
+def music_lyrics(path: str = ""):
+    """A song's lyrics from the owner's own files: a .lrc beside it, else
+    its tags (krevon/music_lyrics.py). ``path`` is the song's path as the
+    music routes give it; only songs in the music library are read.
+    {"lyrics": null} when it has none. Open like the other music browse
+    routes (the TVs' and the phone's music screens)."""
+    from krevon import music_lyrics
+    if is_player():
+        # A TV has the library's rows, not its files: the master reads them.
+        return _lyrics_master(path)
+    entry = LibraryIO().music_entry_by_path(path) if path else None
+    if not entry:
+        raise HTTPException(status_code=404, detail="not a song in the music library")
+    lyrics = music_lyrics.for_file(entry["realpath"])
+    out = {"ok": True, "lyrics": lyrics}
+    # Lyrics lookup (off as installed): a song now playing with no timed
+    # lyrics is asked about before the rest of the library; "looking"
+    # tells the screen to ask here once more in a few seconds.
+    if not (lyrics and lyrics.get("synced")):
+        try:
+            from krevon import music_lyrics_lookup as lookup
+            if lookup.enabled() and lookup.wanted(entry["realpath"]) and lookup.ask_first(entry["realpath"]):
+                out["looking"] = True
+        except Exception:  # noqa: BLE001 — the lyrics there are still the answer
+            pass
+    return out
+
+
+def _music_track(entry_id: int) -> dict:
+    row = LibraryIO().get_entry_by_id(entry_id)
+    if not row or row.get("category") != "music" or not row.get("realpath"):
+        raise HTTPException(status_code=404, detail=f"No music track with id={entry_id}")
+    return row
+
+
+@router.get("/music/tracks/{entry_id}/lyrics", dependencies=[Depends(require_admin)])
+def music_track_lyrics(entry_id: int):
+    """What a song's lyrics are and where they came from, for its row in
+    the portal: {"kind": "synced" | "plain" | null, "where": "lrc" | "tags"
+    | null, "found": Krevon looked them up, "wrong": marked wrong,
+    "first": its first lines}."""
+    from krevon import music_lyrics, music_lyrics_lookup as lookup
+    require_master()
+    entry = _music_track(entry_id)
+    has = lookup.have(entry["realpath"])
+    lyrics = music_lyrics.for_file(entry["realpath"])
+    lines = [ln["text"] for ln in (lyrics or {}).get("lines", []) if ln.get("text")][:4]
+    return {"ok": True, "kind": has["kind"], "where": has["where"],
+            "found": bool(has["krevon"] and has["where"] == "lrc"), "wrong": has["wrong"],
+            "first": lines, "lookup_on": lookup.enabled()}
+
+
+@router.post("/music/tracks/{entry_id}/lyrics/wrong", dependencies=[Depends(require_admin)])
+def music_track_lyrics_wrong(entry_id: int):
+    """The lyrics looked up for this song are another song's: they go to
+    the music folder's .Trash and are not looked up again. Lyrics of the
+    owner's own are not Krevon's to take away (409)."""
+    from krevon import music_lyrics_lookup as lookup
+    require_master()
+    got = lookup.mark_wrong(_music_track(entry_id)["realpath"])
+    if not got["ok"]:
+        if got.get("why") == "own":
+            raise HTTPException(status_code=409, detail="These lyrics are your own file or the song's tags; "
+                                                        "Krevon only takes away lyrics it looked up.")
+        raise HTTPException(status_code=500, detail=got.get("detail") or "The lyrics couldn't be moved.")
+    return {"ok": True}
+
+
+@router.post("/music/tracks/{entry_id}/lyrics/again", dependencies=[Depends(require_admin)])
+def music_track_lyrics_again(entry_id: int):
+    """Look this song's lyrics up again (takes the "wrong lyrics" mark
+    away); they are asked for on the next pass when the lookup is on."""
+    from krevon import music_lyrics_lookup as lookup
+    require_master()
+    got = lookup.look_again(_music_track(entry_id)["realpath"])
+    if not got["ok"]:
+        raise HTTPException(status_code=500, detail=got.get("detail") or "The mark couldn't be taken away.")
+    return {"ok": True, "lookup_on": lookup.enabled()}
 
 
 # NOTE (review 2026-10-03): the playlist and recently-played routes below
@@ -1255,7 +1530,7 @@ def search_music(q: str = "", limit: int = 30):
 # require_master so the player isn't blocked). Same-origin to the
 # player → no CORS; mirrors how PPV reaches master. ----
 
-def _pl_master(method: str, subpath: str, body=None):
+def _pl_master(method: str, subpath: str, body=None, request: Optional[Request] = None):
     """Forward a playlist call to the master and return its JSON.
     Player-only path. Raises HTTPException mirroring master's status
     so the page sees the same errors it would on the master."""
@@ -1267,7 +1542,7 @@ def _pl_master(method: str, subpath: str, body=None):
                             detail="master_url not configured on this player")
     url = f"{base}/library/music/playlists{subpath}"
     try:
-        r = _rq.request(method, url, json=body, timeout=10)
+        r = _rq.request(method, url, json=body, timeout=10, headers=_person_headers(request))
     except Exception as e:  # noqa: BLE001
         raise HTTPException(status_code=502,
                             detail=f"master unreachable: {e}")
@@ -1285,7 +1560,35 @@ def _pl_master(method: str, subpath: str, body=None):
 # pattern as playlists). Players record/read recents on the master
 # so every TV shares one list. ----
 
-def _recent_master(method: str, body=None, params=None):
+def _person_headers(request, named=None) -> dict:
+    """The person this TV's request is for, to the server (profiles,
+    2026-12-10): without it every TV's music is the household's. `named`:
+    the person a queue handed to this TV plays for (a phone's "Play on a
+    TV"), when the TV's own screen says so (profiles.named_by_screen)."""
+    if request is None:
+        return {}
+    from krevon import profiles
+    other = profiles.named_by_screen(request, named)
+    if other is not None:
+        return {profiles.PROFILE_HEADER: profiles.key(other)}
+    return profiles.forward_headers(request)
+
+
+def _person(request, named=None):
+    """(user id, is the household) of the person a music request is for
+    (`named`: as for _person_headers, on a server with its own screen)."""
+    from krevon import profiles
+    who = profiles.named_by_screen(request, named) or profiles.viewer(request)
+    return profiles.key(who), profiles.is_household(who)
+
+
+def _named(value) -> str:
+    """A person's id as a screen sent it ("" when it is not one)."""
+    v = str(value or "").strip()
+    return v if 0 < len(v) <= 64 else ""
+
+
+def _recent_master(method: str, body=None, params=None, request: Optional[Request] = None, named=None):
     from krevon.station_manager import StationManager
     import requests as _rq
     base = (StationManager().server_conf.get("master_url") or "").rstrip("/")
@@ -1294,7 +1597,8 @@ def _recent_master(method: str, body=None, params=None):
                             detail="master_url not configured on this player")
     url = f"{base}/library/music/recent"
     try:
-        r = _rq.request(method, url, json=body, params=params, timeout=10)
+        r = _rq.request(method, url, json=body, params=params, timeout=10,
+                        headers=_person_headers(request, named))
     except Exception as e:  # noqa: BLE001
         raise HTTPException(status_code=502,
                             detail=f"master unreachable: {e}")
@@ -1304,45 +1608,396 @@ def _recent_master(method: str, body=None, params=None):
 
 
 @router.get("/music/recent")
-def list_music_recent(limit: int = 24):
+def list_music_recent(request: Request, limit: int = 24):
     if is_player():
-        return _recent_master("GET", params={"limit": limit})
-    return {"recent": LibraryIO().list_recent(limit=limit)}
+        return _recent_master("GET", params={"limit": limit}, request=request)
+    uid, household = _person(request)
+    return {"recent": LibraryIO().list_recent(limit=limit, user_id=uid, household=household)}
 
 
 @router.post("/music/recent")
 async def add_music_recent(request: Request):
     body = await request.json()
+    named = _named(body.get("person")) if isinstance(body, dict) else ""
     if is_player():
-        return _recent_master("POST", body)
+        return _recent_master("POST", body, request=request, named=named)
     require_master()
     b = body if isinstance(body, dict) else {}
+    uid, _ = _person(request, named)
     LibraryIO().record_recent(
-        b.get("kind"), b.get("ref"), b.get("title"), b.get("art"))
+        b.get("kind"), b.get("ref"), b.get("title"), b.get("art"), user_id=uid)
     return {"ok": True}
 
 
 @router.get("/music/playlists")
-def list_music_playlists():
+def list_music_playlists(request: Request):
     if is_player():
-        return _pl_master("GET", "")
-    return {"playlists": LibraryIO().list_playlists()}
+        return _pl_master("GET", "", request=request)
+    uid, household = _person(request)
+    return {"playlists": LibraryIO().list_playlists(user_id=uid, household=household)}
 
 
 @router.post("/music/playlists")
 async def create_music_playlist(request: Request):
     body = await request.json()
     if is_player():
-        return _pl_master("POST", "", body)
+        return _pl_master("POST", "", body, request=request)
     require_master()
     name = (body or {}).get("name") if isinstance(body, dict) else None
-    return {"ok": True, "playlist": LibraryIO().create_playlist(name or "")}
+    uid, _ = _person(request)
+    return {"ok": True, "playlist": LibraryIO().create_playlist(name or "", owner_id=uid)}
+
+
+def _playlist_access(request: Request, pid: int, need: str = "play") -> None:
+    """404 when the playlist isn't the person's to see; 403 when they may
+    only play it (shared with them) and want to change it."""
+    uid, household = _person(request)
+    access = LibraryIO().playlist_access(pid, user_id=uid, household=household)
+    if not access:
+        raise HTTPException(status_code=404, detail=f"No playlist {pid}")
+    if need == "edit" and access != "edit":
+        raise HTTPException(status_code=403, detail="Only the playlist's owner can change it.")
+
+
+@router.put("/music/playlists/{pid}/shares")
+async def share_music_playlist(pid: int, request: Request):
+    """Who the playlist is shared with: {"user_ids": [...]} (the whole
+    list). The owner only (profiles, 2026-12-10)."""
+    body = await request.json()
+    if is_player():
+        return _pl_master("PUT", f"/{pid}/shares", body, request=request)
+    require_master()
+    _playlist_access(request, pid, "edit")
+    ids = (body or {}).get("user_ids") if isinstance(body, dict) else None
+    if not isinstance(ids, list):
+        raise HTTPException(status_code=400, detail="user_ids[] required")
+    from krevon import auth as _auth
+    known = {u.id for u in _auth.list_users()}
+    uid, _ = _person(request)
+    keep = [str(u) for u in ids if str(u) in known and str(u) != uid]
+    return {"ok": True, "shared_with": LibraryIO().set_playlist_shares(pid, keep)}
+
+
+@router.post("/music/categories")
+async def music_categories(request: Request):
+    """Each path's library category ("music", "adult", ...; absent: not in
+    the library), for a TV handed a queue from elsewhere (a phone's "Play
+    on a TV", 2026-12-10): an Apple TV has no copy of the library to look
+    in, and plays only music, adult tracks only inside the adult PIN's
+    window. Body {paths: [...]}, at most 1000."""
+    body = await request.json()
+    paths = [str(p) for p in (body.get("paths") or []) if p][:1000]
+    if not paths:
+        return {"categories": {}}
+    from krevon.db_util import connect_db
+    marks = ",".join("?" * len(paths))
+    with connect_db(LibraryIO().db_path) as conn:
+        rows = conn.execute(
+            f"SELECT path, realpath, category FROM library_entries "
+            f"WHERE path IN ({marks}) OR realpath IN ({marks})", paths + paths).fetchall()
+    wanted, out = set(paths), {}
+    for path, realpath, category in rows:
+        for key in (path, realpath):
+            if key in wanted:
+                out[key] = category or ""
+    return {"categories": out}
+
+
+def _mixes_master(subpath: str, request: Request, params=None):
+    """A TV's mixes are the server's (2026-12-10): made there at 03:00 for
+    everyone, the same on every screen; a TV made its own from its copy of
+    the library, slowly and without the person's picks. None when the
+    server can't be asked (the TV's own then)."""
+    from krevon.station_manager import StationManager
+    import requests as _rq
+    base = (StationManager().server_conf.get("master_url") or "").rstrip("/")
+    if not base:
+        return None
+    try:
+        r = _rq.get(f"{base}/library/music/mixes{subpath}", params=params, timeout=10,
+                    headers=_person_headers(request))
+    except Exception:  # noqa: BLE001
+        return None
+    if r.status_code == 404:
+        raise HTTPException(status_code=404, detail="No such mix")
+    if r.status_code >= 400:
+        return None
+    try:
+        return r.json()
+    except ValueError:
+        return None
+
+
+@router.get("/music/mixes")
+def list_music_mixes(request: Request):
+    """Krevon mixes: made by rules from the library (New arrivals, The
+    whole library, decades, genres); each with up to four covers, and
+    today's four for this person marked "featured"."""
+    if is_player():
+        got = _mixes_master("", request)
+        if got is not None:
+            return got
+    uid, _ = _person(request)
+    return LibraryIO().list_mixes(user_id=uid)
+
+
+@router.get("/music/mixes/{mix_id}")
+def get_music_mix(mix_id: str, request: Request, limit: int = 250):
+    """A mix's songs, shaped as a playlist's tracks."""
+    if is_player():
+        got = _mixes_master("/" + _url_quote(mix_id, safe=""), request, params={"limit": limit})
+        if got is not None:
+            return got
+    uid, _ = _person(request)
+    d = LibraryIO().get_mix(mix_id, limit=limit, user_id=uid)
+    if d is None:
+        raise HTTPException(status_code=404, detail=f"No mix {mix_id}")
+    return d
+
+
+def _id_list(text: str, cap: int = 400) -> list:
+    """"12,40,7" -> [12, 40, 7] (what isn't a number is left out)."""
+    return [int(p) for p in (text or "").split(",") if p.strip().isdigit()][:cap]
+
+
+@router.get("/music/radio")
+def music_radio(request: Request, kind: str = "", ref: str = "", seed: str = "",
+                exclude: str = "", limit: int = 25, person: str = ""):
+    """Krevon radio (krevon/music_radio.py): songs like an artist, an album
+    ("<artist>\x1f<album>"), a song (its id), a playlist (its id) or the
+    songs just heard (`seed`, their ids), none of `exclude` (ids just
+    played). {name, tracks}: tracks as a mix's. A screen asks at the end of
+    a queue, to keep the music going, or when someone starts a radio.
+    `person`: whose queue it is, when a phone handed it to a TV."""
+    params = {"kind": kind, "ref": ref, "seed": seed, "exclude": exclude, "limit": limit}
+    named = _named(person)
+    if is_player():
+        from krevon.station_manager import StationManager
+        import requests as _rq
+        base = (StationManager().server_conf.get("master_url") or "").rstrip("/")
+        if base:
+            try:
+                r = _rq.get(f"{base}/library/music/radio", params=params, timeout=10,
+                            headers=_person_headers(request, named))
+                if r.status_code == 200:
+                    return r.json()
+            except Exception:  # noqa: BLE001
+                pass
+    from krevon import music_radio
+    uid, _ = _person(request, named) if request is not None else ("", True)
+    return music_radio.radio(LibraryIO().db_path, kind=kind, ref=ref, seed_ids=_id_list(seed),
+                             exclude_ids=_id_list(exclude, 2000), limit=limit,
+                             user_id=uid if request is not None else None)
+
+
+@router.get("/music/ask")
+def music_ask_route(request: Request, q: str = "", limit: int = 30):
+    """Music asked for in words (krevon/music_ask.py): {name, understood,
+    tracks}. By the request's plain words (genres, decades, artists,
+    moods), and by the local LLM too when there is one. TVs ask the server."""
+    if is_player():
+        from krevon.station_manager import StationManager
+        import requests as _rq
+        base = (StationManager().server_conf.get("master_url") or "").rstrip("/")
+        if base:
+            try:
+                r = _rq.get(f"{base}/library/music/ask", params={"q": q, "limit": limit}, timeout=40,
+                            headers=_person_headers(request))
+                if r.status_code == 200:
+                    return r.json()
+            except Exception:  # noqa: BLE001
+                pass
+    from krevon import music_ask
+    uid, _ = _person(request)
+    return music_ask.mix(LibraryIO().db_path, q, limit=limit, user_id=uid)
+
+
+@router.post("/music/played")
+async def music_played(request: Request):
+    """A song was played ({entry_id}; krevon/music_plays.py): half of it or
+    30 s heard, said once by the screen playing it. Kept per person, for
+    Krevon radio and "Your most played". TVs send theirs to the server.
+    `person`: whose play it is when a phone handed the TV its queue ("Play
+    on a TV"): the phone's person, not whoever is signed in on the TV."""
+    body = await request.json()
+    b = body if isinstance(body, dict) else {}
+    named = _named(b.get("person"))
+    if is_player():
+        from krevon.station_manager import StationManager
+        import requests as _rq
+        base = (StationManager().server_conf.get("master_url") or "").rstrip("/")
+        if not base:
+            raise HTTPException(status_code=503, detail="master_url not configured on this player")
+        try:
+            r = _rq.post(f"{base}/library/music/played", json=b, timeout=10,
+                         headers=_person_headers(request, named))
+            return r.json() if r.status_code == 200 else {"ok": False}
+        except Exception:  # noqa: BLE001
+            return {"ok": False}
+    require_master()
+    try:
+        entry = int(b.get("entry_id") or 0)
+    except (TypeError, ValueError):
+        entry = 0
+    if entry <= 0:
+        raise HTTPException(status_code=400, detail="entry_id is the song's id")
+    from krevon import music_plays
+    uid, _ = _person(request, named)
+    music_plays.record(LibraryIO().db_path, uid, entry)
+    return {"ok": True}
+
+
+def _history_master(method: str, subpath: str, request: Request, body=None, params=None, named=None,
+                    what: str = "history"):
+    """A TV's listening history is the server's (each person's is kept
+    there, for every screen); so is who they never want picked (`what`)."""
+    from krevon.station_manager import StationManager
+    import requests as _rq
+    base = (StationManager().server_conf.get("master_url") or "").rstrip("/")
+    if not base:
+        raise HTTPException(status_code=503, detail="master_url not configured on this player")
+    try:
+        r = _rq.request(method, f"{base}/library/music/{what}{subpath}", json=body, params=params,
+                        timeout=10, headers=_person_headers(request, named))
+    except Exception as e:  # noqa: BLE001
+        raise HTTPException(status_code=502, detail=f"master unreachable: {e}")
+    if r.status_code >= 400:
+        raise HTTPException(status_code=r.status_code, detail=r.text)
+    return r.json() if r.content else {"ok": True}
+
+
+@router.get("/music/history")
+def music_history(request: Request, limit: int = 100):
+    """What this person heard, the last heard first ({history, total};
+    krevon/music_plays.py): the songs their radio, their mixes and "Your
+    most played" go by, so they can see them and take some out."""
+    if is_player():
+        return _history_master("GET", "", request, params={"limit": limit})
+    uid, _ = _person(request)
+    from krevon import music_never
+    io = LibraryIO()
+    # "never": how many artists they never want picked (the page lists them
+    # beside the history).
+    return dict(io.music_history(uid, limit=limit), never=len(music_never.artists(io.db_path, uid)))
+
+
+@router.post("/music/history/forget")
+async def music_history_forget(request: Request):
+    """Take something out of this person's listening history: {kind:
+    "song", entry_id} | {kind: "album", artist, album} | {kind: "artist",
+    artist}. Their plays of those songs go, and the album or artist leaves
+    their Recently played; nobody else's history changes and the library is
+    not touched. `person`: as for /music/played."""
+    body = await request.json()
+    b = body if isinstance(body, dict) else {}
+    named = _named(b.get("person"))
+    if is_player():
+        return _history_master("POST", "/forget", request, body=b, named=named)
+    require_master()
+    uid, household = _person(request, named)
+    try:
+        entry = int(b.get("entry_id") or 0)
+    except (TypeError, ValueError):
+        entry = 0
+    try:
+        gone = LibraryIO().music_forget(uid, b.get("kind"), entry_id=entry, artist=b.get("artist") or "",
+                                        album=b.get("album") or "", household=household)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    return {"ok": True, **gone}
+
+
+@router.get("/music/never")
+def music_never_list(request: Request):
+    """The artists this person never wants picked for them ({artists};
+    krevon/music_never.py)."""
+    if is_player():
+        return _history_master("GET", "", request, what="never")
+    from krevon import music_never
+    uid, _ = _person(request)
+    return {"artists": music_never.artists(LibraryIO().db_path, uid)}
+
+
+@router.post("/music/never")
+async def music_never_set(request: Request):
+    """{artist, never: true|false}: never pick this artist for this person
+    (their radio, Keep playing, the Krevon mixes, a mix asked for in
+    words), or allow it again. Saying never also takes the artist out of
+    their listening history. The artist's own page, albums and playlists
+    play as before. `person`: as for /music/played."""
+    body = await request.json()
+    b = body if isinstance(body, dict) else {}
+    named = _named(b.get("person"))
+    if is_player():
+        return _history_master("POST", "", request, body=b, named=named, what="never")
+    require_master()
+    from krevon import music_never
+    uid, household = _person(request, named)
+    on = b.get("never") is not False
+    io = LibraryIO()
+    try:
+        music_never.never(io.db_path, uid, b.get("artist") or "", on=on)
+        gone = io.music_forget(uid, "artist", artist=b.get("artist") or "", household=household) if on else {}
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    return {"ok": True, "artists": music_never.artists(io.db_path, uid), **gone}
+
+
+@router.get("/music/liked")
+def music_liked_list(request: Request):
+    """What this person likes, the newest first within each kind: {counts,
+    ids, songs, artists, albums, playlists} (krevon/music_liked.py).
+    `songs` are as a playlist's tracks; `ids` their library ids (what a
+    screen marks a song by); `artists`, `albums` and `playlists` as the
+    library's own lists give them (a playlist only while it is theirs to
+    see); `counts` how many of each kind."""
+    if is_player():
+        return _history_master("GET", "", request, what="liked")
+    from krevon import music_liked
+    uid, household = _person(request)
+    io = LibraryIO()
+    return music_liked.liked(io.db_path, uid, playlists=io.list_playlists(user_id=uid, household=household))
+
+
+@router.post("/music/liked")
+async def music_liked_mark(request: Request):
+    """{kind, on: true|false, ...}: this person likes this, or no longer
+    does. kind "song" (the default) with entry_id; "artist" with artist;
+    "album" with artist and album (the album as the library files it:
+    album_raw); "playlist" with playlist_id, one of theirs to see. Only
+    what the library has can be liked (400). Answers {ok, on, kind,
+    counts}. `person`: as for /music/played."""
+    body = await request.json()
+    b = body if isinstance(body, dict) else {}
+    named = _named(b.get("person"))
+    if is_player():
+        return _history_master("POST", "", request, body=b, named=named, what="liked")
+    require_master()
+    from krevon import music_liked
+    uid, household = _person(request, named)
+    on = b.get("on") is not False
+    if on and str(b.get("kind") or "").strip().lower() == "playlist":
+        # Only a playlist they may see (404 otherwise, as its own page).
+        try:
+            pid = int(b.get("playlist_id"))
+        except (TypeError, ValueError):
+            raise HTTPException(status_code=400, detail="a playlist's id")
+        if not LibraryIO().playlist_access(pid, user_id=uid, household=household):
+            raise HTTPException(status_code=404, detail=f"No playlist {pid}")
+    try:
+        done = music_liked.mark(LibraryIO().db_path, uid, b.get("kind") or "song", on=on,
+                                entry_id=b.get("entry_id"), artist=b.get("artist"), album=b.get("album"),
+                                playlist_id=b.get("playlist_id"))
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    return {"ok": True, **done}
 
 
 @router.get("/music/playlists/{pid}")
-def get_music_playlist(pid: int):
+def get_music_playlist(pid: int, request: Request):
     if is_player():
-        return _pl_master("GET", f"/{pid}")
+        return _pl_master("GET", f"/{pid}", request=request)
+    _playlist_access(request, pid)
     d = LibraryIO().get_playlist(pid)
     if d is None:
         raise HTTPException(status_code=404, detail=f"No playlist {pid}")
@@ -1353,8 +2008,9 @@ def get_music_playlist(pid: int):
 async def rename_music_playlist(pid: int, request: Request):
     body = await request.json()
     if is_player():
-        return _pl_master("PUT", f"/{pid}", body)
+        return _pl_master("PUT", f"/{pid}", body, request=request)
     require_master()
+    _playlist_access(request, pid, "edit")
     name = (body or {}).get("name") if isinstance(body, dict) else None
     if not LibraryIO().rename_playlist(pid, name or ""):
         raise HTTPException(status_code=400,
@@ -1363,10 +2019,11 @@ async def rename_music_playlist(pid: int, request: Request):
 
 
 @router.delete("/music/playlists/{pid}")
-def delete_music_playlist(pid: int):
+def delete_music_playlist(pid: int, request: Request):
     if is_player():
-        return _pl_master("DELETE", f"/{pid}")
+        return _pl_master("DELETE", f"/{pid}", request=request)
     require_master()
+    _playlist_access(request, pid, "edit")
     if not LibraryIO().delete_playlist(pid):
         raise HTTPException(status_code=404, detail=f"No playlist {pid}")
     return {"ok": True}
@@ -1379,8 +2036,9 @@ async def add_music_playlist_tracks(pid: int, request: Request):
     so re-adding an album doesn't duplicate."""
     body = await request.json()
     if is_player():
-        return _pl_master("POST", f"/{pid}/tracks", body)
+        return _pl_master("POST", f"/{pid}/tracks", body, request=request)
     require_master()
+    _playlist_access(request, pid, "edit")
     ids = (body or {}).get("entry_ids") if isinstance(body, dict) else None
     if not isinstance(ids, list) or not ids:
         raise HTTPException(status_code=400, detail="entry_ids[] required")
@@ -1389,10 +2047,11 @@ async def add_music_playlist_tracks(pid: int, request: Request):
 
 
 @router.delete("/music/playlists/{pid}/tracks/{position}")
-def remove_music_playlist_track(pid: int, position: int):
+def remove_music_playlist_track(pid: int, position: int, request: Request):
     if is_player():
-        return _pl_master("DELETE", f"/{pid}/tracks/{position}")
+        return _pl_master("DELETE", f"/{pid}/tracks/{position}", request=request)
     require_master()
+    _playlist_access(request, pid, "edit")
     if not LibraryIO().remove_playlist_track(pid, position):
         raise HTTPException(status_code=404,
                             detail="playlist or position not found")
@@ -1407,6 +2066,29 @@ def get_music_artist(artist_name: str):
     if detail is None:
         raise HTTPException(status_code=404, detail=f"No music artist named '{artist_name}'")
     return detail
+
+
+@router.get("/music/artists/{artist_name}/most-played")
+def get_music_artist_most_played(artist_name: str, request: Request, limit: int = 5):
+    """The songs of an artist this person played most in the last year
+    ({tracks}, as a mix's; an artist's page on a TV, 2026-12-12). Plays are
+    kept on the server, so a TV asks it; none when it can't be asked."""
+    limit = max(1, min(int(limit), 20))
+    if is_player():
+        from krevon.station_manager import StationManager
+        import requests as _rq
+        base = (StationManager().server_conf.get("master_url") or "").rstrip("/")
+        if base:
+            try:
+                r = _rq.get(f"{base}/library/music/artists/{_url_quote(artist_name, safe='')}/most-played",
+                            params={"limit": limit}, timeout=10, headers=_person_headers(request))
+                if r.status_code == 200:
+                    return r.json()
+            except Exception:  # noqa: BLE001
+                pass
+        return {"tracks": []}
+    uid, _ = _person(request)
+    return {"tracks": LibraryIO().artist_most_played(artist_name, uid, limit=limit)}
 
 
 @router.put("/music/artists/{artist_name}", dependencies=[Depends(require_admin)])
@@ -1465,7 +2147,8 @@ async def update_music_artist(artist_name: str, request: Request):
 
 @router.put("/music/albums/{artist_name}/{album_name}", dependencies=[Depends(require_admin)])
 async def update_music_album(artist_name: str, album_name: str, request: Request):
-    """Per-album edits. Body: {album_override, musicbrainz_release_id}.
+    """Per-album edits. Body: {album_override, musicbrainz_release_id,
+    release_kind}.
     Every track row of (artist, album) is updated in one shot so the
     rename / pin is shared across the whole album.
 
@@ -1521,6 +2204,17 @@ async def update_music_album(artist_name: str, album_name: str, request: Request
                         detail=f"Invalid MusicBrainz release ID '{v}'. Expected a 36-char UUID (copy from musicbrainz.org/release/…).",
                     )
             updates[k] = v
+    # What the release is, by hand: "album", "single" or "ep"; empty or
+    # null puts it back to what its tags say (library_io.release_kind).
+    if "release_kind" in body:
+        kind = body["release_kind"]
+        kind = kind.strip().lower() if isinstance(kind, str) else kind
+        if kind in ("", None):
+            updates["release_kind"] = None
+        elif kind in ("album", "single", "ep"):
+            updates["release_kind"] = kind
+        else:
+            raise HTTPException(status_code=400, detail="release_kind is album, single or ep (or empty: by the tags).")
     if not updates:
         raise HTTPException(status_code=400, detail="No allowed fields in body.")
 
@@ -1542,6 +2236,96 @@ async def update_music_album(artist_name: str, album_name: str, request: Request
         except Exception as e:
             result["enrich_error"] = str(e)
     return result
+
+
+# --- album covers (2026-12-09): the middle square of a cover clearly not
+# square (art taken from a video), the whole picture, or one of your own
+# (krevon/music_cover.py). Chosen per album; rescans keep the choice.
+
+
+def _album_tracks(artist_name: str, album_name: str) -> list:
+    detail = LibraryIO().get_artist_detail(artist_name)
+    album = next((a for a in ((detail or {}).get("albums") or [])
+                  if (a.get("album_raw") or a.get("album")) == album_name), None)
+    if album is None:
+        raise HTTPException(status_code=404, detail=f"No album '{album_name}' for artist '{artist_name}'")
+    tracks = [t for t in album.get("tracks") or [] if t.get("realpath")]
+    if not tracks:
+        raise HTTPException(status_code=404, detail="That album has no songs on disk.")
+    return tracks
+
+
+def _album_tag(tracks: list, album_name: str) -> str:
+    """The album as its songs' tags name it (what the scanner keys a cover
+    choice by)."""
+    t = tracks[0] if tracks else {}
+    return (t.get("album_raw") or t.get("album") or album_name or "").strip()
+
+
+def _apply_cover(tracks: list, mode: str, upload: Optional[str] = None) -> int:
+    from krevon import music_cover
+    io = LibraryIO()
+    n = 0
+    for t in tracks:
+        url = music_cover.address(t["realpath"], mode, upload)
+        if url and io.update_row_image_url(t["realpath"], url):
+            n += 1
+    return n
+
+
+@router.get("/music/albums/{artist_name}/{album_name}/cover")
+def music_album_cover(artist_name: str, album_name: str):
+    """The album's cover now, its whole picture and its middle square (no
+    square when the cover is square already), and the choice in force."""
+    from krevon import music_cover
+    tracks = _album_tracks(artist_name, album_name)
+    first = tracks[0]["realpath"]
+    choice = music_cover.choice_for(first, _album_tag(tracks, album_name)) or {}
+    v = music_cover.versions(first)
+    return {"mode": choice.get("mode") or "square", "upload": choice.get("file"),
+            "whole": v["whole"], "square": v["square"],
+            "current": music_cover.address(first, choice.get("mode") or "square", choice.get("file"))}
+
+
+@router.post("/music/albums/{artist_name}/{album_name}/cover", dependencies=[Depends(require_admin)])
+async def set_music_album_cover(artist_name: str, album_name: str, request: Request):
+    """Body {mode: "square" | "whole"}: every song of the album shows it."""
+    require_master()
+    try:
+        body = await request.json()
+    except Exception:
+        raise HTTPException(status_code=400, detail="Body must be JSON object.")
+    mode = (body or {}).get("mode") if isinstance(body, dict) else None
+    if mode not in ("square", "whole"):
+        raise HTTPException(status_code=400, detail='mode must be "square" or "whole".')
+    from krevon import music_cover
+    tracks = _album_tracks(artist_name, album_name)
+    folders = sorted({music_cover.folder_of(t["realpath"]) for t in tracks})
+    music_cover.set_choice(folders, mode, album=_album_tag(tracks, album_name))
+    return {"ok": True, "mode": mode, "rows_updated": _apply_cover(tracks, mode)}
+
+
+@router.post("/music/albums/{artist_name}/{album_name}/cover/upload", dependencies=[Depends(require_admin)])
+async def upload_music_album_cover(artist_name: str, album_name: str, request: Request):
+    """A cover of your own (multipart field "file"; JPG, PNG or WebP, up to
+    10 MB), kept as it is, for every song of the album."""
+    require_master()
+    form = await request.form()
+    upload = form.get("file")
+    if upload is None or not hasattr(upload, "read"):
+        raise HTTPException(status_code=400, detail='Send the picture as multipart field "file".')
+    data = await upload.read(10 * 1024 * 1024 + 1)
+    if not data or len(data) > 10 * 1024 * 1024:
+        raise HTTPException(status_code=400, detail="The picture must be under 10 MB.")
+    from krevon import music_cover
+    tracks = _album_tracks(artist_name, album_name)
+    folders = sorted({music_cover.folder_of(t["realpath"]) for t in tracks})
+    try:
+        url = music_cover.save_upload(folders[0], data)
+    except Exception:
+        raise HTTPException(status_code=400, detail="That isn't a JPG, PNG or WebP picture.")
+    music_cover.set_choice(folders, "upload", url, album=_album_tag(tracks, album_name))
+    return {"ok": True, "mode": "upload", "cover": url, "rows_updated": _apply_cover(tracks, "upload", url)}
 
 
 @router.put("/music/tracks/{entry_id}", dependencies=[Depends(require_admin)])
@@ -1622,6 +2406,66 @@ def list_movies(offset: int = 0, limit: int = 25,
         offset=offset, limit=limit, search=search, ppv_only=ppv_only,
         genre=genre, sort=sort,
     )
+
+
+def _movies_master(method: str, subpath: str, request: Request):
+    """A TV's movie list and For you are the server's (per person)."""
+    from krevon.station_manager import StationManager
+    import requests as _rq
+    base = (StationManager().server_conf.get("master_url") or "").rstrip("/")
+    if not base:
+        raise HTTPException(status_code=503, detail="master_url not configured on this player")
+    try:
+        r = _rq.request(method, f"{base}/library/movies{subpath}", timeout=10,
+                        headers=_person_headers(request))
+    except Exception as e:  # noqa: BLE001
+        raise HTTPException(status_code=502, detail=f"master unreachable: {e}")
+    if r.status_code >= 400:
+        raise HTTPException(status_code=r.status_code, detail=r.text)
+    return r.json() if r.content else {"ok": True}
+
+
+@router.get("/movies/my-list")
+def get_movie_my_list(request: Request):
+    """The movies on this person's My List (entry uuids), newest first
+    (2026-12-12, as TV Shows')."""
+    if is_player():
+        return _movies_master("GET", "/my-list", request)
+    uid, _ = _person(request)
+    return {"movies": LibraryIO().movie_my_list(uid)}
+
+
+@router.get("/movies/for-you")
+def get_movies_for_you(request: Request):
+    """Today's pick and "Because you watched" rows of movies for this
+    person (krevon/movies_for_you.py)."""
+    if is_player():
+        return _movies_master("GET", "/for-you", request)
+    from krevon.server.api.watch_progress import _require_user
+    from krevon import movies_for_you
+    return movies_for_you.for_you(_require_user(request))
+
+
+@router.put("/movies/{entry_uuid}/my-list")
+def add_movie_my_list(entry_uuid: str, request: Request):
+    """Put a movie on this person's My List."""
+    if is_player():
+        return _movies_master("PUT", f"/{_url_quote(entry_uuid, safe='')}/my-list", request)
+    uid, _ = _person(request)
+    io = LibraryIO()
+    io.set_movie_my_list(uid, entry_uuid, True)
+    return {"ok": True, "movies": io.movie_my_list(uid)}
+
+
+@router.delete("/movies/{entry_uuid}/my-list")
+def remove_movie_my_list(entry_uuid: str, request: Request):
+    """Take a movie off this person's My List."""
+    if is_player():
+        return _movies_master("DELETE", f"/{_url_quote(entry_uuid, safe='')}/my-list", request)
+    uid, _ = _person(request)
+    io = LibraryIO()
+    io.set_movie_my_list(uid, entry_uuid, False)
+    return {"ok": True, "movies": io.movie_my_list(uid)}
 
 
 @router.get("/movies/genres")
@@ -2256,7 +3100,9 @@ def list_games(system: Optional[str] = None,
                offset: int = 0, limit: int = 50,
                search: Optional[str] = None,
                letter: Optional[str] = None,
-               unmatched_only: bool = False):
+               unmatched_only: bool = False,
+               sort: str = "alpha", seed: int = 0,
+               id: Optional[int] = None):
     """Paginated list of games, optionally filtered by system, free-
     text search on title, starting-letter bucket, AND/OR "unmatched
     only" (image_url IS NULL — the master find-what-to-fix filter).
@@ -2269,11 +3115,17 @@ def list_games(system: Optional[str] = None,
       - search: substring match on title
       - letter: 'A'..'Z' or '#' (non-letter starts)
       - unmatched_only: true → only games without IGDB cover art
+      - sort: "alpha" (default), "added" (newest into the library
+        first) or "mix" (looks shuffled, the same for the same seed,
+        games with a cover first)
+      - id: one game, by its library id
     """
     return LibraryIO().list_games(
         system=system, offset=offset, limit=limit,
         search=search, letter=letter,
         unmatched_only=unmatched_only,
+        sort=sort if sort in ("alpha", "added", "mix") else "alpha",
+        seed=seed, entry_id=id,
     )
 
 
@@ -2553,7 +3405,7 @@ def library_stats():
 
 
 @router.get("/browse", dependencies=[Depends(require_admin)])
-def browse_directory(path: str = "", files: int = 0,
+def browse_directory(request: Request, path: str = "", files: int = 0,
                      extensions: str = ""):
     """List subdirectories under `path` so the admin UI can offer a
     directory picker for library_roots configuration. Without this,
@@ -2592,6 +3444,14 @@ def browse_directory(path: str = "", files: int = 0,
     abs_path = _os.path.abspath(path)
     if not _os.path.isdir(abs_path):
         raise HTTPException(status_code=404, detail=f"Not a directory: {abs_path}")
+    # The adult folder is not this picker's to show without adult access
+    # (with the Adult channels switch off that is everybody): it is left
+    # out of a listing, and opened by its address it lists nothing, as
+    # /library/listing does (review 2026-10-03).
+    adult_ok = caller_has_adult_access(request)
+    if not adult_ok and _inside_adult_root(_os.path.realpath(abs_path)):
+        parent = _os.path.dirname(abs_path)
+        return {"path": abs_path, "parent": parent, "is_root": False, "entries": []}
 
     # Optional file mode: when files=1, also include files in the
     # listing (with is_dir=false). `extensions` is a comma-separated
@@ -2659,6 +3519,7 @@ def browse_directory(path: str = "", files: int = 0,
     entries = [
         {"name": e["name"], "path": e["path"], "is_dir": e["is_dir"]}
         for e in sorted(by_realpath.values(), key=lambda x: x["name"].lower())
+        if adult_ok or not _inside_adult_root(e["realpath"])
     ]
 
     parent = _os.path.dirname(abs_path)
@@ -2983,6 +3844,11 @@ async def rebuild_library(request: Request):
     # demand. Pass through both code paths (sync `wait=true` and
     # background daemon).
     force = bool(body.get("force", False))
+    # The owner confirmed that files the last scan held back were really
+    # deleted (the Library page's "They were deleted: remove them";
+    # krevon/prune_held.py): this scan may remove them, whatever share
+    # of the category they are.
+    force_prune = bool(body.get("remove_missing", False))
 
     from krevon import scan_progress as _scan_progress
     progress = _scan_progress.get()
@@ -3008,7 +3874,8 @@ async def rebuild_library(request: Request):
                 lambda: LibraryScanner().scan(prune_orphans=prune_orphans,
                                               categories=categories,
                                               progress_trigger="manual",
-                                              force=force),
+                                              force=force,
+                                              force_prune=force_prune),
             )
         except Exception as e:  # noqa: BLE001
             _log.exception("Library rebuild failed: %s", e)
@@ -3041,7 +3908,8 @@ async def rebuild_library(request: Request):
             summary = LibraryScanner().scan(prune_orphans=prune_orphans,
                                             categories=categories,
                                             progress_trigger="manual",
-                                            force=force)
+                                            force=force,
+                                            force_prune=force_prune)
         except Exception as e:  # noqa: BLE001
             _log.exception("Background library rebuild failed: %s", e)
             try:
@@ -3266,12 +4134,16 @@ def chapters_by_realpath(realpath: str):
         raise HTTPException(status_code=400, detail="realpath required")
     from krevon import chapter_worker
     rec = chapter_worker._read_record(realpath)
+    # The file's length, for setting break points by hand (the edit
+    # window checks a typed time against it).
+    duration = chapter_worker._lookup_duration(realpath)
     if rec is None:
         return {
             "realpath": realpath,
             "source": None,
             "points": [],
             "last_updated": None,
+            "duration": duration,
         }
     # Stringify last_updated for JSON safety
     lu = rec.get("last_updated")
@@ -3280,7 +4152,46 @@ def chapters_by_realpath(realpath: str):
         "source": rec.get("source"),
         "points": rec.get("points") or [],
         "last_updated": str(lu) if lu else None,
+        "duration": duration,
     }
+
+
+@router.get("/chapters/preview-frame", dependencies=[Depends(require_admin)])
+def chapters_preview_frame(realpath: str, t: float):
+    """One still picture of an episode or movie at `t` seconds, for
+    setting a break point by hand (what is on the screen just before and
+    just after it). Made when asked for; nothing is kept."""
+    require_master()
+    from fastapi.responses import Response
+    from krevon import break_preview
+    duration = break_preview.entry_length(realpath)
+    if duration is None:
+        raise HTTPException(status_code=404, detail="Not an episode or movie in the library.")
+    data = break_preview.frame(realpath, max(0.0, min(float(t), duration - 0.2)))
+    if not data:
+        raise HTTPException(status_code=502, detail="The picture could not be made.")
+    return Response(content=data, media_type="image/jpeg",
+                    headers={"Cache-Control": "private, max-age=600"})
+
+
+@router.get("/chapters/preview-clip", dependencies=[Depends(require_admin)])
+def chapters_preview_clip(realpath: str, t: float):
+    """A few seconds of an episode or movie either side of `t` (picture
+    and sound), for hearing where a break point would cut. The answer's
+    X-Break-At header says how far into the clip the break falls."""
+    require_master()
+    from fastapi.responses import Response
+    from krevon import break_preview
+    duration = break_preview.entry_length(realpath)
+    if duration is None:
+        raise HTTPException(status_code=404, detail="Not an episode or movie in the library.")
+    t = max(0.0, min(float(t), duration))
+    data = break_preview.clip(realpath, t, duration)
+    if not data:
+        raise HTTPException(status_code=502, detail="The clip could not be made.")
+    _, _, at = break_preview.clip_window(t, duration)
+    return Response(content=data, media_type="video/mp4",
+                    headers={"Cache-Control": "no-store", "X-Break-At": f"{at:.2f}"})
 
 
 @router.post("/chapters/override", dependencies=[Depends(require_admin)])
@@ -3312,6 +4223,46 @@ async def chapters_override(request: Request):
             status_code=500,
             detail="Override failed; check server logs for ffmpeg / file errors.",
         )
+    return {
+        "realpath": realpath,
+        "source": rec.get("source"),
+        "points": rec.get("points") or [],
+        "last_updated": str(rec.get("last_updated")) if rec.get("last_updated") else None,
+    }
+
+
+@router.post("/chapters/manual", dependencies=[Depends(require_admin)])
+async def chapters_manual(request: Request):
+    """A file's break points as edited by hand: the whole set of places
+    it may break (seconds from the start of the file), kept through every
+    later detection pass. When it airs its breaks are chosen from these
+    and no others, and none of them is moved or turned down
+    (liquid_blocks.make_plan). An empty list means no breaks inside the
+    programme: it plays through and its commercials follow it.
+
+    Body: ``{"realpath": "/abs/path", "breaks": [421.5, 903, ...]}``.
+    """
+    require_master()
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    realpath = (body or {}).get("realpath")
+    breaks = (body or {}).get("breaks")
+    if not realpath or not isinstance(realpath, str):
+        raise HTTPException(status_code=400, detail="realpath required")
+    if not isinstance(breaks, list):
+        raise HTTPException(status_code=400, detail="breaks must be a list of seconds")
+
+    from krevon import chapter_worker
+    try:
+        rec = chapter_worker.set_manual(realpath, breaks)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    if rec is None:
+        raise HTTPException(
+            status_code=404,
+            detail="That file's length is not known yet (it has not been scanned).")
     return {
         "realpath": realpath,
         "source": rec.get("source"),
@@ -4198,18 +5149,185 @@ async def upload_season_poster(request: Request):
 
 
 @router.get("/season-poster")
-def get_season_poster(show_id: int, season: int):
+def get_season_poster(season: int, show_id: Optional[int] = None, tag: Optional[str] = None):
     """Stream the uploaded season poster for (show_id, season). 404 if
     no upload exists — the TMDB CDN URL stored in season_poster_url
     is what the UI/clients use in that case (this endpoint is only
     hit when an override has been uploaded)."""
     from fastapi.responses import FileResponse
-    path = _season_poster_path(show_id, season)
+    path = _season_poster_path(show_id, season) if show_id is not None else \
+        _season_poster_file(_tag_season_base(tag or "", season))
     if not path:
         raise HTTPException(status_code=404, detail="No uploaded season poster for this (show_id, season).")
     ext = _os_lib.path.splitext(path)[1].lower()
     media_type = "image/jpeg" if ext in (".jpg", ".jpeg") else "image/png"
     return FileResponse(path, media_type=media_type)
+
+
+# ---- Season posters from the show's page (2026-12-08) -------------------
+# A season without a poster was hard to notice and harder to fix (an
+# episode's editor, a pasted link, or re-fetching the whole show). The
+# show page lists every season's poster and fixes one in place: choose
+# from TMDB's posters for it, upload one (a show not matched to TMDB
+# too), go back to TMDB's, or get the missing ones now.
+
+
+def _tag_season_base(tag: str, season: int) -> str:
+    import hashlib
+    return f"tag-{hashlib.sha1(tag.encode('utf-8')).hexdigest()[:12]}_s{int(season)}"
+
+
+def _season_poster_file(base: str) -> Optional[str]:
+    for ext in _LIBRARY_POSTER_EXTS:
+        p = _os_lib.path.join(_SEASON_POSTER_DIR, base + ext)
+        if _os_lib.path.exists(p):
+            return p
+    return None
+
+
+def _show_season_or_404(derived_tag: str, season: int) -> dict:
+    for s in LibraryIO().season_posters_for_show(derived_tag):
+        if int(s["season"]) == int(season):
+            return s
+    raise HTTPException(status_code=404, detail=f"No season {season} of '{derived_tag}'.")
+
+
+def _server_conf() -> dict:
+    from krevon.station_manager import StationManager
+    return StationManager().server_conf or {}
+
+
+@router.get("/tv-shows/{derived_tag}/season-posters", dependencies=[Depends(require_admin)])
+def show_season_posters(derived_tag: str):
+    """Every season of the show with its poster (None when it has none),
+    whether the show is matched to TMDB, and whether a TMDB key is set."""
+    seasons = LibraryIO().season_posters_for_show(derived_tag)
+    if not seasons:
+        raise HTTPException(status_code=404, detail=f"No TV show with tag '{derived_tag}'")
+    conf = _server_conf()
+    return {"seasons": seasons,
+            "missing": sum(1 for s in seasons if not s["poster_url"]),
+            "matched": any(s["tmdb_show_id"] for s in seasons),
+            "tmdb_key": bool(conf.get("tmdb_api_key"))}
+
+
+@router.get("/tv-shows/{derived_tag}/seasons/{season}/poster-choices",
+            dependencies=[Depends(require_admin)])
+def show_season_poster_choices(derived_tag: str, season: int):
+    """TMDB's posters for this season (then the show's) to choose from."""
+    info = _show_season_or_404(derived_tag, season)
+    if not info["tmdb_show_id"]:
+        return {"choices": [], "why": "This show isn't matched to TMDB: upload a poster instead."}
+    from krevon.library_enrich import season_poster_choices
+    key = _server_conf().get("tmdb_api_key")
+    if not key:
+        return {"choices": [], "why": "No TMDB key is set (System › API Keys): upload a poster instead."}
+    return {"choices": season_poster_choices(int(info["tmdb_show_id"]), int(season), key)}
+
+
+@router.post("/tv-shows/{derived_tag}/seasons/{season}/poster",
+             dependencies=[Depends(require_admin)])
+async def set_show_season_poster(derived_tag: str, season: int, request: Request):
+    """Use this picture (one of TMDB's, or any https link) for the season:
+    JSON {"url": ...}."""
+    require_master()
+    _show_season_or_404(derived_tag, season)
+    try:
+        body = await request.json()
+    except Exception:  # noqa: BLE001
+        body = {}
+    url = str((body or {}).get("url") or "").strip()[:2000]
+    if not (url.startswith("https://") or url.startswith("http://")):
+        raise HTTPException(status_code=400, detail="A poster's address starts with https://.")
+    n = LibraryIO().set_season_poster_for_show(derived_tag, season, url)
+    return {"ok": True, "season": season, "poster_url": url, "rows_updated": n}
+
+
+@router.post("/tv-shows/{derived_tag}/seasons/{season}/poster-upload",
+             dependencies=[Depends(require_admin)])
+async def upload_show_season_poster(derived_tag: str, season: int, request: Request):
+    """A picture of your own for the season (JPG or PNG, up to 10 MB); a
+    show not matched to TMDB can have season posters this way too."""
+    require_master()
+    info = _show_season_or_404(derived_tag, season)
+    form = await request.form()
+    upload = form.get("file")
+    if upload is None or not hasattr(upload, "filename"):
+        raise HTTPException(status_code=400, detail="No file uploaded (expected 'file' form field).")
+    ext = _os_lib.path.splitext(upload.filename)[1].lower()
+    if ext not in _LIBRARY_POSTER_EXTS:
+        raise HTTPException(status_code=400,
+                            detail=f"Only {', '.join(_LIBRARY_POSTER_EXTS)} accepted (got {ext!r}).")
+    show_id = info["tmdb_show_id"]
+    base = f"{int(show_id)}_s{int(season)}" if show_id else _tag_season_base(derived_tag, season)
+    _ensure_season_poster_dir()
+    image_path = _os_lib.path.join(_SEASON_POSTER_DIR, base + ext)
+    tmp = image_path + ".tmp"
+    written = 0
+    try:
+        with open(tmp, "wb") as f:
+            while True:
+                chunk = await upload.read(64 * 1024)
+                if not chunk:
+                    break
+                written += len(chunk)
+                if written > _LIBRARY_POSTER_MAX_BYTES:
+                    raise HTTPException(status_code=400, detail="Image exceeds 10 MB limit.")
+                f.write(chunk)
+    except HTTPException:
+        try: _os_lib.remove(tmp)
+        except OSError: pass
+        raise
+    for o_ext in _LIBRARY_POSTER_EXTS:
+        if o_ext != ext:
+            try: _os_lib.remove(_os_lib.path.join(_SEASON_POSTER_DIR, base + o_ext))
+            except OSError: pass
+    _os_lib.replace(tmp, image_path)
+    poster_url = (f"/library/season-poster?show_id={int(show_id)}&season={int(season)}" if show_id
+                  else f"/library/season-poster?tag={_url_quote(derived_tag)}&season={int(season)}")
+    n = LibraryIO().set_season_poster_for_show(derived_tag, season, poster_url)
+    return {"ok": True, "season": season, "poster_url": poster_url, "rows_updated": n}
+
+
+@router.delete("/tv-shows/{derived_tag}/seasons/{season}/poster",
+               dependencies=[Depends(require_admin)])
+def reset_show_season_poster(derived_tag: str, season: int):
+    """Back to TMDB's poster for the season: an uploaded picture is removed
+    and TMDB is asked at once (no poster, if TMDB has none or the show
+    isn't matched)."""
+    require_master()
+    info = _show_season_or_404(derived_tag, season)
+    show_id = info["tmdb_show_id"]
+    for base in ([f"{int(show_id)}_s{int(season)}"] if show_id else []) + [_tag_season_base(derived_tag, season)]:
+        for ext in _LIBRARY_POSTER_EXTS:
+            try: _os_lib.remove(_os_lib.path.join(_SEASON_POSTER_DIR, base + ext))
+            except OSError: pass
+    io = LibraryIO()
+    io.set_season_poster_for_show(derived_tag, season, None)
+    poster = None
+    if show_id:
+        from krevon.library_enrich import fetch_missing_season_posters
+        fetch_missing_season_posters(derived_tag, _server_conf())
+        poster = _show_season_or_404(derived_tag, season)["poster_url"]
+    return {"ok": True, "season": season, "poster_url": poster}
+
+
+@router.post("/tv-shows/{derived_tag}/season-posters/fetch-missing",
+             dependencies=[Depends(require_admin)])
+def fetch_show_missing_season_posters(derived_tag: str):
+    """Ask TMDB now for every season of the show without a poster."""
+    require_master()
+    seasons = LibraryIO().season_posters_for_show(derived_tag)
+    if not seasons:
+        raise HTTPException(status_code=404, detail=f"No TV show with tag '{derived_tag}'")
+    if not any(s.get("tmdb_show_id") for s in seasons):
+        # Nothing to ask TMDB about: say so rather than finish quietly.
+        return {"ok": True, "rows_updated": 0, "still_missing": sum(1 for s in seasons if not s.get("poster_url")),
+                "no_tmdb_key": False, "not_matched": True}
+    from krevon.library_enrich import fetch_missing_season_posters
+    got = fetch_missing_season_posters(derived_tag, _server_conf())
+    return {"ok": True, "rows_updated": got.get("rows", 0), "still_missing": got.get("missing", 0),
+            "no_tmdb_key": bool(got.get("no_key")), "not_matched": False}
 
 
 @router.delete("/entries/season-poster", dependencies=[Depends(require_admin)])
@@ -5396,3 +6514,13 @@ def phase1_shows(anchor: Optional[str] = None,
 
 
 # --------------------------------------------------------------------
+
+
+@router.get("/prune-held", dependencies=[Depends(require_admin)])
+def prune_held_list():
+    """What the last scans kept although the files look deleted (too many
+    at once to be sure; krevon/prune_held.py): per category, how many,
+    out of how many, a few of the files, and when."""
+    require_master()
+    from krevon import prune_held
+    return {"held": prune_held.load()}

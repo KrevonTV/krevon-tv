@@ -320,11 +320,12 @@ enum RemoteKeyHandler {
             Task { await playbackToggle() }
             return nil
         case "j":   // seek −15 (canonical U2 contract)
-            if event.isARepeat { return nil }
+            // Held on the Music channel: back through the song (below).
+            if event.isARepeat { musicKeyHeld(-1); return nil }
             Task { await playbackSeek(-15) }
             return nil
         case "k", "l":   // seek +15 (k = canonical; l kept as alias)
-            if event.isARepeat { return nil }
+            if event.isARepeat { musicKeyHeld(1); return nil }
             Task { await playbackSeek(15) }
             return nil
         case "o":   // stop
@@ -399,10 +400,7 @@ enum RemoteKeyHandler {
 
     private static func playbackSeek(_ seconds: Int) async {
         if await PlaybackController.shared.isMusicChannel() {
-            await MainActor.run {
-                if seconds >= 0 { VideoPlayer.shared.musicNext() }
-                else { VideoPlayer.shared.musicPrev() }
-            }
+            await MainActor.run { MusicKeysOnMac.pressed(seconds >= 0 ? 1 : -1) }
             return
         }
         let isPPV = await PlaybackController.shared.isPlayingPPV()
@@ -415,6 +413,20 @@ enum RemoteKeyHandler {
             // transport overlay so a remote seek shows the same OSD as
             // play/pause (omitted when this native handler first shipped).
             PlayerState.shared.showTransportOverlay()
+        }
+    }
+
+    /// A seek key held down (the system's key repeat, about 15 a second):
+    /// on the Music channel it runs through the song, five steps a
+    /// second as a remote's held key does on the other TVs; anywhere
+    /// else a held seek key does nothing, as before.
+    private static var lastMusicHeld = Date.distantPast
+    private static func musicKeyHeld(_ direction: Int) {
+        guard Date().timeIntervalSince(lastMusicHeld) >= 0.2 else { return }
+        lastMusicHeld = Date()
+        Task {
+            guard await PlaybackController.shared.isMusicChannel() else { return }
+            await MainActor.run { _ = MusicKeysOnMac.held(direction) }
         }
     }
 
@@ -453,7 +465,9 @@ enum RemoteKeyHandler {
         let noticeUp = await MainActor.run { ServerUpdateNotice.shared.visible }
         if noticeUp {
             if name == "Enter" || name == "Escape" {
-                await MainActor.run { ServerUpdateNotice.shared.dismiss() }
+                // The update notice: either dismisses it. Its one
+                // question (away from home): OK is yes, Back is not now.
+                await MainActor.run { ServerUpdateNotice.shared.answer(yes: name == "Enter") }
             }
             return true
         }
@@ -558,5 +572,52 @@ enum RemoteKeyHandler {
         await PlaybackController.shared.finalizeTVShowIfActive()
         await MainActor.run { VideoPlayer.shared.stop() }
         await PlaybackController.shared.returnToShowPage(channel: channel, episodeUUID: uuid)
+    }
+}
+
+/// The Music channel's track keys on this Mac's engine (MusicTrackKeys):
+/// the keyboard's and the remote's seek keys, and /player/playback/seek
+/// from a phone or another remote (±15 pressed, ±10 held, as the other
+/// TVs' remotes send them).
+@MainActor
+enum MusicKeysOnMac {
+    private static var keys = MusicTrackKeys()
+
+    private static var engine: MusicTrackKeys.Engine {
+        let player = VideoPlayer.shared
+        return MusicTrackKeys.Engine(
+            place: { player.musicPlaylistPlace() },
+            time: { player.musicSongTime() },
+            length: { player.musicSongLength() },
+            step: { $0 > 0 ? player.musicNext() : player.musicPrev() },
+            go: { player.musicGo(toPlaylistPlace: $0) },
+            seek: { player.seekAbsolute(Int($0.rounded())) },
+            whenOpen: { place in whenOpen(place) })
+    }
+
+    static func pressed(_ direction: Int) {
+        keys.pressed(direction, engine: engine, now: Date().timeIntervalSinceReferenceDate)
+    }
+
+    @discardableResult
+    static func held(_ direction: Int) -> Double {
+        keys.held(direction, engine: engine, now: Date().timeIntervalSinceReferenceDate)
+    }
+
+    /// Once the song at this place is open (its length known), for six
+    /// seconds at most; not at all when the engine has moved elsewhere.
+    private static func whenOpen(_ place: Int) {
+        Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(150))      // the song before it is let go first
+            for _ in 0..<60 {
+                let player = VideoPlayer.shared
+                guard player.musicPlaylistPlace() == place else { return }
+                if player.musicSongLength() > 0 {
+                    keys.opened(engine: engine)
+                    return
+                }
+                try? await Task.sleep(for: .milliseconds(100))
+            }
+        }
     }
 }

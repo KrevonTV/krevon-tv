@@ -28,7 +28,42 @@ def _length(segment: dict) -> float:
     return segment.get("segment_duration", segment["chapter_end"] - segment["chapter_start"])
 
 
+def _is_real_bump(entry, plain) -> bool:
+    """A bump from the bumps library: not the Station ID filler, the
+    station's own be-right-back picture or the Coming Up card."""
+    from krevon import screens
+    if (getattr(entry, "content_type", None) or "") != "bump":
+        return False
+    path = getattr(entry, "path", None) or ""
+    if screens.is_gap_filler(path) or path in plain:
+        return False
+    try:
+        from krevon import coming_up_bumper
+        if coming_up_bumper.is_bumper_path(path):
+            return False
+    except Exception:  # noqa: BLE001
+        pass
+    return True
+
+
 class ReelCutter:
+    @staticmethod
+    def no_bumps_back_to_back(plan, plain=()):
+        """Never two bumps in a row (2026-12-08): a bump that follows
+        another becomes the Station ID for the same time (the filler every
+        TV plays as it), so the block's timing doesn't move. Breaks are
+        built not to do it; this catches what slips through (two breaks
+        with nothing between them)."""
+        from krevon import screens
+        plain = {p for p in plain if p}
+        out = []
+        for entry in plan:
+            if out and _is_real_bump(out[-1], plain) and _is_real_bump(entry, plain):
+                entry = BlockPlanEntry(screens.FILLER_PATHS[0], 0, entry.duration,
+                                       content_type="bump", media_type="image")
+            out.append(entry)
+        return out
+
     @staticmethod
     def cut_reels_into_base(base_clip, reel_blocks, base_offset, base_duration, break_strategy,
                             start_bump, end_bump, break_points=None):

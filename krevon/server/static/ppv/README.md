@@ -1,7 +1,11 @@
 # PPV channel page
 
-The page a TV shows on the PPV channel (channel 3 by default): a slideshow
-of the movies you can rent, with the week's credits in the corner. Krevon
+The page a TV shows on channel 3 while PPV is on (Server › Features:
+Movies, PPV): a slideshow of the movies you can rent, with the week's
+credits in the bar across the top. With PPV off
+the server's look is "movies" (`GET /ppv/credits/status`) and this page
+sends the TV to the Movies hub, `/static/movies_tv.html`, which sends it
+back when the switch is turned on again. Krevon
 creates the station itself, with `web_url` set to
 `/static/ppv/ppv.html?variation=krevon`. The player adds `&channel=N`.
 What the channel is for, and how credits work, is in

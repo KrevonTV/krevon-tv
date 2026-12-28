@@ -48,6 +48,23 @@ html,body{margin:0;height:100%;background:#05070c;overflow:hidden}
 .det-actions{display:flex;align-items:center;gap:1.9vh}
 .det-resume{display:inline-flex;align-items:center;gap:1.1vh;padding:2vh 3.6vh;background:#eef2f8;color:#0e1422;border:0.093vh solid #eef2f8;border-radius:0.9vh;font-size:3vh;font-weight:500;cursor:pointer}
 .det-resume.foc{box-shadow:0 0 0 0.37vh var(--acc),0 0 0 1.111vh rgba(70,182,232,.28)}
+/* My List beside the big button; the backdrop and logo (TV Shows, 2026-12-10) */
+.det-list{display:inline-flex;align-items:center;gap:1vh;padding:2vh 3vh;background:rgba(255,255,255,.12);color:var(--txt);border:none;border-radius:0.9vh;font-size:2.8vh;font-weight:500;font-family:inherit;cursor:pointer}
+.det-list .mk{font-weight:700}
+.det-list.on .mk{color:var(--acc)}
+.det-list.foc{box-shadow:0 0 0 0.37vh var(--acc),0 0 0 1.111vh rgba(70,182,232,.28)}
+.det-mark{display:inline-flex;align-items:center;gap:1vh;padding:2vh 3vh;background:rgba(255,255,255,.12);color:var(--txt);border:none;border-radius:0.9vh;font-size:2.8vh;font-weight:500;font-family:inherit;cursor:pointer;white-space:nowrap}
+.det-mark.foc{box-shadow:0 0 0 0.37vh var(--acc),0 0 0 1.111vh rgba(70,182,232,.28)}
+.det-mark.armed{background:var(--acc);color:#04121c}
+.det-bd img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;object-position:center 25%}
+.det-hero.wide{min-height:62vh}
+.det-hero.wide .det-poster{display:none}
+.det-hero.wide .det-scrim{background:linear-gradient(0deg,rgba(12,17,28,.98) 4%,rgba(12,17,28,.55) 45%,rgba(12,17,28,.15) 80%),linear-gradient(90deg,rgba(12,17,28,.92) 0%,rgba(12,17,28,.25) 60%)}
+.det-airs{font-size:2.2vh;color:#c4cbd8;margin:-0.4vh 0 1.6vh;display:flex;gap:1vh;align-items:center}
+.det-airs b{color:var(--txt);font-weight:600}
+.det-airs .dot{width:1vh;height:1vh;border-radius:50%;background:var(--acc);flex-shrink:0}
+.ep-airs{font-size:2vh;color:var(--acc);font-weight:600;margin-left:1.4vh;white-space:nowrap}
+.det-logo{max-width:60vh;max-height:16vh;object-fit:contain;object-position:left bottom;display:block;margin-bottom:1.6vh}
 .det-note{font-size:2.4vh;color:var(--mut)}
 .seasonbar{display:flex;gap:2vh;align-items:center;padding:1.1vh 3.4vh 0;border-bottom:0.093vh solid var(--ln);margin-bottom:0.9vh}
 /* One row that slides sideways as you move along it, like the streaming
@@ -145,12 +162,15 @@ html,body{margin:0;height:100%;background:#05070c;overflow:hidden}
   function resolveImg(p){ if(!p) return ''; if(p.indexOf('http://')===0||p.indexOf('https://')===0) return p; if(p.indexOf('/library/')===0) return p; return 'https://image.tmdb.org/t/p/w500'+p; }
   function imgEl(url){ return url?'<img src="'+esc(url)+'" loading="lazy" onerror="this.remove()">':''; }
   function mins(sec){ return (sec>0)?Math.max(0,Math.round(sec/60)):0; }
-  function back(){ location.href='tv_shows_tv.html'; }
+  function back(){ if(typeof themeEnd==='function') themeEnd(); location.href='tv_shows_tv.html'; }
 
   function tick(){var d=new Date(),h=d.getHours(),m=d.getMinutes(),ap=h>=12?'PM':'AM';h=h%12;if(h===0)h=12;var el=document.getElementById('ksd-clock-t');if(el)el.textContent=h+':'+pad(m)+' '+ap;}
   tick(); setInterval(tick,15000);
 
   var params=new URLSearchParams(location.search);
+  var onList=false;   // on this person's My List
+  var airs=[], airsBy={};   // when it airs next on the channels (2026-12-10)
+  function epLabel(a){ var sx=(a.season_number!=null&&a.episode_number!=null)?('S'+a.season_number+' E'+a.episode_number):''; return [sx,a.episode_title].filter(function(x){return x;}).join(' · '); }
   var showTag=params.get('show')||'';
   var autoUuid=params.get('play')||'';
 
@@ -206,6 +226,11 @@ html,body{margin:0;height:100%;background:#05070c;overflow:hidden}
 
   async function load(){
     show=await getJSON('/library/tv-shows/'+encodeURIComponent(showTag));
+    var ml=await getJSON('/library/tv-shows/my-list');
+    var ai=await getJSON('/library/tv-shows/'+encodeURIComponent(showTag)+'/airings?limit=20');
+    airs=(ai&&ai.airings)||[]; airsBy={};
+    airs.forEach(function(a){ if(a.entry_uuid&&!airsBy[a.entry_uuid]) airsBy[a.entry_uuid]=a; });
+    onList=!!(ml&&(ml.shows||[]).indexOf(showTag)>=0);
     var pm=await getJSON('/library/tv-shows/'+encodeURIComponent(showTag)+'/playback-meta');
     meta=(pm&&pm.entries)||{};
     if(!show){ stack.innerHTML='<div class="ksd-empty">Couldn’t load this show.</div>'; return; }
@@ -219,6 +244,8 @@ html,body{margin:0;height:100%;background:#05070c;overflow:hidden}
     // are in-progress by definition, so offer Resume / Start over too
     // (don't silently resume — feature request 2026-06-28).
     if(autoUuid){ tryPlay(autoUuid, true, true); }
+    // The show's own page, not an episode on its way: its theme.
+    else { themeStart(); }
   }
 
   function heroHtml(){
@@ -229,15 +256,46 @@ html,body{margin:0;height:100%;background:#05070c;overflow:hidden}
     else { resumeUuid=''; label='Play'; }
     var poster=resolveImg(show.show_poster_url);
     var wc=watchedCount();
-    return '<div class="det-hero"><div class="det-bd" style="background:'+dk(show.show_title)+'"></div>'
-      +'<div class="det-word">'+esc((show.show_title||'').toUpperCase())+'</div><div class="det-scrim"></div>'
+    // The show's backdrop across the top and its logo for its name, when
+    // the server has them (TMDB; 2026-12-10); else the poster as before.
+    var bd=show.backdrop_url, wide=!!bd;
+    var meta1=[show.years, (show.genres||[]).slice(0,2).join(' · '),
+      (show.season_count||seasons.length)+' season'+((show.season_count||seasons.length)===1?'':'s')+' · '+(show.episode_count||0)+' episode'+((show.episode_count)===1?'':'s')]
+      .filter(function(x){return x;}).join(' · ');
+    return '<div class="det-hero'+(wide?' wide':'')+'"><div class="det-bd" style="background:'+dk(show.show_title)+'">'+(wide?'<img src="'+esc(bd)+'" alt="">':'')+'</div>'
+      +(wide?'':'<div class="det-word">'+esc((show.show_title||'').toUpperCase())+'</div>')+'<div class="det-scrim"></div>'
       +'<div class="det-back" id="det-back"><i class="ti ti-chevron-left" aria-hidden="true"></i> TV Shows</div>'
       +'<div class="det-inner"><div class="det-poster" style="background:'+colr(show.show_title)+'">'+esc(show.show_title||'')+imgEl(poster)+'</div>'
-      +'<div class="det-col"><div class="det-name">'+esc(show.show_title||showTag)+'</div>'
-      +'<div class="det-sub"><b>'+(show.season_count||seasons.length)+' season'+((show.season_count||seasons.length)===1?'':'s')+' · '+(show.episode_count||0)+' episode'+((show.episode_count)===1?'':'s')+'</b></div>'
+      +'<div class="det-col">'+(show.logo_url?'<img class="det-logo" src="'+esc(show.logo_url)+'" alt="'+esc(show.show_title||'')+'" onerror="this.outerHTML=\'<div class=det-name>'+esc(show.show_title||showTag).replace(/'/g,'&#39;')+'</div>\'">'
+        :'<div class="det-name">'+esc(show.show_title||showTag)+'</div>')
+      +'<div class="det-sub"><b>'+esc(meta1)+'</b></div>'
+      +(airs.length?'<div class="det-airs"><span class="dot"></span><span>On Krevon <b>'+esc(airs[0].when+' on CH '+airs[0].channel+' '+airs[0].station)+'</b>'
+        +' · '+esc(epLabel(airs[0]))+(airs.length>1?' · then '+esc(airs[1].when):'')+'</span></div>':'')
       +(show.description?'<div class="det-ov">'+esc(show.description)+'</div>':'')
       +'<div class="det-actions"><button class="det-resume" id="det-resume" data-uuid="'+esc(resumeUuid)+'" data-label="'+esc(label)+'"><i class="ti ti-player-play" aria-hidden="true"></i> '+esc(label)+'</button>'
+      +'<button class="det-list'+(onList?' on':'')+'" id="det-list" data-label="'+(onList?'On My List':'Add to My List')+'"><span class="mk" aria-hidden="true">'+(onList?'✓':'＋')+'</span> My List</button>'
+      +markHtml()
       +(wc>0?'<span class="det-note">'+wc+' of '+(show.episode_count||0)+' watched</span>':'')+'</div></div></div></div>';
+  }
+  // The season showing, marked watched or new again in one go
+  // (2026-12-15): the web show page had it, this page had no way but
+  // episode by episode. It names the season, and follows the season tabs.
+  function seasonName(season){ return (season.season_number===-1)?'the specials':('season '+season.season_number); }
+  function seasonAllWatched(season){ var eps=season.episodes||[]; return eps.length>0&&eps.every(function(e){return meta[e.uuid]&&meta[e.uuid].completed;}); }
+  function markLabel(season,armed){
+    var to=seasonAllWatched(season)?'new':'watched';
+    return armed?('OK again: '+seasonName(season)+' '+to):('Mark '+seasonName(season)+' '+to);
+  }
+  function markHtml(){
+    var season=seasons[activeIdx]; if(!season||!(season.episodes||[]).length) return '';
+    var lbl=markLabel(season,false);
+    return '<button class="det-mark" id="det-mark" data-label="'+esc(lbl)+'"><i class="ti ti-check" aria-hidden="true"></i> <span id="det-mark-t">'+esc(lbl)+'</span></button>';
+  }
+  function markRefresh(){
+    var b=document.getElementById('det-mark'), season=seasons[activeIdx]; if(!b||!season) return;
+    var lbl=markLabel(season,markArmed);
+    b.classList.toggle('armed',markArmed); b.setAttribute('data-label',lbl);
+    document.getElementById('det-mark-t').textContent=lbl;
   }
   function tabsHtml(){
     var h='<div class="seasonbar" id="seasonbar"><div class="stabs" id="stabs">';
@@ -259,7 +317,8 @@ html,body{margin:0;height:100%;background:#05070c;overflow:hidden}
       return '<div class="ep'+(m.completed?' watched':'')+'" data-uuid="'+esc(ep.uuid)+'" data-label="Play — '+esc(n.title)+'">'
         +'<div class="ep-num">'+n.num+'</div>'
         +'<div class="ep-still">'+imgEl(still)+(pct>0&&!m.completed?'<div class="ep-prog" style="width:'+pct.toFixed(1)+'%"></div>':'')+'<div class="play"><i class="ti ti-player-play" aria-hidden="true"></i></div></div>'
-        +'<div class="ep-body"><div class="ep-trow"><span class="ep-title">'+esc(n.title)+'</span>'+(dur?'<span class="ep-dur">'+Math.round(dur/60)+' min</span>':'')+state+'</div>'
+        +'<div class="ep-body"><div class="ep-trow"><span class="ep-title">'+esc(n.title)+'</span>'+(dur?'<span class="ep-dur">'+Math.round(dur/60)+' min</span>':'')+state
+          +(airsBy[ep.uuid]?'<span class="ep-airs">'+esc(airsBy[ep.uuid].when+' · CH '+airsBy[ep.uuid].channel)+'</span>':'')+'</div>'
         +(ep.episode_overview?'<div class="ep-desc">'+esc(ep.episode_overview)+'</div>':'')+'</div></div>';
     }).join('')+'</div>';
   }
@@ -270,14 +329,18 @@ html,body{margin:0;height:100%;background:#05070c;overflow:hidden}
     var old=document.getElementById('stabs'), x=old?old.scrollLeft:0;
     var sb=document.getElementById('seasonbar'); sb.outerHTML=tabsHtml();
     var nw=document.getElementById('stabs'); if(nw) nw.scrollLeft=x;
+    markArmed=false; markRefresh();
     buildRows();
   }
 
   var stabsCache=[];
   function buildRows(){
     rows=[];
-    var resume=document.getElementById('det-resume');
-    rows.push([resume]);
+    var resume=document.getElementById('det-resume'), mylist=document.getElementById('det-list');
+    var mark=document.getElementById('det-mark');
+    rows.push([resume,mylist,mark].filter(function(x){return x;}));
+    if(mylist) mylist.onclick=function(){r=0;c=rows[0].indexOf(mylist);paint();toggleList();};
+    if(mark) mark.onclick=function(){r=0;c=rows[0].indexOf(mark);paint();markSeason();};
     stabsCache=Array.prototype.slice.call(document.querySelectorAll('.stab'));
     rows.push(stabsCache);
     Array.prototype.slice.call(document.querySelectorAll('.ep')).forEach(function(e){rows.push([e]);});
@@ -309,8 +372,37 @@ html,body{margin:0;height:100%;background:#05070c;overflow:hidden}
     if(Math.abs(box.scrollLeft-x)<1) return;
     if(instant) box.scrollLeft=x; else box.scrollTo({left:x,behavior:'smooth'});
   }
+  // OK asks, OK again does it (a remote has no "are you sure" window);
+  // moving away, or six seconds, lets it go.
+  var markArmed=false, markTimer=null;
+  function disarmMark(){ if(!markArmed) return; markArmed=false; clearTimeout(markTimer); markRefresh(); }
+  async function markSeason(){
+    var season=seasons[activeIdx]; if(!season) return;
+    if(!markArmed){
+      markArmed=true; markRefresh();
+      clearTimeout(markTimer); markTimer=setTimeout(disarmMark,6000);
+      return;
+    }
+    markArmed=false; clearTimeout(markTimer);
+    var state=seasonAllWatched(season)?'new':'watched';
+    try{
+      var res=await fetch('/watch-progress/bulk',{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({derived_tag:showTag,season:season.season_number,state:state})});
+      if(!res.ok) throw 0;
+      var pm=await getJSON('/library/tv-shows/'+encodeURIComponent(showTag)+'/playback-meta');
+      meta=(pm&&pm.entries)||{};
+      var name=seasonName(season); name=name.charAt(0).toUpperCase()+name.slice(1);
+      // The page again (Resume, the counts and the ticks follow), the
+      // focus back on the button.
+      stack.innerHTML=heroHtml()+tabsHtml()+epListHtml(); buildRows();
+      var b=document.getElementById('det-mark');
+      r=0; c=Math.max(0,rows[0].indexOf(b)); want=c; first=true; paint();
+      say(name+' marked '+state);
+    }catch(e){ markRefresh(); say('Couldn’t save that'); }
+  }
   function move(dr,dc){
     if(!rows.length) return;
+    disarmMark();
     if(dc){
       c=Math.max(0,Math.min(rows[r].length-1,c+dc)); want=c;
       if(r===1){ activeIdx=c; renderEpisodesOnly(); }
@@ -323,17 +415,102 @@ html,body{margin:0;height:100%;background:#05070c;overflow:hidden}
   }
   var toast=document.getElementById('ksd-toast'),toastT=document.getElementById('ksd-toast-t'),tmr;
   function say(txt){toastT.textContent=txt;toast.classList.add('on');clearTimeout(tmr);tmr=setTimeout(function(){toast.classList.remove('on');},1500);}
+  // My List: this person's, the server's (2026-12-10).
+  async function toggleList(){
+    var want=!onList;
+    try{
+      var res=await fetch('/library/tv-shows/'+encodeURIComponent(showTag)+'/my-list',{method:want?'PUT':'DELETE',credentials:'same-origin'});
+      if(!res.ok) throw 0;
+      onList=want;
+      var b=document.getElementById('det-list');
+      if(b){ b.classList.toggle('on',onList); b.setAttribute('data-label',onList?'On My List':'Add to My List');
+             b.querySelector('.mk').textContent=onList?'✓':'＋'; }
+      say(onList?'Added to My List':'Taken off My List');
+    }catch(e){ say('Couldn’t change My List'); }
+  }
   function activate(){
     if(!rows.length) return;
     var el=rows[r][c];
+    if(el&&el.id==='det-list'){ toggleList(); return; }
+    if(el&&el.id==='det-mark'){ markSeason(); return; }
     var uuid=el.getAttribute('data-uuid');
     if(!uuid) return;
     // The hero "Resume" button resumes directly (that's its job); picking
     // an in-progress EPISODE from the list offers Resume / Start over.
     tryPlay(uuid, el.id!=='det-resume');
   }
+  // ----- Theme music (krevon/show_themes.py, 2026-12-13) -----
+  // The show's theme (a theme.mp3 in its folder) plays quietly while
+  // this page is open: on a loop, fading in at the start and out at the
+  // end of each time through, so the join is never a jump. It stops when
+  // an episode starts. Two switches, both on unless turned off: the
+  // server's (no theme is given out) and this TV's own (asked of the TV
+  // itself; a browser that isn't a TV has none and plays nothing).
+  var THEME_VOLUME=0.11;      // of full: well under talking (0.22 at first: too loud in the room)
+  var THEME_FADE=2.5;         // seconds in, and out, each time through
+  // A short one (a sting of a few seconds) isn't played back to back: it
+  // starts again half a minute after it started, silence between.
+  var THEME_SHORT=15;         // seconds: shorter than this is a sting
+  var THEME_EVERY=30;         // seconds from one start of a sting to the next
+  // Themes are made at very different levels: the server measures each and
+  // says how much louder to play it (theme.up, a multiple), so all are
+  // heard at one level.
+  var theme={a:null,timer:null,going:false,leaving:0,up:1,run:0,again:null};
+  function themeLevel(){
+    var a=theme.a; if(!a) return;
+    var d=a.duration, p=a.currentTime, v=1;
+    if(d>0&&isFinite(d)){
+      var f=Math.min(THEME_FADE, d/4);
+      v=Math.max(0,Math.min(1, p/f, (d-p)/f));
+    } else {
+      v=Math.max(0,Math.min(1, p/THEME_FADE));     // length not known yet: the way in only
+    }
+    if(theme.leaving){ v*=Math.max(0, 1-(Date.now()-theme.leaving)/600); }
+    a.volume=Math.max(0,Math.min(1, THEME_VOLUME*theme.up*v));
+    if(theme.leaving && Date.now()-theme.leaving>=600){ themeEnd(); }
+  }
+  function themeEnd(){
+    clearInterval(theme.timer); theme.timer=null;
+    clearTimeout(theme.again); theme.again=null;
+    if(theme.a){ try{ theme.a.pause(); theme.a.removeAttribute('src'); theme.a.load(); }catch(e){} }
+    theme.a=null; theme.going=false; theme.leaving=0; theme.up=1; theme.run++;
+  }
+  // A short way out; one still being asked for (no sound yet) never starts.
+  function themeStop(){ if(theme.a){ if(!theme.leaving) theme.leaving=Date.now(); } else { themeEnd(); } }
+  async function themeStart(){
+    if(theme.going||!showTag) return;
+    theme.going=true;
+    var run=++theme.run;                           // stopped (or started again) while it asks: this one ends
+    // This TV's own switch (its status says; anything else has no TV settings).
+    var st=await getJSON('/player/status');
+    if(run!==theme.run) return;
+    var mine=st&&st.tv_settings;
+    if(!mine||mine.theme_music_enabled===false){ theme.going=false; return; }
+    var themeUrl='/library/tv-shows/'+encodeURIComponent(showTag)+'/theme';
+    // Its level first (no answer: no theme, or a server that doesn't measure; played as it is).
+    var lv=await getJSON(themeUrl+'/level');
+    if(run!==theme.run) return;
+    var db=lv&&typeof lv.gain==='number'&&isFinite(lv.gain)?lv.gain:0;
+    theme.up=Math.pow(10, Math.max(-12,Math.min(10,db))/20);
+    var a=new Audio();
+    a.preload='auto'; a.volume=0;
+    a.src=themeUrl;
+    a.addEventListener('ended',function(){
+      if(theme.a!==a||theme.leaving) return;
+      var once=function(){ theme.again=null; if(theme.a===a&&!theme.leaving){ a.currentTime=0; a.volume=0; a.play().catch(themeEnd); } };
+      var d=a.duration;
+      if(d>0&&isFinite(d)&&d<THEME_SHORT){ theme.again=setTimeout(once,(THEME_EVERY-d)*1000); }
+      else once();
+    });
+    a.addEventListener('error',function(){ if(theme.a===a) themeEnd(); });        // no theme, or switched off
+    theme.a=a;
+    theme.timer=setInterval(themeLevel,80);
+    a.play().catch(themeEnd);
+  }
+
   function playEpisode(uuid){
     if(!uuid) return;
+    themeStop();
     say('Loading…');
     // Hand off to the player's native mpv (streams from the master, full
     // quality). The player hides the webview, plays the episode, and
@@ -388,6 +565,7 @@ html,body{margin:0;height:100%;background:#05070c;overflow:hidden}
     // the hero. The page under the prompt is already this show.
     try{ history.replaceState(null,'',location.pathname+'?show='+encodeURIComponent(showTag)); }catch(e){}
     r=0;c=0;want=0;paint();
+    themeStart();
   }
   function promptSelect(){
     var uuid=promptUuid, el=promptOpts[promptIdx]; closePrompt();
